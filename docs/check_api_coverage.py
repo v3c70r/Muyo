@@ -832,7 +832,9 @@ def main(argv: list[str]) -> int:
     by_header: dict[str, list[Finding]] = {}
     for finding in findings:
         by_header.setdefault(finding.header, []).append(finding)
-    print(f"{label}: {len(findings)} finding(s) in {len(by_header)} header(s)")
+    # The count is over files, not headers: a guide page can carry a finding too (A9), and calling it
+    # a header made the audit summary read as "477 findings in 34 headers" when two of the 34 are pages.
+    print(f"{label}: {len(findings)} finding(s) across {len(by_header)} file(s)")
     for header, items in by_header.items():
         print(f"\n{header} ({len(items)})")
         for finding in items:
