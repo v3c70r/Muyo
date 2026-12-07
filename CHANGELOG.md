@@ -59,8 +59,11 @@ commit that deprecated it (#87).
   `python3 scripts/api_docs.py --check` enforces its mechanical half: a stated surface per module,
   every public entity described with a summary, its parameters, its return value and its failure mode
   (a throw or an abort its own implementation contains), a `@file` brief per header, each page's links,
-  and each reference current. The audit before the reconciliation found 478 gaps in 32 headers, 133
-  of them in the RenderGraph headers that had passed the old coverage check.
+  and each reference current. The audit before the reconciliation found **477 gaps across 34 files**:
+  475 in the 32 headers this branch reconciles - 125 of them in the 17 public RenderGraph headers that
+  had passed the old coverage check - and 2 on the guide pages. The figure is reproducible with the
+  shipped checker (`python3 scripts/api_docs.py --coverage-only` at the branch base `1ca5dd3`, with
+  this branch's tooling).
 - **The device layer and the debug support target are documented.** `RenderDevice-api.md` and
   `DebugSupport-api.md` are generated beside `RenderGraph-api.md`. The device layer has a stated
   public surface and a guide, `docs/RenderDevice.md`, with compile-checked examples for bring-up,
