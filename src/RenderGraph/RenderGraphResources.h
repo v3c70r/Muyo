@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief The allocator interface the graph owns and the device implements: graph buffers, images,
+///        acceleration structures and aliasing memory blocks (RenderGraph).
+
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
@@ -10,6 +14,7 @@
 
 namespace Muyo::RenderGraph
 {
+/// Reports whether a format can be a depth or stencil attachment with optimal tiling.
 /// @param physicalDevice Physical device to ask.
 /// @param format         Image format.
 /// @return True when the format supports an optimal-tiling depth/stencil attachment.
@@ -24,6 +29,7 @@ inline bool FormatSupportsOptimalTilingDepthAttachment(VkPhysicalDevice physical
     return (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0U;
 }
 
+/// Reports whether a format can be a colour attachment with optimal tiling.
 /// @param physicalDevice Physical device to ask.
 /// @param format         Image format.
 /// @return True when the format supports an optimal-tiling colour attachment.
@@ -66,6 +72,7 @@ inline VkImageUsageFlags EffectiveImageUsageFlags(VkPhysicalDevice physicalDevic
 struct GraphMemoryBlock
 {
     void* pImpl = nullptr;  ///< Allocator-private identity; null means "no block".
+    /// Reports whether this handle names no block.
     /// @return True when this handle names no block.
     bool IsNull() const { return pImpl == nullptr; }
 };
@@ -80,10 +87,13 @@ class IGraphResource
 public:
     /// Destroy the resource. A consumer-owned resource is destroyed by its owner, not by the graph.
     virtual ~IGraphResource() = default;
+    /// The concrete kind of resource behind this interface.
     /// @return The concrete Vulkan object kind behind this resource.
     virtual ResourceKind GetResourceKind() const = 0;
+    /// The Vulkan object type, for debug labels and validation messages.
     /// @return The Vulkan object type, for debug labels and validation messages.
     virtual VkObjectType GetVkObjectType() const = 0;
+    /// Labels the Vulkan object for the validation layer and a capture tool.
     /// @param name Debug name to attach to the Vulkan object.
     virtual void SetDebugName(const std::string& name) const = 0;
 };
@@ -98,14 +108,19 @@ public:
 class IGraphBuffer : public IGraphResource
 {
 public:
+    /// The Vulkan buffer handle, or `VK_NULL_HANDLE` before one has been adopted.
     /// @return The Vulkan buffer handle, or `VK_NULL_HANDLE` before one has been adopted.
     virtual VkBuffer buffer() const = 0;
+    /// The size the buffer was declared with, in bytes.
     /// @return The declared size in bytes.
     virtual size_t GetSize() const = 0;
+    /// The allocated capacity in bytes, which is at least `GetSize()`.
     /// @return The allocated capacity in bytes, which is at least `GetSize()`.
     virtual size_t GetCapacity() const = 0;
+    /// The Vulkan usage flags the buffer was created with.
     /// @return The Vulkan usage flags the buffer was created with.
     virtual VkBufferUsageFlags GetBufferUsage() const = 0;
+    /// The memory usage the buffer was created with.
     /// @return The memory usage the buffer was created with.
     virtual VmaMemoryUsage GetMemoryUsage() const = 0;
     /// Map this resource's memory on the host.
@@ -127,20 +142,28 @@ public:
 class IGraphImage : public IGraphResource
 {
 public:
+    /// The Vulkan image handle.
     /// @return The Vulkan image handle.
     virtual VkImage getImage() const = 0;
+    /// The image's view, as the graph and the heap descriptors use it.
     /// @return The image's view.
     virtual VkImageView getView() const = 0;
+    /// The create info of the view, for descriptor-heap writes that need its description.
     /// @return The create-info used for the view, for descriptor-heap writes that need its description.
     virtual const VkImageViewCreateInfo& GetImageViewCreateInfo() const = 0;
+    /// The image's format.
     /// @return The image's format.
     virtual VkFormat GetImageFormat() const = 0;
+    /// The image's extent.
     /// @return The image's extent.
     virtual VkExtent2D GetImageExtent() const = 0;
+    /// The usage flags the image was created with.
     /// @return The usage flags the image was created with.
     virtual VkImageUsageFlags GetImageUsage() const = 0;
+    /// The mip level count the image was created with.
     /// @return The created mip level count.
     virtual uint32_t GetImageMipCount() const = 0;
+    /// The array layer count the image was created with.
     /// @return The created array layer count.
     virtual uint32_t GetImageLayerCount() const = 0;
 };
@@ -153,10 +176,13 @@ public:
 class IGraphAccelerationStructure : public IGraphResource
 {
 public:
+    /// The acceleration-structure handle.
     /// @return The structure handle.
     virtual const VkAccelerationStructureKHR& GetAccelerationStructure() const = 0;
+    /// The device address of the structure, as a descriptor heap takes it.
     /// @return The device address used to write the structure into a descriptor heap.
     virtual VkDeviceAddress GetDeviceAddress() const = 0;
+    /// The buffer the structure's memory lives in.
     /// @return The buffer the structure's memory lives in.
     virtual VkBuffer GetBackingBuffer() const = 0;
 };
@@ -217,6 +243,7 @@ public:
     /// Destroy a buffer created by `CreateUnboundBuffer`; its memory belongs to a block.
     /// @param buffer Buffer to destroy.
     virtual void DestroyUnboundBuffer(VkBuffer buffer) = 0;
+    /// Queries the memory requirements of an unbound buffer.
     /// @param buffer A buffer created by `CreateUnboundBuffer`.
     /// @return Its memory requirements.
     virtual VkMemoryRequirements QueryBufferRequirements(VkBuffer buffer) const = 0;
@@ -227,6 +254,7 @@ public:
     /// Destroy an image created by `CreateUnboundImage`; its memory belongs to a block.
     /// @param image Image to destroy.
     virtual void DestroyUnboundImage(VkImage image) = 0;
+    /// Queries the memory requirements of an unbound image.
     /// @param image An image created by `CreateUnboundImage`.
     /// @return Its memory requirements.
     virtual VkMemoryRequirements QueryImageRequirements(VkImage image) const = 0;
@@ -263,6 +291,7 @@ public:
     /// @param[in,out] buffer Buffer to destroy; left as a destroyed handle on return.
     /// @param[in,out] memory Memory to free; left null on return.
     virtual void FreeBuffer(VkBuffer& buffer, GraphMemoryBlock& memory) = 0;
+    /// Maps a block on the host.
     /// @param block  Block to map.
     /// @param offset Byte offset inside the block; zero maps its start.
     /// @return A host pointer to the requested bytes.

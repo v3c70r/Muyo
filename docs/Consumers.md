@@ -51,7 +51,8 @@ tracking issue and, where it blocks a consumer, is marked.
 | Graph-managed transients have a defined lifetime and aliasing policy | muyo-llm | holds | — |
 | Device, allocator and descriptor allocation are injected, not global | muyo-llm | holds | — |
 | The graph's resource dependency is a narrow interface it owns — no engine resource types or global lookups in its public headers | muyo-renderer, muyo-llm | holds | — (landed in #272) |
-| A stated public surface (what is API and what is detail) | all | holds | — (listed in `docs/RenderGraph.md`, checked by `render_graph_docs.py`) |
+| A stated public surface (what is API and what is detail) | all | holds | — (listed in each guide, `docs/RenderGraph.md` and `docs/RenderDevice.md`; checked by `scripts/api_docs.py`) |
+| Every public entity is documented with its parameters, its return value and its failure mode, and the guides' examples compile against the public targets | all | holds | — (`docs/DocumentationStandard.md`, enforced by `scripts/api_docs.py --check` and the `doc_examples` build target) |
 | Specialization constants are applied at pipeline creation | muyo-llm | holds | — |
 | Cooperative matrix can be enabled at device creation | muyo-llm | holds | — |
 | Cooperative matrix property sets can be read, to pick a kernel shape | muyo-llm | **gap** | #72 |

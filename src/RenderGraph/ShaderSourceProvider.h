@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief Where a node's shaders come from: the `IShaderSourceProvider` interface and its file-based default
+///        (RenderGraph).
+
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -27,7 +31,7 @@ namespace Muyo::RenderGraph
 ///
 /// **Failure modes.** An implementation returns `std::nullopt` for a name it does not have, and may
 /// also return an empty vector for that case. The graph turns either into its named
-/// `Node 'N' declares shader 'S', which could not be loaded` error. An exception thrown from
+/// `` Node 'N' declares shader 'S', which could not be loaded `` error. An exception thrown from
 /// `LoadShader()` propagates out of `AddNode()` (the default file provider throws
 /// `std::runtime_error("Failed to open file")` for a missing file, as the graph did before the
 /// provider existed). Non-empty words that are not valid SPIR-V are not rejected by this interface:
@@ -67,6 +71,7 @@ public:
 class FileShaderSourceProvider final : public IShaderSourceProvider
 {
 public:
+    /// Creates a provider that reads `<searchPath>/<shaderName>.spv`.
     /// @param searchPath Directory the `.spv` files are read from. A relative path is resolved
     ///        against the process's working directory, not the source tree, at every load.
     explicit FileShaderSourceProvider(std::filesystem::path searchPath = "shaders");
@@ -81,6 +86,7 @@ public:
     ///         32-bit words.
     std::optional<std::vector<uint32_t>> LoadShader(const std::string& shaderName) const override;
 
+    /// The directory this provider reads from.
     /// @return The directory this provider reads from.
     const std::filesystem::path& GetSearchPath() const { return m_searchPath; }
 

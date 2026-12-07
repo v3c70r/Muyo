@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief A node's declared use of a resource: `ResourceUse`, its IO type, and the names diagnostics print
+///        (RenderGraph).
+
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
@@ -39,7 +43,7 @@ enum class ResourceIOType : uint8_t
     WRITE,           ///< Written by a shader (a storage buffer store, an attachment write).
     READ_WRITE,      ///< Read and write (e.g. an atomic counter).
     TRANSFER_WRITE,  ///< Written by a transfer operation (e.g. `vkCmdCopyBuffer`).
-    /// Written by the **host** through a mapping, e.g. `BufferResource::SetData` or `Map()`/`memcpy`.
+    /// Written by the **host** through a mapping, for example `BufferResource::SetData` or `Map()`/`memcpy`.
     ///
     /// Distinct from `WRITE` because the barrier has to be: a host write's source scope is
     /// `HOST`/`HOST_WRITE`, and a shader write's is the shader stages. Declaring one as the other leaves the
@@ -105,7 +109,9 @@ using ResourceVersion = uint64_t;
 /// enumerators, so a host write stopped being a write the moment a new one appeared.
 constexpr bool IsWrite(ResourceIOType io) { return io != ResourceIOType::READ; }
 
-/// @return The name of an IO type, for diagnostics.
+/// Names an IO type, for diagnostics.
+/// @param io The IO type to name.
+/// @return The name used in diagnostics.
 ///
 /// A switch with no default on purpose: adding a value becomes a warning here rather than a message
 /// that prints a number.
@@ -127,6 +133,7 @@ constexpr const char* NameOf(ResourceIOType io)
     return "(unknown IO type)";
 }
 
+/// Names a resource kind, for diagnostics.
 /// @param kind A resource kind.
 /// @return Its lower-case name, for diagnostics.
 ///
@@ -148,7 +155,9 @@ inline const char* NameOf(ResourceKind kind)
     return "(unknown kind)";
 }
 
-/// @return The name of a usage, for diagnostics.
+/// Names a resource usage, for diagnostics.
+/// @param usage The usage to name.
+/// @return The name used in diagnostics.
 constexpr const char* NameOf(ResourceUsage usage)
 {
     switch (usage)

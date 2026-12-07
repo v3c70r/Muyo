@@ -25,7 +25,7 @@ following while the library and its consumers evolve:
   builder defaults to one slot. Passing `inFlightCount = 2` gives each slot its own command buffers, root
   arena and **complete copy of the graph's transients**, and binds imported resources and transient
   descriptors per execution from that slot's descriptor ring, so a caller may re-point an imported handle
-  between executions without a Build (#83). A graph-owned **`Persistent`** resource is still single-instance:
+  between executions without a Build (#83). A graph-owned <b>`Persistent`</b> resource is still single-instance:
   it survives the frame boundary by definition, so a graph that declares one must stay at one in-flight
   execution. Import it and re-point the handle between executions instead. `Build()` reuses the transient
   arenas when the declaration and the derived plan are unchanged, so a per-frame build does not
@@ -71,11 +71,11 @@ following while the library and its consumers evolve:
 `muyo_rg` has a **stated public surface**: the headers below are API, and a consumer may include them.
 Everything else under `src/RenderGraph/` is implementation detail, is not installed, and a consumer must not
 include or name it. The public headers are self-contained: `RenderGraphBuilder`'s private state is an
-out-of-line `Impl` in its `.cpp` (#297), and `render_graph_docs.py --check` fails when a public header includes
+out-of-line `Impl` in its `.cpp` (#297), and `api_docs.py --check` fails when a public header includes
 an internal one.
 
-The list is canonical in `scripts/render_graph_docs.py` (`PUBLIC_HEADERS` / `INTERNAL_HEADERS`) and is
-reproduced in the checked block below. `python3 scripts/render_graph_docs.py --check` fails when a new
+The list is canonical in `scripts/api_docs.py` (the `RenderGraph` module of `MODULES`) and is
+reproduced in the checked block below. `python3 scripts/api_docs.py --check` fails when a new
 header under `src/RenderGraph/` is not classified, when a listed header is missing, when this block
 and the lists disagree, or when the public surface needs an internal header. The Doxygen reference covers
 exactly the public headers, so `RenderGraph-api.md` is the surface rather than the directory.
@@ -138,9 +138,9 @@ so a missing SDK fails there naming Vulkan instead of at a compile or link later
 Only the public headers are installed, under `include/RenderGraph/`; the internal graph headers are not
 installed at all, so the package has no `include/Muyo/detail/RenderGraph/` directory. That is possible because
 the public headers are self-contained since #297: the builder's private state is an out-of-line `Impl` in
-`RenderGraphBuilder.cpp`, and `render_graph_docs.py --check` rejects a public header that includes an internal
+`RenderGraphBuilder.cpp`, and `api_docs.py --check` rejects a public header that includes an internal
 one. The device headers are under `include/RenderDevice/`. The installed set is stated and checked against
-`scripts/render_graph_docs.py` by the docs check (#73).
+`scripts/api_docs.py` by the docs check (#73).
 
 `scripts/package-probe/` is the out-of-tree consumer that keeps the installed package honest. Its
 `CMakeLists.txt` only does `find_package(muyo_rg 0.1 REQUIRED)` and links `Muyo::muyo_rg`; `main.cpp`
@@ -196,11 +196,20 @@ a rule a caller can trip on, so it is worth knowing before the first graph does.
 
 A node that only moves data - a copy, an upload, a clear, a fill - declares the **role**, not the command:
 
+<!-- example: resource_use_transfer.cpp -->
 ```cpp
-ResourceUse{.handle = "Upload",
-            .io = ResourceIOType::TRANSFER_WRITE,
-            .usage = ResourceUsage::TRANSFER_DEST,
-            .kind = ResourceKind::IMAGE},
+#include "RenderGraph/RenderGraphNodeResource.h"
+
+// The use a node declares for an image it only writes through a transfer.
+Muyo::RenderGraph::ResourceUse UploadTarget()
+{
+    return Muyo::RenderGraph::ResourceUse{
+        .handle = "Upload",
+        .io = Muyo::RenderGraph::ResourceIOType::TRANSFER_WRITE,
+        .usage = Muyo::RenderGraph::ResourceUsage::TRANSFER_DEST,
+        .kind = Muyo::RenderGraph::ResourceKind::IMAGE,
+    };
+}
 ```
 
 `TRANSFER_SOURCE` and `TRANSFER_DEST` are the two roles, and the graph moves an image into
@@ -237,7 +246,7 @@ overlap, which is a legitimate result rather than a failure. With `inFlightCount
 one copy of that plan per slot, so total transient memory is `reservedBytes * inFlightCount`: the plan is
 shared, the storage is not, and two overlapping executions never write the same bytes.
 
-Two things to read correctly. **`reservedBytes` can exceed `individualBytes`** on a device with strict
+Two things to read correctly. <b>`reservedBytes` can exceed `individualBytes`</b> on a device with strict
 alignment: a slot's offset is aligned up to its widest member's alignment, and alignment limits are device
 properties, so padding is real cost and not planner waste. And **a mapping must not outlive the node whose
 use declared the resource** - a graph-owned transient is mapped through its block, so nothing else can be
@@ -255,52 +264,135 @@ execution in flight.
 
 ## Minimal example
 
+Every example in this guide is compiled against the public headers by the build (the `doc_examples`
+target), so the calls you read here are calls that exist.
+
+<!-- example: graph_quick_start.cpp -->
 ```cpp
-// The graph is given its device, resource allocator and descriptor-heap service - it does not look
-// them up.
-DescriptorHeapService heap;
-heap.Initialize(GetRenderDevice());
-RenderGraphBuilder builder(RenderGraphServices{
-    .device          = GetRenderDevice(),
-    .resourceManager = GetRenderResourceManager(),
-    .descriptorHeap  = &heap,
-});
+#include <memory>
+#include "DescriptorHeapService.h"
+#include "RenderGraph/RenderGraphBuilder.h"
+#include "RenderGraph/RenderGraphNodeContext.h"
+#include "VkGraphResourceAllocator.h"
+#include "VkRenderDevice.h"
 
-// There is also RenderGraphBuilder(VkRenderDevice*), which fills the resource manager from the
-// process-wide device globals and creates an owned heap service when the device supports the extension. A
-// consumer that wants to run a graph without those globals uses the form above.
+// Declares, builds and executes one frame with a single opaque pass. The two buffers are the caller's,
+// behind the graph's resource interface; see "Bringing your own resources" below.
+void RenderOneFrame(Muyo::VkRenderDevice& device, Muyo::DescriptorHeapService& heap,
+                    const Muyo::RenderGraph::IGraphBuffer& vertices, const Muyo::RenderGraph::IGraphBuffer& indices,
+                    uint32_t indexCount, uint32_t width, uint32_t height)
+{
+    // The graph is given its device, resource allocator and descriptor-heap service. It does not look them up.
+    const std::unique_ptr<Muyo::RenderGraph::IGraphResourceAllocator> allocator =
+        Muyo::CreateVkGraphResourceAllocator(&device);
+    Muyo::RenderGraph::RenderGraphBuilder builder(Muyo::RenderGraph::RenderGraphServices{
+        .device = &device,
+        .resourceAllocator = allocator.get(),
+        .descriptorHeap = &heap,
+    });
 
-// Graph-owned resources.
-builder.AddResource("Color", ImageResourceDesc{
-    .format = VK_FORMAT_R16G16B16A16_SFLOAT,
-    .extent = {width, height},
-    .usage  = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT});
+    // A graph-owned resource: the graph allocates it at Build().
+    builder.AddResource("Color", Muyo::RenderGraph::ImageResourceDesc{
+        .format = VK_FORMAT_R16G16B16A16_SFLOAT,
+        .extent = {width, height},
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT});
 
-// Externally owned resources (mesh buffers, scene data, ...).
-builder.ImportResource("Vertices", meshManager.m_pVertexBuffer);
-builder.ImportResource("Indices",  meshManager.m_pIndexBuffer);
-// An imported image whose content predates the graph states the layout it is in, so the first use
-// transitions from there instead of discarding it through UNDEFINED.
-builder.ImportResource("Composite", sceneComposite, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    // Externally owned resources: the mesh buffers stay the caller's, and the graph only reads them.
+    builder.ImportResource("Vertices", &vertices);
+    builder.ImportResource("Indices", &indices);
 
-builder.AddNode({
-    .nodeName = "OpaquePass",
-    .queueType = QueueType::GRAPHICS,
-    .resourceUses = {
-        {.handle = "Vertices", .io = ResourceIOType::READ,  .usage = ResourceUsage::VERTEX_BUFFER, .kind = ResourceKind::BUFFER},
-        {.handle = "Indices",  .io = ResourceIOType::READ,  .usage = ResourceUsage::INDEX_BUFFER,  .kind = ResourceKind::BUFFER},
-        {.handle = "Color",    .io = ResourceIOType::WRITE, .usage = ResourceUsage::COLOR_ATTACHMENT, .kind = ResourceKind::IMAGE},
-    },
-    .shaderNames = {"forward.vert.heap", "forward.frag"},
-    .psoDesc = {.depthStencilState = {.depthTestEnable = false}},
-    .execute = [](RenderGraphNodeContext& ctx) {
-        // The graph has already bound the pipeline, the heaps and the render pass.
-        vkCmdDrawIndexed(ctx.commandBuffer, indexCount, 1, 0, 0, 0);
-    }});
+    builder.AddNode({
+        .nodeName = "OpaquePass",
+        .queueType = Muyo::RenderGraph::QueueType::GRAPHICS,
+        .resourceUses = {
+            {.handle = "Vertices", .io = Muyo::RenderGraph::ResourceIOType::READ,
+             .usage = Muyo::RenderGraph::ResourceUsage::VERTEX_BUFFER, .kind = Muyo::RenderGraph::ResourceKind::BUFFER},
+            {.handle = "Indices", .io = Muyo::RenderGraph::ResourceIOType::READ,
+             .usage = Muyo::RenderGraph::ResourceUsage::INDEX_BUFFER, .kind = Muyo::RenderGraph::ResourceKind::BUFFER},
+            {.handle = "Color", .io = Muyo::RenderGraph::ResourceIOType::WRITE,
+             .usage = Muyo::RenderGraph::ResourceUsage::COLOR_ATTACHMENT, .kind = Muyo::RenderGraph::ResourceKind::IMAGE},
+        },
+        .shaderNames = {"forward.vert.heap", "forward.frag"},
+        .psoDesc = {.depthStencilState = {.depthTestEnable = false}},
+        .execute = [indexCount](Muyo::RenderGraph::RenderGraphNodeContext& ctx) {
+            // The graph has already bound the pipeline, the heaps and the render pass.
+            vkCmdDrawIndexed(ctx.commandBuffer, indexCount, 1, 0, 0, 0);
+        }});
 
-builder.Build();
-builder.Execute();
+    builder.Build();
+    builder.Execute();
+}
 ```
+
+`ImportResource` takes a `RenderGraph::IGraphResource`: an `IGraphBuffer` for a buffer, and an
+`IGraphImage` for an image, with the layout its content is in so the first use transitions from there
+instead of discarding it through `VK_IMAGE_LAYOUT_UNDEFINED`. "Bringing your own resources" below has
+the smallest one. There is also `RenderGraphBuilder(VkRenderDevice*)`, which creates the device's
+resource allocator itself and, when the device has the descriptor heap enabled and none is injected,
+a heap service with the default capacities; the services form above is the one that reads no global
+and lets a host size the heap.
+
+The allocator, the heap service and the builder are destroyed in the reverse order of construction,
+because each was built on the one before it.
+
+## Bringing your own resources
+
+A resource the graph does not own reaches it through `RenderGraph::IGraphResource` (in
+`RenderGraph/RenderGraphResources.h`): `IGraphBuffer` for a buffer, `IGraphImage` for an image,
+`IGraphAccelerationStructure` for a ray-tracing structure. The graph asks the object what it is -
+its Vulkan handle, its usage flags, its size - instead of casting to a concrete class, which is what
+lets a consumer's own resource type be imported without an engine type in the graph's headers. The
+smallest useful one wraps a buffer the caller allocated and filled:
+
+<!-- example: imported_buffer.cpp -->
+```cpp
+#include <cstddef>
+#include <string>
+#include "RenderGraph/RenderGraphResources.h"
+
+// A device-local buffer the caller owns and fills; the graph only reads it.
+class ImportedVertexBuffer final : public Muyo::RenderGraph::IGraphBuffer
+{
+public:
+    ImportedVertexBuffer(VkBuffer buffer, size_t size, VkBufferUsageFlags usage)
+        : m_buffer(buffer), m_size(size), m_usage(usage)
+    {
+    }
+
+    VkBuffer buffer() const override { return m_buffer; }
+    size_t GetSize() const override { return m_size; }
+    size_t GetCapacity() const override { return m_size; }
+    VkBufferUsageFlags GetBufferUsage() const override { return m_usage; }
+    VmaMemoryUsage GetMemoryUsage() const override { return VMA_MEMORY_USAGE_GPU_ONLY; }
+    void* Map() override { return nullptr; }  // device-local memory has no host mapping
+    void Unmap() override {}
+    void SetData(const void* pData, size_t size) override
+    {
+        // An imported buffer is filled by its owner, before the graph runs; the graph does not upload into it.
+        (void)pData;
+        (void)size;
+    }
+    Muyo::RenderGraph::ResourceKind GetResourceKind() const override
+    {
+        return Muyo::RenderGraph::ResourceKind::BUFFER;
+    }
+    VkObjectType GetVkObjectType() const override { return VK_OBJECT_TYPE_BUFFER; }
+    void SetDebugName(const std::string& name) const override
+    {
+        // Name it with vkSetDebugUtilsObjectNameEXT here, when the instance has debug utils.
+        (void)name;
+    }
+
+private:
+    VkBuffer m_buffer;
+    size_t m_size;
+    VkBufferUsageFlags m_usage;
+};
+```
+
+The graph keeps the pointer, so the object has to outlive every builder and execution that names
+it. `GetBufferUsage()` is checked against the roles the nodes declare: a buffer imported without
+`VK_BUFFER_USAGE_STORAGE_BUFFER_BIT` cannot be used as a `STORAGE_BUFFER`, and `Build()` says so.
 
 `Build()` topologically sorts the nodes, allocates every graph-owned resource, writes the heap
 descriptors, compiles pipelines and plans the barriers. `Execute()` records and submits the frame.
@@ -333,12 +425,24 @@ renderer's app relies on: it keeps one builder and calls `Build()` per frame. To
 **across builders and graphs** — a second graph, or a builder recreated after a swapchain change — inject
 a caller-owned `PipelineCache`:
 
+<!-- example: pipeline_cache_shared.cpp -->
 ```cpp
-PipelineCache pipelines(GetRenderDevice());   // device-scoped, outlives the builders
-RenderGraphBuilder a(RenderGraphServices{
-    .device = GetRenderDevice(), .resourceManager = GetRenderResourceManager(), .pipelineCache = &pipelines});
-RenderGraphBuilder b(RenderGraphServices{
-    .device = GetRenderDevice(), .resourceManager = GetRenderResourceManager(), .pipelineCache = &pipelines});
+#include "DescriptorHeapService.h"
+#include "RenderGraph/PipelineCache.h"
+#include "RenderGraph/RenderGraphBuilder.h"
+#include "VkRenderDevice.h"
+
+// Two builders over one device-scoped pipeline cache: a pipeline compiled by one is reused by the other.
+void SharePipelineCache(Muyo::VkRenderDevice& device, Muyo::DescriptorHeapService& heap,
+                        Muyo::RenderGraph::IGraphResourceAllocator& allocator)
+{
+    Muyo::RenderGraph::PipelineCache pipelines(&device);  // device-scoped; outlives both builders
+    const Muyo::RenderGraph::RenderGraphServices services{
+        .device = &device, .resourceAllocator = &allocator, .descriptorHeap = &heap, .pipelineCache = &pipelines};
+
+    Muyo::RenderGraph::RenderGraphBuilder first(services);
+    Muyo::RenderGraph::RenderGraphBuilder second(services);
+}
 ```
 
 The cache owns the entries and a builder only borrows them, so destroying one builder — or calling its
@@ -360,14 +464,24 @@ creation, so the driver can reuse its own compiled state across runs. (A ray-tra
 not kept in the graph's map — its shader binding table is per node — but the driver cache records that
 creation like any other.) The graph does not decide where those bytes live:
 
+<!-- example: pipeline_cache_serialize.cpp -->
 ```cpp
-PipelineCache pipelines(GetRenderDevice());
-// ... declare, Build(), Execute() ...
-const std::vector<std::uint8_t> blob = pipelines.GetSerializedData();
-// the caller writes blob wherever it likes
+#include <cstdint>
+#include <vector>
+#include "RenderGraph/PipelineCache.h"
+#include "VkRenderDevice.h"
 
-// next run
-PipelineCache pipelines(GetRenderDevice(), blob);
+// After a run: the bytes the caller saves wherever it likes.
+std::vector<std::uint8_t> SaveDriverCache(Muyo::RenderGraph::PipelineCache& pipelines)
+{
+    return pipelines.GetSerializedData();
+}
+
+// Next run: the saved bytes go into the span constructor, and the driver reuses its compiled state.
+Muyo::RenderGraph::PipelineCache LoadDriverCache(Muyo::VkRenderDevice& device, const std::vector<std::uint8_t>& blob)
+{
+    return Muyo::RenderGraph::PipelineCache(&device, blob);
+}
 ```
 
 `GetSerializedData()` returns what `vkGetPipelineCacheData` produces; the span constructor hands those
@@ -386,15 +500,16 @@ reads `shaders/<shaderName>.spv` from the process's working directory, which is 
 A host that has no `.spv` files supplies a source instead, through
 `RenderGraphServices::shaderSource`:
 
+<!-- example: shader_source_in_memory.cpp -->
 ```cpp
-// The same files, from another directory: the configured search path is all that changes.
-const auto allocator = CreateVkGraphResourceAllocator(GetRenderDevice());
-FileShaderSourceProvider shaderSource("build/shaders");
-RenderGraphBuilder builder(RenderGraphServices{
-    .device = GetRenderDevice(), .resourceAllocator = allocator.get(), .shaderSource = &shaderSource});
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+#include "RenderGraph/ShaderSourceProvider.h"
 
 // Words from anywhere - a compiler, an archive, a test - by implementing the interface.
-class MemoryShaderSource final : public IShaderSourceProvider
+class MemoryShaderSource final : public Muyo::RenderGraph::IShaderSourceProvider
 {
 public:
     std::optional<std::vector<uint32_t>> LoadShader(const std::string& shaderName) const override
@@ -402,9 +517,14 @@ public:
         const auto it = m_shaders.find(shaderName);
         return it == m_shaders.end() ? std::nullopt : std::optional(it->second);
     }
+
     std::map<std::string, std::vector<uint32_t>> m_shaders;
 };
 ```
+
+The same files from another directory need no class: the configured search path is all that
+changes, `Muyo::RenderGraph::FileShaderSourceProvider shaderSource("build/shaders");`, handed to
+`RenderGraphServices::shaderSource`.
 
 `shaderSource` is optional; null selects the default `FileShaderSourceProvider("shaders")`, so the
 renderer's files are unchanged. The provider is **borrowed**: the graph neither copies nor destroys it, so
@@ -415,7 +535,7 @@ free its internal buffer afterwards.
 Failure modes:
 
 - A provider returns `std::nullopt` (or an empty vector) for a name it does not have; `AddNode()` then
-  throws `Node 'N' declares shader 'S', which could not be loaded.`
+  throws `` Node 'N' declares shader 'S', which could not be loaded. ``
 - The **default** file provider throws `std::runtime_error("Failed to open file")` for a missing file,
   exactly as the graph did before the provider existed. A host that prefers a missing shader to be
   reported through the graph's named error returns `std::nullopt` instead.
@@ -433,13 +553,24 @@ SPIR-V reflection; `Build()` needs the reflection to derive heap indices and pus
 Without a shared cache each builder repeats that work and owns its modules. Inject a caller-owned
 `ShaderCache` to share both:
 
+<!-- example: shader_cache_shared.cpp -->
 ```cpp
-ShaderCache shaders(GetRenderDevice()->GetDevice());
-const auto allocator = CreateVkGraphResourceAllocator(GetRenderDevice());
-const RenderGraphServices services{
-    .device = GetRenderDevice(), .resourceAllocator = allocator.get(), .shaderCache = &shaders};
-RenderGraphBuilder a(services);
-RenderGraphBuilder b(services);
+#include "DescriptorHeapService.h"
+#include "RenderGraph/RenderGraphBuilder.h"
+#include "RenderGraph/ShaderCache.h"
+#include "VkRenderDevice.h"
+
+// Two builders sharing one shader cache: the second loads no module the first already loaded.
+void ShareShaderCache(Muyo::VkRenderDevice& device, Muyo::DescriptorHeapService& heap,
+                      Muyo::RenderGraph::IGraphResourceAllocator& allocator)
+{
+    Muyo::RenderGraph::ShaderCache shaders(device.GetDevice());  // must outlive both builders
+    const Muyo::RenderGraph::RenderGraphServices services{
+        .device = &device, .resourceAllocator = &allocator, .descriptorHeap = &heap, .shaderCache = &shaders};
+
+    Muyo::RenderGraph::RenderGraphBuilder first(services);
+    Muyo::RenderGraph::RenderGraphBuilder second(services);
+}
 ```
 
 An entry is keyed by the shader **name and a hash of its SPIR-V words**, not by the name alone. A `.spv`
@@ -457,15 +588,29 @@ compiled result (keyed on shader content); a `ShaderCache` caches the loaded inp
 Every node declares the resources it uses; the graph writes their heap descriptors at `Build()` and
 resolves the slot for the current execution. The node puts the slot in its own root data:
 
+<!-- example: node_root_data.cpp -->
 ```cpp
-const std::optional<uint32_t> tlas = ctx.GetHeapIndex("TLAS", ResourceUsage::ACCEL_STRUCTURE);
-REQUIRE(tlas.has_value());
-struct Push
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include "RenderGraph/RenderGraphNodeContext.h"
+
+// A node's execute callback that binds a TLAS: the heap index goes into the node's root data, by hand.
+void BindTlasInRoot(Muyo::RenderGraph::RenderGraphNodeContext& ctx)
 {
-    uint2 tlas;
-};
-const Push push{*tlas, 0};
-ctx.PushData(0, std::as_bytes(std::span{&push, 1}));
+    const std::optional<uint32_t> tlas = ctx.GetHeapIndex("TLAS", Muyo::RenderGraph::ResourceUsage::ACCEL_STRUCTURE);
+    if (!tlas)
+    {
+        return;  // this node did not declare the use; Build() already named the ones it requires
+    }
+    struct Push
+    {
+        uint32_t tlas[2];  // the shader's uint2: the heap index, and zero
+    };
+    const Push push{*tlas, 0};
+    ctx.PushData(0, std::as_bytes(std::span{&push, 1}));  // root-data offset 0
+}
 ```
 
 The graph imposes no set or binding convention; the root layout is the host's. The legacy renderer's
@@ -555,27 +700,27 @@ for a later check therefore has to satisfy the earlier ones (usually by declarin
 
 | Message contains | Cause | Fix |
 | --- | --- | --- |
-| `AddResource('X') declares a buffer with count 0` / `stride 0` | R1 | Give the buffer a non-zero `count` and `stride`. |
+| `` AddResource('X') declares a buffer with count 0 `` / `stride 0` | R1 | Give the buffer a non-zero `count` and `stride`. |
 | `... declares an image with a zero extent` | R2 | Give the image a non-zero `extent`. |
 | `... declares an image with VK_FORMAT_UNDEFINED` | R2 | Choose a real `format`. |
 | `... declares an image with 0 mips and … layers` | R2 | `mips` and `layers` are at least 1. |
 | `... declares usage 0` | R3 | Set the Vulkan usage flags the resource needs. |
 | `... declares lifetime Imported, but AddResource …` | lifetime | Use `ImportResource` for a resource the graph does not own. |
-| `Node 'N' uses resource 'R' which is neither declared … nor imported` | use | Declare it with `AddResource` or `ImportResource`. |
-| `Node 'N' uses resource 'R' as a buffer, but the resource is an image` | U1 | Fix `ResourceUse::kind`. |
-| `Node 'N' uses image 'R' as STORAGE_IMAGE, but it was declared without VK_IMAGE_USAGE_STORAGE_BIT` | U2 | Add the flag the role needs to the declaration. |
+| `` Node 'N' uses resource 'R' which is neither declared … nor imported `` | use | Declare it with `AddResource` or `ImportResource`. |
+| `` Node 'N' uses resource 'R' as a buffer, but the resource is an image `` | U1 | Fix `ResourceUse::kind`. |
+| `` Node 'N' uses image 'R' as STORAGE_IMAGE, but it was declared without VK_IMAGE_USAGE_STORAGE_BIT `` | U2 | Add the flag the role needs to the declaration. |
 | `... which is not a buffer usage` | U2 | The role is image-only (or buffer-only); use a role that matches the kind. |
-| `... is a CPU node and declares WRITE of buffer 'R'` | host write | Declare `HOST_WRITE`: a CPU node writes through the host, and `WRITE` is a shader store. |
-| `... is a CPU node and declares WRITE of image 'R'` | host write | There is no host image write; stage it and copy with `TRANSFER_DEST`. |
-| `... declares HOST_WRITE of image 'R'` | host write | There is no host image write; stage it and copy with `TRANSFER_DEST`. |
-| `... declares HOST_WRITE of buffer 'R', which was declared with device-only memory` | host write | Declare the buffer `VMA_MEMORY_USAGE_CPU_TO_GPU` or `CPU_ONLY`. |
-| `Node 'N' needs the descriptor heap, but RenderGraphServices::descriptorHeap is null` | heap | Inject a `DescriptorHeapService`; the graph path is heap-only since B1b. |
-| `Node 'N' declares descriptor bindings; the graph path is heap-only since B1b` | heap | Convert the shaders to a `.heap.slang` variant. |
-| `Node 'N' declares shader 'S', which could not be loaded` | shader source | The provider returned no words for `S`. Check the `searchPath` of the `FileShaderSourceProvider`, or the name mapping of the host's provider. |
-| `Node 'N' reads transient resource 'R' with nothing writing it first` | lifetime | Add the writer, or declare the resource `Persistent`. |
-| `Node 'N' … is a GPU node with no execute callback` | shape | Give the node an `execute` callback. |
-| `Graphics node 'N' declares K shader(s)` / `Compute node 'N' declares K shader(s)` | shape | A graphics node takes vertex + fragment, a compute node exactly one. A node with no shader is allowed. |
-| `Node 'N' attaches 'A' at WxH and 'B' at WxH` | extent | One framebuffer needs one extent. |
+| `` ... is a CPU node and declares WRITE of buffer 'R' `` | host write | Declare `HOST_WRITE`: a CPU node writes through the host, and `WRITE` is a shader store. |
+| `` ... is a CPU node and declares WRITE of image 'R' `` | host write | There is no host image write; stage it and copy with `TRANSFER_DEST`. |
+| `` ... declares HOST_WRITE of image 'R' `` | host write | There is no host image write; stage it and copy with `TRANSFER_DEST`. |
+| `` ... declares HOST_WRITE of buffer 'R', which was declared with device-only memory `` | host write | Declare the buffer `VMA_MEMORY_USAGE_CPU_TO_GPU` or `CPU_ONLY`. |
+| `` Node 'N' needs the descriptor heap, but RenderGraphServices::descriptorHeap is null `` | heap | Inject a `DescriptorHeapService`; the graph path is heap-only since B1b. |
+| `` Node 'N' declares descriptor bindings; the graph path is heap-only since B1b `` | heap | Convert the shaders to a `.heap.slang` variant. |
+| `` Node 'N' declares shader 'S', which could not be loaded `` | shader source | The provider returned no words for `S`. Check the `searchPath` of the `FileShaderSourceProvider`, or the name mapping of the host's provider. |
+| `` Node 'N' reads transient resource 'R' with nothing writing it first `` | lifetime | Add the writer, or declare the resource `Persistent`. |
+| `` Node 'N' … is a GPU node with no execute callback `` | shape | Give the node an `execute` callback. |
+| `` Graphics node 'N' declares K shader(s) `` / `` Compute node 'N' declares K shader(s) `` | shape | A graphics node takes vertex + fragment, a compute node exactly one. A node with no shader is allowed. |
+| `` Node 'N' attaches 'A' at WxH and 'B' at WxH `` | extent | One framebuffer needs one extent. |
 | `Render graph contains a cycle` | dependency | Remove the edge that closes the cycle. |
 
 An `async` compute node on a device without a dedicated compute family is **not** an error: it still gets
@@ -585,7 +730,13 @@ warns once, and `VkRenderDevice::IsComputeQueueDedicated()` is the query an app 
 ## Documentation
 
 - **API reference** — `RenderGraph-api.md` (same directory), generated from the Doxygen comments
-  in the **public headers listed under Public surface above**.
-- **Coverage** — the `render_graph_docs` build target runs Doxygen with `WARN_AS_ERROR`, so an
-  undocumented public entity in that set fails the build.
-- Regenerate with `cmake --build <build-dir> --target render_graph_docs`.
+  in the **public headers listed under Public surface above**. The same reference with navigation
+  and search is published at <https://qgu.io/Muyo/>, beside the references of the other modules.
+- **The standard** — [DocumentationStandard.md](https://github.com/v3c70r/Muyo/blob/master/docs/DocumentationStandard.md)
+  states what "documented"
+  means: every public entity described, with a summary, its parameters, its return value and its
+  failure mode; the examples in this guide compiled by the build.
+- **Coverage** — the `api_docs` build target (and `scripts/sanity.sh docs`, and CI) runs
+  `python3 scripts/api_docs.py --check`, which fails on a public entity that breaks a rule, on a
+  stale reference, or on an example that no longer compiles.
+- Regenerate with `python3 scripts/api_docs.py` or `cmake --build <build-dir> --target api_docs`.

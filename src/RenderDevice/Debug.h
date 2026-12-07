@@ -1,3 +1,7 @@
+/// @file
+/// @brief Error reporting for the device layer (`VK_ASSERT`, `FatalError`, `FatalAbort`), the
+///        `VK_EXT_debug_utils` messenger, object naming and labels, and the validation layer and
+///        extension names (device layer).
 #pragma once
 #include <vulkan/vulkan.h>
 
@@ -24,6 +28,7 @@ public:
     /// @param instance The instance the messenger was created on.
     void Uninitialize(const VkInstance& instance);
 
+    /// Reports whether this object currently holds a created messenger.
     /// @return True when `Initialize` has created a messenger and it has not been destroyed.
     bool IsCreated() const { return m_debugUtilsMessenger != VK_NULL_HANDLE; }
 
@@ -31,11 +36,13 @@ private:
     VkDebugUtilsMessengerEXT m_debugUtilsMessenger = VK_NULL_HANDLE;
 };
 
+/// Returns the name of the instance extension a debug messenger needs.
 /// @return `VK_EXT_DEBUG_UTILS_EXTENSION_NAME`, the instance extension a debug messenger needs.
 ///
 /// The device does not enable it by itself; this names it for a host that chooses to (#58).
 const char* GetValidationExtensionName();
 
+/// Returns the name of the validation layer.
 /// @return `"VK_LAYER_KHRONOS_validation"`, the validation layer's name.
 ///
 /// Requesting it is the host's decision. `Muyo::InitializeDeviceWithValidation` is the engine hosts'
@@ -103,7 +110,8 @@ void endMarker(VkDevice device, VkCommandBuffer cmd);
 
 /// Reports a failed Vulkan call and terminates the process.
 /// @param result The failed result.
-/// @param location Call site, captured by default at each call.
+/// @param location The call site to report.
+/// @note Aborts via `std::abort()` after printing `result` and `location` to `std::cerr`; never returns.
 [[noreturn]] void VKAssertFailed(VkResult result, const std::source_location& location);
 
 /// Assert that a Vulkan call succeeded, in **every** build configuration.
@@ -137,6 +145,7 @@ inline void VK_ASSERT(VkResult result, const std::source_location& location = st
 /// exception-safety requirements on every caller.
 /// @param message What was expected and what was found.
 /// @param location Call site, supplied by the default argument.
+/// @throws std::runtime_error always, with `message` followed by the call site as " (at file:line)".
 [[noreturn]] void FatalError(std::string message,
                              const std::source_location& location = std::source_location::current());
 

@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief The pipeline-state description a node declares, and its conversions to Vulkan enumerators
+///        (RenderGraph).
+
 #include <vulkan/vulkan.h>
 
 #include <array>
@@ -66,6 +70,9 @@ constexpr VkEnum ToVkIndexed(Enum value, const std::array<VkEnum, N>& table, con
 }
 
 /// Maps PrimitiveTopology to the Vulkan enum.
+/// @param topology The graph's topology value to convert.
+/// @return The `VkPrimitiveTopology` it maps to.
+/// @throws std::invalid_argument when `topology` is not one of its enumerators.
 constexpr VkPrimitiveTopology ToVkInputAssembly(PrimitiveTopology topology)
 {
     constexpr std::array kMap{VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
@@ -90,6 +97,9 @@ enum class FillMode : uint8_t
 };
 
 /// Maps FillMode to the Vulkan enum.
+/// @param fillMode The graph's fill mode value to convert.
+/// @return The `VkPolygonMode` it maps to.
+/// @throws std::invalid_argument when `fillMode` is not one of its enumerators.
 constexpr VkPolygonMode ToVkPolygonMode(FillMode fillMode)
 {
     constexpr std::array kMap{VK_POLYGON_MODE_FILL, VK_POLYGON_MODE_LINE};
@@ -106,6 +116,9 @@ enum class CullMode : uint8_t
 };
 
 /// Maps CullMode to the Vulkan enum.
+/// @param cullMode The graph's cull mode value to convert.
+/// @return The `VkCullModeFlagBits` it maps to.
+/// @throws std::invalid_argument when `cullMode` is not one of its enumerators.
 constexpr VkCullModeFlagBits ToVkCullMode(CullMode cullMode)
 {
     constexpr std::array kMap{VK_CULL_MODE_NONE, VK_CULL_MODE_FRONT_BIT, VK_CULL_MODE_BACK_BIT};
@@ -121,6 +134,9 @@ enum class FrontFace : uint8_t
 };
 
 /// Maps FrontFace to the Vulkan enum.
+/// @param frontFace The graph's front face value to convert.
+/// @return The `VkFrontFace` it maps to.
+/// @throws std::invalid_argument when `frontFace` is not one of its enumerators.
 constexpr VkFrontFace ToVkFrontFace(FrontFace frontFace)
 {
     constexpr std::array kMap{VK_FRONT_FACE_CLOCKWISE, VK_FRONT_FACE_COUNTER_CLOCKWISE};
@@ -156,6 +172,9 @@ enum class CompareOp : uint8_t
 };
 
 /// Maps CompareOp to the Vulkan enum.
+/// @param compareOp The graph's comparison operator value to convert.
+/// @return The `VkCompareOp` it maps to.
+/// @throws std::invalid_argument when `compareOp` is not one of its enumerators.
 constexpr VkCompareOp ToVkCompareOp(CompareOp compareOp)
 {
     constexpr std::array kMap{VK_COMPARE_OP_NEVER,
@@ -204,6 +223,9 @@ enum class BlendFactor : uint8_t
 };
 
 /// Maps BlendFactor to the Vulkan enum.
+/// @param blendFactor The graph's blend factor value to convert.
+/// @return The `VkBlendFactor` it maps to.
+/// @throws std::invalid_argument when `blendFactor` is not one of its enumerators.
 constexpr VkBlendFactor ToVkBlendFactor(BlendFactor blendFactor)
 {
     constexpr std::array kMap{VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_SRC_ALPHA,
@@ -220,6 +242,9 @@ enum class BlendOp : uint8_t
 };
 
 /// Maps BlendOp to the Vulkan enum.
+/// @param blendOp The graph's blend operation value to convert.
+/// @return The `VkBlendOp` it maps to.
+/// @throws std::invalid_argument when `blendOp` is not one of its enumerators.
 constexpr VkBlendOp ToVkBlendOp(BlendOp blendOp)
 {
     constexpr std::array kMap{VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT};

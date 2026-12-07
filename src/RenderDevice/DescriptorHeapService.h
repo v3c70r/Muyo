@@ -1,3 +1,6 @@
+/// @file
+/// @brief `DescriptorSlot` and `DescriptorHeapService`: descriptor heap allocation, writes and
+///        lifetime (device layer).
 #pragma once
 
 #include <vulkan/vulkan.h>
@@ -35,6 +38,8 @@ struct DescriptorSlot
 class DescriptorHeapService
 {
 public:
+    /// Holds the region capacities and the number of in-flight executions a `DescriptorHeapService`
+    /// is created with.
     struct Config
     {
         uint32_t imageSlots = 256;        ///< Static slots for images and texel buffers.
@@ -42,9 +47,10 @@ public:
         uint32_t accelerationSlots = 16;  ///< Static slots for acceleration structures.
         uint32_t samplerSlots = 64;       ///< Slots in the sampler heap.
         uint32_t ringSlots = 32;          ///< Slots reserved per execution slot for ring allocations.
-        uint32_t inFlightCount = 2;       ///< Execution slots; ring cursors and retires are per slot.
+        uint32_t inFlightCount = 2;       ///< Execution slots; every region keeps one ring cursor per slot.
     };
 
+    /// Creates a service without heaps; `Initialize` allocates them.
     DescriptorHeapService() = default;
 
     /// Shuts the heaps down, releasing any descriptors still registered.
@@ -66,26 +72,35 @@ public:
     /// @param device Device with `VK_EXT_descriptor_heap` and `descriptorHeap` enabled; must outlive this
     ///        service.
     /// @param config Region and ring sizes. `inFlightCount` must be at least 1.
-    /// @throws std::runtime_error if the device is null, the feature is not enabled, or the requested
-    ///         sizes exceed the implementation's heap maxima.
+    /// @throws std::runtime_error if the device was not created with the descriptor heap feature, the
+    ///         heap entry points are not loaded, an implementation descriptor size is zero, or the
+    ///         requested sizes exceed the implementation's heap maxima.
+    /// @throws std::invalid_argument if `device` is null.
     /// @note Aborts via `VK_ASSERT` if a Vulkan allocation fails.
     void Initialize(VkRenderDevice* device, const Config& config);
 
     /// Destroy the heaps and any registered custom-border indices. Safe to call repeatedly.
     void Shutdown();
 
+    /// Reports whether the service currently owns its heaps.
     /// @return True after a successful `Initialize` and before `Shutdown`.
     bool IsInitialized() const { return m_device != nullptr; }
-    /// @return How many execution slots the rings and staging layout were configured for.
+    /// Reports the number of execution slots the service was configured with.
+    /// @return How many execution slots the rings and staging layout were configured for; 0 until the
+    ///         first `Initialize`.
     uint32_t GetInFlightCount() const { return m_inFlightCount; }
 
     /// Register an image view descriptor.
     /// @param view View description; its image view must outlive the slot.
     /// @param layout Layout the image is in when the shader reads it.
-    /// @param type Sampled or storage image.
-    /// @param bRing Allocate from the region's ring instead of the static free-list.
+    /// @param type Sampled or storage image. Defaults to `VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE`.
+    /// @param bRing True to allocate from the ring of the execution selected by `BeginExecution`; false
+    ///        to allocate a static slot. Defaults to false.
     /// @return The slot. `IndexOf` gives the shader-visible index.
-    /// @throws std::runtime_error if no slot is free or the view info is unsupported.
+    /// @throws std::runtime_error if the service is not initialized, no slot is free, `bRing` is true
+    ///         before `BeginExecution`, the view info is unsupported, or the device reports a zero
+    ///         descriptor size for `type`.
+    /// @note Aborts via `VK_ASSERT` if `vkWriteResourceDescriptorsEXT` rejects the descriptor.
     DescriptorSlot AcquireImage(const VkImageViewCreateInfo& view, VkImageLayout layout,
                                 VkDescriptorType type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, bool bRing = false);
 
@@ -93,9 +108,14 @@ public:
     /// @param format Texel format.
     /// @param address Buffer device address.
     /// @param size Buffer size in bytes.
-    /// @param type Uniform or storage texel buffer.
-    /// @param bRing Allocate from the ring.
+    /// @param type Uniform or storage texel buffer. Defaults to `VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER`.
+    /// @param bRing True to allocate from the ring of the execution selected by `BeginExecution`; false
+    ///        to allocate a static slot. Defaults to false.
     /// @return The slot.
+    /// @throws std::runtime_error if the service is not initialized, `type` is unsupported, no slot is
+    ///         free, `bRing` is true before `BeginExecution`, or the device reports a zero descriptor
+    ///         size for `type`.
+    /// @note Aborts via `VK_ASSERT` if `vkWriteResourceDescriptorsEXT` rejects the descriptor.
     DescriptorSlot AcquireTexelBuffer(VkFormat format, VkDeviceAddress address, VkDeviceSize size,
                                       VkDescriptorType type = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
                                       bool bRing = false);
@@ -103,34 +123,76 @@ public:
     /// Register a buffer descriptor by device address.
     /// @param address Buffer device address.
     /// @param size Buffer size in bytes.
-    /// @param type Uniform or storage buffer.
-    /// @param bRing Allocate from the ring.
+    /// @param type Uniform or storage buffer. Defaults to `VK_DESCRIPTOR_TYPE_STORAGE_BUFFER`.
+    /// @param bRing True to allocate from the ring of the execution selected by `BeginExecution`; false
+    ///        to allocate a static slot. Defaults to false.
     /// @return The slot.
+    /// @throws std::runtime_error if the service is not initialized, `type` is unsupported, no slot is
+    ///         free, `bRing` is true before `BeginExecution`, or the device reports a zero descriptor
+    ///         size for `type`.
+    /// @note Aborts via `VK_ASSERT` if `vkWriteResourceDescriptorsEXT` rejects the descriptor.
     DescriptorSlot AcquireBuffer(VkDeviceAddress address, VkDeviceSize size,
                                  VkDescriptorType type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bool bRing = false);
 
     /// Register an acceleration-structure descriptor.
-    /// @param address Acceleration-structure device address.
-    /// @param bRing Allocate from the ring.
+    /// @param address Acceleration-structure device address; must be a multiple of 256.
+    /// @param bRing True to allocate from the ring of the execution selected by `BeginExecution`; false
+    ///        to allocate a static slot. Defaults to false.
     /// @return The slot.
+    /// @throws std::runtime_error if the service is not initialized, `address` is not a multiple of 256,
+    ///         no slot is free, `bRing` is true before `BeginExecution`, or the device reports a zero
+    ///         descriptor size for acceleration structures.
+    /// @note Aborts via `VK_ASSERT` if `vkWriteResourceDescriptorsEXT` rejects the descriptor.
     DescriptorSlot AcquireAccelerationStructure(VkDeviceAddress address, bool bRing = false);
 
     /// Register a sampler descriptor.
-    /// @param createInfo Sampler description, applied when the slot is written.
-    /// @param bRing Allocate from the ring.
+    ///
+    /// A static request whose create info has no `pNext` chain and no custom border colour is served
+    /// from the sampler cache when a matching sampler is already registered, and is added to the cache
+    /// otherwise; every other request writes a new slot.
+    /// @param createInfo Sampler description, applied when the slot is written. Its `pNext` chain is
+    ///        read during the call and not kept.
+    /// @param bRing True to allocate from the ring of the execution selected by `BeginExecution`; false
+    ///        to allocate a static slot. Defaults to false. A custom border colour cannot be combined
+    ///        with the ring.
     /// @return The slot.
+    /// @throws std::runtime_error if the service is not initialized, `createInfo.pNext` carries a
+    ///         `VkSamplerYcbcrConversionInfo`, a custom border colour is requested with `bRing` true,
+    ///         without the `VK_EXT_custom_border_color` entry points loaded or without a
+    ///         `VkSamplerCustomBorderColorCreateInfoEXT` in `pNext`, no slot is free, `bRing` is true
+    ///         before `BeginExecution`, or the device reports a zero sampler descriptor size.
+    /// @note Aborts via `VK_ASSERT` if `vkRegisterCustomBorderColorEXT` or
+    ///       `vkWriteSamplerDescriptorsEXT` returns an error.
     DescriptorSlot AcquireSampler(const VkSamplerCreateInfo& createInfo, bool bRing = false);
 
     /// Raw form used by the B0 probe: the type selects the region and the host write size, and `info`
     /// carries the already-built image/texel/buffer/AS payload.
+    /// @param type Descriptor type: sampled or storage image, uniform or storage texel buffer, uniform
+    ///        or storage buffer, or acceleration structure.
+    /// @param info Resource descriptor whose payload has the form `type` selects: an image, a texel
+    ///        buffer or an address range. Borrowed for the call: its content is written to the staging
+    ///        heap during the call and the pointer is not kept.
+    /// @param bRing True to allocate from the ring of the execution selected by `BeginExecution`; false
+    ///        to allocate a static slot. Defaults to false.
+    /// @return The slot.
+    /// @throws std::runtime_error if the service is not initialized, `type` is none of the listed types,
+    ///         no slot is free, `bRing` is true before `BeginExecution`, or the device reports a zero
+    ///         descriptor size for `type`.
+    /// @note Aborts via `VK_ASSERT` if `vkWriteResourceDescriptorsEXT` rejects the descriptor.
     DescriptorSlot AcquireResource(VkDescriptorType type, const VkResourceDescriptorInfoEXT& info, bool bRing = false);
 
+    /// Checks that a slot is still current and returns the heap index a shader reads it through.
+    /// @param slot Slot returned by an Acquire* call.
     /// @return The shader-visible heap index for `slot`.
     /// @throws std::runtime_error if the slot is stale, out of range or from another region.
     uint32_t IndexOf(DescriptorSlot slot) const;
 
     /// Retire a static slot after `timelineValue`; the slot returns to the free-list when
     /// `ResetExecution` observes a completed value at least this large.
+    /// @param slot Slot returned by an Acquire* call. A ring slot is ignored: the execution reset
+    ///        releases ring slots.
+    /// @param timelineValue Timeline value after which the slot may be reused; the slot is released by
+    ///        the first `ResetExecution` whose `completedTimeline` is at least this value.
     void Retire(DescriptorSlot slot, uint64_t timelineValue);
     /// Release a static slot immediately. Only safe once every execution that recorded with it has
     /// completed; a slot whose content is still needed by in-flight work must be `Retire`d instead.
@@ -142,31 +204,49 @@ public:
     }
 
     /// Select the execution slot that subsequent ring acquisitions use.
+    /// @param slot Execution slot index, below `GetInFlightCount()`.
+    /// @throws std::runtime_error if `slot` is not below the configured in-flight count.
     void BeginExecution(uint32_t slot);
     /// Reset `slot`'s ring cursors without processing retires. Only safe once every execution that used
     /// the slot has completed (the graph calls it after AcquireSlot waited for that slot).
     /// @param slot Execution slot whose rings are recycled.
+    /// @throws std::runtime_error if `slot` is not below the configured in-flight count.
     void ResetRing(uint32_t slot);
     /// Reset the ring for `slot` and release retired static slots whose timeline has completed.
+    /// @param slot Execution slot whose ring cursors are reset.
+    /// @param completedTimeline Highest timeline value known to have completed; every slot retired with
+    ///        a `timelineValue` at most this large returns to its free-list.
+    /// @throws std::runtime_error if `slot` is not below the configured in-flight count.
     void ResetExecution(uint32_t slot, uint64_t completedTimeline);
 
     /// Copy host-written descriptors into the device-local heaps, make them visible to heap reads and
     /// bind both heaps. Safe to call once per command buffer; a later call re-copies the staging buffers.
+    /// @param commandBuffer Command buffer that receives the staging copies, the barrier and the heap
+    ///        binds. Borrowed for the call.
+    /// @throws std::runtime_error if the service is not initialized.
     void Upload(VkCommandBuffer commandBuffer);
     /// Bind both heaps without uploading (used after a previous `Upload` on the same command buffer).
+    /// @param commandBuffer Command buffer that receives the resource-heap and sampler-heap binds.
+    ///        Borrowed for the call.
+    /// @throws std::runtime_error if the service is not initialized.
     void Bind(VkCommandBuffer commandBuffer) const;
 
+    /// Reports whether acceleration-structure descriptors can use Slang's direct handle representation.
     /// @return True when the implementation's AS descriptor is 8 bytes, matching Slang's direct
     ///         `RaytracingAccelerationStructure.Handle` representation. False means B1b must map or
     ///         reject AS on this implementation.
     bool CanUseDirectAccelerationStructure() const { return m_accelerationStride == 8; }
 
-    /// @return The queried heap properties. Read sizes from the implementation rather than assuming
-    ///         them; a zeroed struct means `Initialize` has not run or the extension is absent.
+    /// Reports the descriptor-heap properties the service was initialized with.
+    /// @return The queried heap properties, borrowed for the service's lifetime. Read sizes from the
+    ///         implementation rather than assuming them; a zeroed struct means `Initialize` has not run
+    ///         or the extension is absent.
     const VkPhysicalDeviceDescriptorHeapPropertiesEXT& GetProperties() const { return m_properties; }
-    /// @return The allocated resource heap size in bytes.
+    /// Reports the size of the allocated resource heap.
+    /// @return The allocated resource heap size in bytes; 0 before `Initialize` and after `Shutdown`.
     VkDeviceSize GetResourceHeapSize() const { return m_resourceSize; }
-    /// @return The allocated sampler heap size in bytes.
+    /// Reports the size of the allocated sampler heap.
+    /// @return The allocated sampler heap size in bytes; 0 before `Initialize` and after `Shutdown`.
     VkDeviceSize GetSamplerHeapSize() const { return m_samplerSize; }
 
 private:

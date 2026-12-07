@@ -1,4 +1,7 @@
 #pragma once
+/// @file
+/// @brief The compiled graph a builder produces and an executor runs (RenderGraph).
+
 #include <vulkan/vulkan.h>
 
 #include <array>
@@ -11,6 +14,8 @@
 #include "RenderGraphNodeContext.h"
 #include "RenderGraphNodeResource.h"
 
+/// The render graph: declarative resources and nodes, with ordering, synchronisation, queues and
+/// descriptors derived from the declaration.
 namespace Muyo::RenderGraph
 {
 /// GPU objects and execution metadata for one node, produced by `RenderGraphBuilder::Build()`.
@@ -69,9 +74,11 @@ struct CompiledRenderGraphNode
 class CompiledRenderGraph
 {
 public:
+    /// The nodes the last `Build()` compiled.
     /// @return The compiled nodes, in execution (topological) order.
     const std::vector<CompiledRenderGraphNode>& GetNodes() const { return m_nodes; }
-    /// @return Number of compiled nodes.
+    /// The number of nodes the last `Build()` compiled.
+    /// @return The node count.
     std::size_t GetNodeCount() const { return m_nodes.size(); }
 
     /// Append a compiled node. Used by `RenderGraphBuilder::Build()` when compiling.
@@ -85,7 +92,8 @@ public:
     /// after the nodes are compiled.
     /// @param families Queue family indices used to decide which resources cross a queue family.
     void RebuildExecutionPlan(const RenderGraphQueueFamilies& families);
-    /// @return The scheduling plan for the current nodes. Read-only during execution.
+    /// The scheduling plan for the current nodes.
+    /// @return The plan. Read-only during execution.
     const RenderGraphExecutionPlan& GetExecutionPlan() const { return m_executionPlan; }
 
     /// Destroy every node's GPU objects and clear the node list. Safe to call repeatedly.

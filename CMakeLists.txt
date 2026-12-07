@@ -331,12 +331,15 @@ target_include_directories(muyo_rg
 # split/packaging is separate.
 target_link_libraries(muyo_rg PUBLIC muyo_device)
 
-# `muyo_debug` is the development-only support surface the remaining tests need: validation-layer policy,
+# `muyo_debug` is the development-only support surface the tests need: validation-layer policy,
 # the capture-tool abstraction with its RenderDoc backend, and the graph trace lane layout. It is a
-# separate small STATIC target rather than part of either library because the device layer deliberately
-# keeps host policy out (#58), and the tests are its only consumer. Deliberately not installed or
-# exported: nothing here is a consumer-facing guarantee. The renderer keeps its own copies of the
-# host-policy half (#318).
+# separate small STATIC target rather than part of either library because the device layer
+# deliberately keeps host policy out (#58). Deliberately not installed or exported: a consumer of
+# the CMake package never sees it, and nothing here is a package guarantee. Its consumers are the
+# in-tree tests and, through this project as a subdirectory, a first-party host that wants the same
+# policy (`muyo-llm` links it for `InitializeDeviceWithValidation`). The renderer keeps its own
+# copies of the host-policy half (#318). It is a documented module all the same
+# (`MODULES["DebugSupport"]` in scripts/api_docs.py, docs/DebugSupport.md).
 add_library(muyo_debug STATIC
     "src/Debug/Validation.cpp"
     "src/Debug/CaptureTool.cpp"
@@ -404,13 +407,31 @@ if(MUYO_RG_INSTALL)
             DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/muyo_rg")
 
     # The device layer ships with the graph (`docs/RenderGraph-Library-Design.md` section 2, "Both ship").
-    # It has no stated public/internal split yet, so its target's headers are its interface; the graph's
-    # public headers directly need DescriptorHeapService.h, PipelineStateBuilder.h, ShaderReflection.h,
+    # Its public surface is stated the same way the graph's is: exactly the headers below, which are the
+    # `RenderDevice` module's `public_headers` in `scripts/api_docs.py`, and `api_docs.py --check` fails
+    # when the two lists disagree. Every device header is public today - the graph's public headers
+    # directly need DescriptorHeapService.h, PipelineStateBuilder.h, ShaderReflection.h,
     # ShaderReflectionFetcher.h and VkExtFuncsLoader.h, `RenderGraphBuilder`'s convenience constructor
-    # names VkRenderDevice.h, and the rest complete the device class surface (VkMemoryAllocator /
-    # VkGraphResourceAllocator).
-    file(GLOB MUYO_DEVICE_HEADERS "${MUYO_ROOT}/src/RenderDevice/*.h")
-    install(FILES ${MUYO_DEVICE_HEADERS} DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/RenderDevice")
+    # names VkRenderDevice.h, and the first-party consumers include the rest (VkMemoryAllocator /
+    # VkGraphResourceAllocator / Debug.h). A glob installed the directory before, which is why a new
+    # header shipped without anyone deciding it was API; when the device layer gets an internal split,
+    # an internal header leaves this list and stops being installed (#53).
+    set(MUYO_DEVICE_PUBLIC_HEADERS
+        Debug.h
+        DescriptorHeapService.h
+        PipelineStateBuilder.h
+        ResourceBarrier.h
+        ShaderReflection.h
+        ShaderReflectionFetcher.h
+        VkExtFuncsLoader.h
+        VkGraphResourceAllocator.h
+        VkMemoryAllocator.h
+        VkRenderDevice.h
+        )
+    foreach(header IN LISTS MUYO_DEVICE_PUBLIC_HEADERS)
+        install(FILES "${MUYO_ROOT}/src/RenderDevice/${header}"
+                DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/RenderDevice")
+    endforeach()
 
     install(TARGETS muyo_rg muyo_device EXPORT muyo_rgTargets
             ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
@@ -543,30 +564,64 @@ endif()
 
 catch_discover_tests(tests)
 
-# ── RenderGraph API documentation ────────────────────────────────────────────
-# Doxygen + Python are optional. When both are present, `render_graph_docs`
-# regenerates docs/RenderGraph-api.md and fails if any public RenderGraph entity
-# is undocumented; CTest runs the same check via the RenderGraphApiDocs test.
-# See docs/README.md.
+# ── API documentation ────────────────────────────────────────────────────────
+# Doxygen + Python are optional. When both are present, `api_docs` regenerates the HTML site and
+# one docs/<Module>-api.md per documented module, and fails when a public entity breaks a rule of
+# docs/DocumentationStandard.md (an undocumented entity, an undocumented parameter or failure mode,
+# a stale checked-in reference). CTest runs the same check as `ApiDocs`, and `ApiDocsSelfTest`
+# checks the checkers. `render_graph_docs` is the target's former name and still builds it.
+# `MODULES` in scripts/api_docs.py names what is documented. See docs/README.md.
 find_program(DOXYGEN_EXECUTABLE
     NAMES doxygen
     HINTS ${MUYO_ROOT}/.tools/doxygen/bin ${MUYO_ROOT}/.tools/doxygen/usr/bin)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 
 if(DOXYGEN_EXECUTABLE AND Python3_Interpreter_FOUND)
-    set(RENDER_GRAPH_DOCS_SCRIPT ${MUYO_ROOT}/scripts/render_graph_docs.py)
-    set(RENDER_GRAPH_DOCS_DIR ${CMAKE_BINARY_DIR}/docs/render_graph)
-    add_custom_target(render_graph_docs
+    set(MUYO_API_DOCS_SCRIPT ${MUYO_ROOT}/scripts/api_docs.py)
+    set(MUYO_API_DOCS_DIR ${CMAKE_BINARY_DIR}/docs/api)
+    add_custom_target(api_docs
         COMMAND ${CMAKE_COMMAND} -E env DOXYGEN=${DOXYGEN_EXECUTABLE}
-                ${Python3_EXECUTABLE} ${RENDER_GRAPH_DOCS_SCRIPT} --output-dir ${RENDER_GRAPH_DOCS_DIR}
+                ${Python3_EXECUTABLE} ${MUYO_API_DOCS_SCRIPT} --output-dir ${MUYO_API_DOCS_DIR}
         WORKING_DIRECTORY ${MUYO_ROOT}
-        COMMENT "Generating RenderGraph API documentation (fails on undocumented API)"
+        COMMENT "Generating the API documentation (fails on a public entity the standard rejects)"
         VERBATIM)
-    add_test(NAME RenderGraphApiDocs
+    add_custom_target(render_graph_docs)
+    add_dependencies(render_graph_docs api_docs)
+    add_test(NAME ApiDocs
         COMMAND ${CMAKE_COMMAND} -E env DOXYGEN=${DOXYGEN_EXECUTABLE}
-                ${Python3_EXECUTABLE} ${RENDER_GRAPH_DOCS_SCRIPT} --check --output-dir ${RENDER_GRAPH_DOCS_DIR})
+                ${Python3_EXECUTABLE} ${MUYO_API_DOCS_SCRIPT} --check --output-dir ${MUYO_API_DOCS_DIR})
+    add_test(NAME ApiDocsSelfTest
+        COMMAND ${Python3_EXECUTABLE} ${MUYO_API_DOCS_SCRIPT} --self-test)
 else()
-    message(STATUS "RenderGraph docs disabled (doxygen/Python3 not found); see docs/README.md")
+    message(STATUS "API docs disabled (doxygen/Python3 not found); see docs/README.md")
+endif()
+
+# ── Documentation examples ───────────────────────────────────────────────────
+# The usage examples in docs/*.md are marked, and this target compiles them against the public
+# targets: one translation unit per example, generated at build time by
+# scripts/extract_doc_examples.py. A guide that shows a service the library no longer has fails
+# the build instead of misleading the next reader - the RenderGraph quick start did exactly that
+# for a while, and nothing noticed until its example was compiled.
+#
+# `tests` depends on the target, so the examples are compiled wherever the tests are, in every
+# configuration the CI matrix and AGENTS.md section 4 build, without adding a target to each
+# command. They are compiled and linked, never run: an example needs a device, and whether it runs
+# is `rg_tests`' business. The unity translation unit is regenerated whenever a page changes, so
+# an example added to a guide is compiled by the next build without a re-configure.
+if(Python3_Interpreter_FOUND)
+    file(GLOB MUYO_DOC_PAGES CONFIGURE_DEPENDS "${MUYO_ROOT}/docs/*.md")
+    set(MUYO_DOC_EXAMPLE_DIR "${CMAKE_BINARY_DIR}/doc-examples")
+    set(MUYO_DOC_EXAMPLE_UNITY "${MUYO_DOC_EXAMPLE_DIR}/all_examples.cpp")
+    add_custom_command(OUTPUT "${MUYO_DOC_EXAMPLE_UNITY}"
+        COMMAND ${Python3_EXECUTABLE} ${MUYO_ROOT}/scripts/extract_doc_examples.py
+                ${MUYO_DOC_PAGES} --out-dir "${MUYO_DOC_EXAMPLE_DIR}"
+        DEPENDS ${MUYO_DOC_PAGES} "${MUYO_ROOT}/scripts/extract_doc_examples.py"
+        COMMENT "Extracting the documentation examples (docs/*.md)"
+        VERBATIM)
+    add_executable(doc_examples "${MUYO_DOC_EXAMPLE_UNITY}" src/tests/DocExamplesMain.cpp)
+    target_link_libraries(doc_examples PRIVATE muyo_rg muyo_device muyo_debug)
+    muyo_enable_deprecation_errors(doc_examples)
+    add_dependencies(tests doc_examples)
 endif()
 
 endif() # MUYO_TOP_LEVEL: tests and docs check

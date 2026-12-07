@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief A device-scoped cache of compiled `VkPipeline` handles and of the driver's `VkPipelineCache`,
+///        shared across builders (RenderGraph).
+
 #include <vulkan/vulkan.h>
 
 #include <cstddef>
@@ -51,9 +55,11 @@ namespace Muyo::RenderGraph
 class PipelineCache
 {
 public:
+    /// Creates an empty cache whose driver cache starts cold.
     /// @param renderDevice Device the cached pipelines are created on. Must be non-null; it has to
     ///        outlive the cache, because destroying a cached pipeline goes through its `VkDevice`.
     /// @throws std::runtime_error when `renderDevice` is null or has no logical device.
+    /// @note Aborts via `VK_ASSERT` if `vkCreatePipelineCache` fails.
     explicit PipelineCache(VkRenderDevice* renderDevice);
     /// Create a cache with driver data from an earlier `GetSerializedData()` on the same device.
     ///
@@ -63,6 +69,7 @@ public:
     /// @param renderDevice Device the cached pipelines are created on; same requirements as above.
     /// @param initialData  Bytes from `GetSerializedData()`, or an empty span for a cold cache.
     /// @throws std::runtime_error when `renderDevice` is null or has no logical device.
+    /// @note Aborts via `VK_ASSERT` if `vkCreatePipelineCache` fails.
     PipelineCache(VkRenderDevice* renderDevice, std::span<const std::uint8_t> initialData);
     /// Destroy every cached pipeline and the `VkPipelineCache` itself. The device must be idle, and no
     /// builder or execution may still refer to an entry - the same requirement as `Reset()`.
@@ -77,6 +84,7 @@ public:
     /// Deleted for the same reason as the move constructor.
     PipelineCache& operator=(PipelineCache&&) = delete;
 
+    /// Looks a pipeline up by the builder's key.
     /// @param key Byte-string key produced by the builder's full-state pipeline key.
     /// @return The cached pipeline, or `VK_NULL_HANDLE` when `key` has no entry.
     VkPipeline Find(std::string_view key) const;
@@ -90,6 +98,7 @@ public:
     /// @param key      Byte-string key produced by the builder's full-state pipeline key.
     /// @param pipeline Pipeline created on `GetDevice()`; ownership transfers only on success.
     /// @return True when the entry was stored and is now owned by the cache; false when `key` was taken.
+    /// @throws std::runtime_error when `pipeline` is `VK_NULL_HANDLE`. The cache is left unchanged.
     bool Insert(std::string_view key, VkPipeline pipeline);
 
     /// Destroy every cached pipeline and clear the map. Safe to call repeatedly.
@@ -102,24 +111,29 @@ public:
     /// driver's data. Destroy the object and create a new one to discard that too.
     void Reset();
 
+    /// The number of pipelines the cache owns.
     /// @return How many pipelines the cache currently owns. Used by tests and diagnostics to observe
     ///         reuse across builders; it is not a frame-cost metric.
     std::size_t GetPipelineCount() const { return m_pipelines.size(); }
 
+    /// The logical device every cached pipeline was created on.
     /// @return The logical device the entries were created on. A builder compares this to its own device
     ///         before borrowing, so a cache shared with the wrong device is a named error.
     VkDevice GetDevice() const { return m_device; }
 
+    /// The driver pipeline cache passed to every pipeline creation.
     /// @return The `VkPipelineCache` passed to pipeline creation. Never `VK_NULL_HANDLE` for a live
     ///         object; the builder passes it to every graphics, compute and ray-tracing create call.
     VkPipelineCache GetVkPipelineCache() const { return m_vkPipelineCache; }
 
+    /// Reads the driver's pipeline-cache data.
     /// @return The driver's pipeline-cache bytes (`vkGetPipelineCacheData`), or an empty vector when the
     ///         driver reports none.
     ///
     /// The bytes are what a caller persists and hands back to the `initialData` constructor. The device
     /// must be idle while this runs: Vulkan requires host access to a `VkPipelineCache` to be externally
     /// synchronized, and a pipeline creation on another thread is the conflict.
+    /// @note Aborts via `VK_ASSERT` if `vkGetPipelineCacheData` fails.
     std::vector<std::uint8_t> GetSerializedData() const;
 
 private:

@@ -10,7 +10,7 @@
 # Usage:
 #   scripts/sanity.sh              docs coverage, formatting and tidy on the lines this branch changed
 #                                  (tidy needs a configured build: cmake -S . -B build)
-#   scripts/sanity.sh docs         documentation coverage + generated markdown
+#   scripts/sanity.sh docs         the documentation standard: surfaces, coverage, examples, references
 #   scripts/sanity.sh descriptor-path  no descriptor-set/layout/pool/push-constant calls in src/RenderGraph
 #   scripts/sanity.sh format       clang-format on the lines this branch changed
 #   scripts/sanity.sh tidy         clang-tidy on the lines this branch changed (fails on a finding)
@@ -51,16 +51,21 @@ bad() { printf '\033[31m%s\033[0m\n' "$*"; }
 fail=0
 
 cmd_docs() {
-    bold "docs: install-list parser self-test, coverage + generated markdown"
+    bold "docs: the checkers' self-tests, then the documentation standard over every module"
     # The install-set comparison is only as good as its parser: a commented-out header must not read
-    # as installed, or the check passes while the package omits it (#299 review P1).
-    if python3 scripts/render_graph_docs.py --self-test; then
-        ok "docs parser self-test OK"
+    # as installed, or the check passes while the package omits it (#299 review P1). The self-test also
+    # proves the comment checker's definition finder and the example extractor on input with a known
+    # answer (docs/DocumentationStandard.md, G6).
+    if python3 scripts/api_docs.py --self-test; then
+        ok "docs self-tests OK"
     else
-        bad "docs parser self-test FAILED"
+        bad "docs self-tests FAILED"
         fail=1
     fi
-    if python3 scripts/render_graph_docs.py --check; then
+    # One Doxygen run over every module in scripts/api_docs.py: the stated surfaces, the hand-written
+    # pages' links and example markers, the comment rules, and whether the checked-in references are
+    # what the generator produces. That the examples compile is the build's half (`doc_examples`).
+    if python3 scripts/api_docs.py --check; then
         ok "docs OK"
     else
         bad "docs FAILED"

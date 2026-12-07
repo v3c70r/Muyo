@@ -1,3 +1,6 @@
+/// @file
+/// @brief Reflection of one SPIR-V module and the merge of several stages' reflections, plus the
+///        SPIR-V file reader (device layer).
 #pragma once
 #include <spirv_reflect.h>
 #include <vulkan/vulkan.h>
@@ -15,8 +18,32 @@
 
 namespace Muyo
 {
+/// Reflects one SPIR-V module into a `ShaderReflection`.
+///
+/// Fills the descriptor bindings, push-constant ranges, input variables, output variables, entry
+/// points (a compute entry point with its workgroup size) and specialization constants the module
+/// declares; the stage flags of the bindings and ranges are the module's stage. The ray-tracing,
+/// input-attachment, resource-decoration, required-feature and required-extension lists stay empty.
+/// Only a failure to create the reflection module throws; a later enumeration that fails leaves its
+/// list empty.
+/// @param spirvCode Words of the SPIR-V module to reflect.
+/// @return The reflection of that one module.
+/// @throws std::runtime_error if SPIRV-Reflect cannot create its module from the code; the message
+///         names the `SpvReflectResult`.
 ShaderReflection FetchShaderReflection(const SpirvCode& spirvCode);
 
+/// Folds the reflections of several shader stages into one `ShaderReflection`.
+///
+/// Descriptor bindings are keyed by `set` and `binding`: a key seen again keeps its first record and
+/// merges the stage flags in with a bitwise OR, and the merged list is sorted by `set`, then
+/// `binding`. A push-constant range that overlaps one already merged is joined with it into one range
+/// spanning both, with the stage flags OR'd; the others are appended unchanged. Input variables,
+/// output variables, entry points, specialization constants and the remaining lists keep each record
+/// once, in first-seen order.
+/// @param reflections One reflection per shader stage, as `FetchShaderReflection` produces them.
+/// @return The merged reflection.
+/// @throws std::runtime_error if two stages declare the same `set` and `binding` with a different
+///         type, count or name, or if an entry point name appears twice for the same stage.
 ShaderReflection MergeShaderReflections(const std::vector<ShaderReflection>& reflections);
 
 /// Read a SPIR-V file into 32-bit words.

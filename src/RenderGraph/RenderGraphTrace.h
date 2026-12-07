@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief The record of one execution a trace sink receives, and the text forms it is rendered to:
+///        JSON, Mermaid and Graphviz (RenderGraph).
+
 #include <vulkan/vulkan.h>
 
 #include <cstddef>
@@ -217,22 +221,27 @@ struct TraceNodeView
 RenderGraphTrace TracePlan(const RenderGraphExecutionPlan& plan, std::span<const TraceNodeView> nodes,
                            const TraceScope& scope);
 
+/// Names an edge kind for a serialised trace.
 /// @param kind Kind to name.
 /// @return The name used in serialised traces, e.g. `transfer`.
 const char* NameOf(TraceEdgeKind kind);
 
+/// Names a barrier kind for a serialised trace.
 /// @param kind Barrier kind to name.
 /// @return `image`, `buffer` or `memory`.
 const char* NameOf(TraceBarrierKind kind);
 
+/// Names an image layout for a serialised trace.
 /// @param layout Image layout to name.
 /// @return The layout's short name (e.g. `shader_read`), or `unknown` for a value this version does not know.
 const char* NameOf(VkImageLayout layout);
 
+/// Names a wait reason for a serialised trace.
 /// @param reason Wait reason to name.
 /// @return `timeline` or `caller`.
 const char* NameOf(TraceWaitReason reason);
 
+/// Names a queue type for a serialised trace.
 /// @param type Queue type to name.
 /// @return The name used in serialised traces, e.g. `compute`.
 const char* NameOf(QueueType type);
@@ -261,6 +270,7 @@ struct TraceField
     std::string (*render)(const RenderGraphTrace&);  ///< Renders the value, already JSON-encoded.
 };
 
+/// Lists the fields the serialised trace carries.
 /// @return Every field the serialised trace carries, in emission order.
 std::span<const TraceField> TraceFields();
 
@@ -300,6 +310,7 @@ struct TraceGraph
     std::vector<TraceGraphEdge> edges;  ///< Dependency edges, labelled with their cause.
 };
 
+/// Projects a trace onto its segments and the edges between them.
 /// @param trace Trace to project.
 /// @return Segments and edges, unlabelled by any diagram syntax.
 TraceGraph ToGraph(const RenderGraphTrace& trace);

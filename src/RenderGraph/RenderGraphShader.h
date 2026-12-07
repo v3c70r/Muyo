@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief The keys that identify a loaded shader - by name, and by name and SPIR-V content - and the shader
+///        asset a cache holds (`ShaderKey`, `ShaderAssetKey`, `ShaderAsset`) (RenderGraph).
+
 #include <vulkan/vulkan.h>
 
 #include <cstddef>
@@ -23,9 +27,11 @@ public:
 
     /// Construct the zero (invalid) key.
     constexpr ShaderKey() = default;
+    /// Builds the key of a shader from its name.
     /// @param s Shader name, without the `.spv` suffix.
     explicit constexpr ShaderKey(std::string_view s) : m_value(Hash(s)) {}
 
+    /// The hash value the key holds.
     /// @return The hash.
     constexpr Value GetValue() const { return m_value; }
 
@@ -40,10 +46,12 @@ public:
     /// Hashes a `ShaderKey` for the `std::unordered_map` used by the caches.
     struct Hasher
     {
+        /// Hashes a `ShaderKey` by its value.
         /// @param key Key to hash.
         /// @return Its hash.
         size_t operator()(const ShaderKey& key) const noexcept { return std::hash<uint64_t>{}(key.GetValue()); }
     };
+    /// Reports whether this key names a shader.
     /// @return True when this key names a shader rather than the default-constructed zero.
     constexpr bool IsValid() const { return m_value != 0; }
 
@@ -75,6 +83,7 @@ struct ShaderAssetKey
 {
     ShaderKey name;            ///< FNV-1a hash of the shader name (no `.spv` suffix).
     uint64_t contentHash = 0;  ///< Hash of the SPIR-V words; see HashSpirv().
+    /// Reports whether both halves of the key name a loaded shader.
     /// @return True when both halves name a loaded shader.
     constexpr bool IsValid() const { return name.IsValid() && contentHash != 0; }
     /// @param other Key to compare.
@@ -83,6 +92,7 @@ struct ShaderAssetKey
     /// Hashes both halves of the key for the cache maps.
     struct Hasher
     {
+        /// Hashes a `ShaderAssetKey` over its name and its content hash.
         /// @param key Key to hash.
         /// @return Hash over the name and content.
         size_t operator()(const ShaderAssetKey& key) const noexcept
@@ -92,6 +102,7 @@ struct ShaderAssetKey
     };
 };
 
+/// Hashes the SPIR-V words of a shader.
 /// @param code Shader SPIR-V words.
 /// @return A word-wise FNV-1a hash identifying the shader content.
 ///

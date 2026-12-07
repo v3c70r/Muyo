@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief The geometry that draws one execution as queue lanes: the lane view of the
+///        graph trace (debug support).
+
 #include <cstddef>
 #include <string>
 #include <vector>

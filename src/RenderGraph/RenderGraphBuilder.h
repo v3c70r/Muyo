@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief Declares a frame as resources and nodes; `Build()` compiles it and `Execute()` runs it
+///        (RenderGraph).
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -113,8 +117,9 @@ public:
 /// scheduling, descriptor content - while the **mechanism** belongs to the host. The device, the memory
 /// and the descriptors are the host's, so they arrive by construction. A caller that supplies all three
 /// runs a graph without the engine's globals, which is what lets a compute-only consumer use it without
-/// the renderer. `RenderGraphBuilder(VkRenderDevice*)` still fills the other two from those globals for
-/// in-tree callers that have not moved, and is marked as the transition rather than the shape.
+/// the renderer. `RenderGraphBuilder(VkRenderDevice*)` is the convenience form: it creates the device's
+/// resource allocator itself and, when the device has the descriptor heap enabled and none is injected,
+/// a heap service with the default capacities.
 ///
 /// A host may also supply the shader **bytes** instead of relying on the graph's file lookup: see
 /// `shaderSource`. The graph owns pipeline creation, so it still compiles the pipelines, but no longer
@@ -175,7 +180,7 @@ struct RenderGraphServices
 ///                                               .resourceAllocator = &allocator,
 ///                                               .descriptorHeap = &heap});
 /// builder.AddResource("Color", ImageResourceDesc{ .format = ..., .extent = ..., .usage = ... });
-/// builder.ImportResource("Vertices", meshManager.m_pVertexBuffer);
+/// builder.ImportResource("Vertices", &vertexBuffer);  // an IGraphBuffer the caller owns
 /// builder.AddNode({ .nodeName = "Opaque", .queueType = QueueType::GRAPHICS, ... });
 /// builder.Build();
 /// builder.Execute();
@@ -191,6 +196,7 @@ struct RenderGraphServices
 class RenderGraphBuilder
 {
 public:
+    /// Creates a builder over services the caller owns.
     /// @param services The device, resource allocator and descriptor allocator the graph uses. Each is
     ///                 required; a missing one is reported by name rather than dereferenced later, and
     ///                 the check throws so it survives `NDEBUG`.
@@ -216,8 +222,9 @@ public:
     /// injected `PipelineCache` is not released: that cache owns it and may still serve another builder.
     ~RenderGraphBuilder();
 
-    /// @return The graph compiled by the last successful Build(); empty before the first and after a
-    ///         failed Build. Exposed for diagnostics and tests that inspect the compiled pipelines.
+    /// The graph the last successful `Build()` compiled.
+    /// @return The compiled graph; empty before the first `Build()` and after a failed one. Exposed for
+    ///         diagnostics and tests that inspect the compiled pipelines.
     const CompiledRenderGraph& GetCompiledGraph() const;
 
     /// Block until every submitted execution has completed. Does not record or submit work; use it
@@ -261,7 +268,9 @@ public:
     RenderGraphBuilder& ImportResource(const ResourceHandle& handle, const IGraphResource* resource,
                                        VkImageLayout currentLayout = VK_IMAGE_LAYOUT_UNDEFINED);
 
-    /// @return The allocation description for a graph-owned resource, if any.
+    /// The allocation description a graph-owned resource was declared with.
+    /// @param handle The resource to look up.
+    /// @return The allocation description, or an empty optional for an imported or unknown resource.
     std::optional<ResourceDesc> GetResourceDesc(const ResourceHandle& handle) const;
 
     /// Resolve a handle to the resource it names: a transient the graph owns (bound into an aliasing
@@ -283,6 +292,7 @@ public:
     /// @return The resource, or nullptr when the handle names nothing the graph can see.
     const IGraphResource* ResolveResource(const ResourceHandle& handle) const;
 
+    /// The transient memory plan of the last build.
     /// @return The last build's transient memory plan: the blocks, their slots, and the two byte totals
     ///         for **one in-flight slot**. The builder allocates one copy of this plan per slot, so the
     ///         graph's total transient memory is `reservedBytes * inFlightCount`; the plan is shared
@@ -294,6 +304,8 @@ public:
 
     // ── Node declaration ─────────────────────────────────────────────────────
     /// Declare a node.
+    /// @param nodeCreateInfo The node's name, queue, shaders, resource uses, pipeline state and execute
+    ///                       callback.
     /// @throws std::runtime_error if the name is already used; a resource use names something neither
     ///         declared with `AddResource` nor imported; a use's `kind` or `usage` does not agree with the
     ///         resource it names (a sampled-only image bound as `STORAGE_IMAGE`, an image role on a
@@ -302,6 +314,8 @@ public:
     void AddNode(const RenderGraphNodeCreateInfo& nodeCreateInfo);
     /// Add an ordering edge: `toNode` runs after `fromNode`. Throws if either node is unknown or
     /// if the edge would create a cycle.
+    /// @param fromNode The node that must run first.
+    /// @param toNode The node that runs after it.
     void AddDependency(const std::string& fromNode, const std::string& toNode);
 
     // ── Build / Execute ──────────────────────────────────────────────────────
@@ -342,9 +356,11 @@ public:
     /// @param info External semaphores to wait on before, and signal after, this execution.
     void Execute(const RenderGraphExecuteInfo& info);
 
+    /// The node names in the order the last `Build()` will execute them.
     /// @return The node names in dependency (topological) order.
     std::vector<std::string> GetExecutionOrder() const;
 
+    /// The execution plan the last `Build()` produced.
     /// @return The plan the last `Build()` produced: queue segments and cross-queue transfers. Derived,
     ///         read-only state, empty before the first `Build()`. It is what tells a caller whether an
     ///         `async` node actually got a cross-queue handover or was serialised on one family.

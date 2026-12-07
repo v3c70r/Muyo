@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief The timeline semaphores, fence and in-flight slot one `Execute()` submits with
+///        (RenderGraph).
+
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
@@ -24,7 +28,7 @@ namespace Muyo::RenderGraph
 /// to each other unless chained through these semaphores.
 struct RenderGraphExecuteInfo
 {
-    /// Waited on before this execution's first work - e.g. the swapchain image-acquired semaphore.
+    /// Waited on before this execution's first work - for example the swapchain image-acquired semaphore.
     VkSemaphore waitSemaphore = VK_NULL_HANDLE;
     /// Value to wait for when `waitSemaphore` is a timeline semaphore. This is what lets a caller chain
     /// one execution onto another's completion: pass the same timeline the earlier execution signalled
@@ -33,7 +37,7 @@ struct RenderGraphExecuteInfo
     /// With a timeline, 0 is legal but waits for nothing - a counter starts at 0, so the wait is already
     /// satisfied. Pass the value you actually mean.
     uint64_t waitValue = 0;
-    /// Signalled once *all* of this execution's queues have completed - e.g. for vkQueuePresentKHR.
+    /// Signalled once *all* of this execution's queues have completed - for example for `vkQueuePresentKHR`.
     VkSemaphore signalSemaphore = VK_NULL_HANDLE;
     /// Value to signal when `signalSemaphore` is a timeline semaphore. Must be greater than the
     /// semaphore's current value, so the default 0 is never valid for one. Ignored for a binary
