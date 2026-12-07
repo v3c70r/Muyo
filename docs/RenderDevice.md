@@ -386,7 +386,7 @@ module, and `MergeShaderReflections(reflections)` combines the stages of one pip
 
 - Bindings are merged by `(set, binding)` and their stage flags are joined. Two stages that declare
   the same binding with a different type, count or name throw.
-- Push-constant ranges that overlap or touch are joined into one range covering both.
+- Push-constant ranges that overlap are joined into one range covering both.
 - Entry points and specialization constants are collected.
 
 A module that is not SPIR-V throws from `FetchShaderReflection`.
