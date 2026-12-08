@@ -1,11 +1,15 @@
 name: docs
 
-# Publishes the generated RenderGraph API reference to GitHub Pages on every push to master.
+# Publishes the generated API reference to GitHub Pages on every push to master.
 #
 # Separate from ci.yml on purpose: the test matrix does not need to rerun to publish a site, and a docs
 # failure must not look like a code failure. The reference is still *checked* on pull requests - the
-# `docs + format` job in ci.yml runs `render_graph_docs.py --check` - so this workflow publishes what
-# that gate already verified rather than being the first place a stale reference is noticed.
+# `docs + format` job in ci.yml runs `api_docs.py --check` - so this workflow publishes what that gate
+# already verified rather than being the first place a stale reference is noticed.
+#
+# One Doxygen run covers every module in scripts/api_docs.py: the classes, namespaces and files of all
+# three, and the hand-written guides as pages, with docs/README.md - the documentation map - as the
+# site's front page.
 #
 # The Pages site must exist with `build_type = workflow` (Settings -> Pages, or
 # `gh api -X POST repos/<owner>/<repo>/pages -f build_type=workflow`). There is deliberately no
@@ -37,10 +41,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 1.9.8 is the Ubuntu 24.04 package, which is the Doxygen version the checked-in reference is
+      # 1.9.8 is the Ubuntu 24.04 package, which is the Doxygen version the checked-in references are
       # generated with (docs/README.md, "Doxygen version"). Do not take `latest`: 1.18.0 truncates long
-      # descriptions in the generated Markdown (measured), so an unpinned generator can publish a
-      # different reference from the one in the tree. The staleness check below is what catches that.
+      # descriptions in the generated Markdown (measured), and JAVADOC_AUTOBRIEF decides where a
+      # description's summary ends, so an unpinned generator can publish a different reference from
+      # the one in the tree. The staleness check below is what catches that.
       - name: Install Doxygen
         run: |
           sudo apt-get update
@@ -49,36 +54,31 @@ jobs:
 
       - name: Generate the reference
         run: |
-          # Enforces the documented surface: every public entity described, the header lists agree with
-          # the checked block and the CMake install list, and no public header includes an internal one.
-          # Writes HTML to site/html (Doxygen's default HTML_OUTPUT) and rewrites docs/RenderGraph-api.md.
-          python3 scripts/render_graph_docs.py --output-dir "$PWD/site"
+          # Enforces the documentation standard over every module: each stated surface, the pages' links
+          # and example markers, and every public entity described with its parameters, return value and
+          # failure mode (docs/DocumentationStandard.md). Writes the HTML site to site/html (Doxygen's
+          # default HTML_OUTPUT) and rewrites each docs/<Module>-api.md.
+          python3 scripts/api_docs.py --output-dir "$PWD/site"
           # The XML is only an intermediate for the Markdown; nothing on the site reads it.
           rm -rf site/xml site/doxygen-warnings.log
 
-      - name: The checked-in reference must already be current
+      - name: The checked-in references must already be current
         run: |
-          # The generator just rewrote docs/RenderGraph-api.md at the pinned version. A difference means
+          # The generator just rewrote every docs/<Module>-api.md at the pinned version. A difference means
           # master carries a stale reference (or a Doxygen version that renders differently), and
           # publishing it would make the site disagree with the tree a reader can cite.
-          git diff --exit-code -- docs/RenderGraph-api.md
+          git diff --exit-code -- 'docs/*-api.md'
 
-      - name: Landing page
+      - name: Front page
         run: |
-          # The API reference is the generated artefact; the handbooks are hand-written Markdown and
-          # stay on GitHub, where they are the canonical copy. Converting them here would add a second
-          # rendering of the same text to keep in step.
+          # docs/README.md is the documentation map and Doxygen's main page, so html/index.html
+          # already lists every module, guide and reference. The site root only forwards there.
           cat > site/index.html <<'HTML'
           <!doctype html>
           <meta charset="utf-8">
-          <title>Muyo RenderGraph</title>
-          <h1>Muyo RenderGraph</h1>
-          <ul>
-            <li><a href="html/index.html">API reference</a> (generated)</li>
-            <li><a href="https://github.com/v3c70r/Muyo/blob/master/docs/RenderGraph.md">Concepts and quick start</a></li>
-            <li><a href="https://github.com/v3c70r/Muyo/blob/master/docs/DescriptorHeap-Bindless-Design.md">Descriptor-heap design</a></li>
-            <li><a href="https://github.com/v3c70r/Muyo/tree/master/docs">All documents</a></li>
-          </ul>
+          <title>Muyo documentation</title>
+          <meta http-equiv="refresh" content="0; url=html/index.html">
+          <p>The Muyo documentation is at <a href="html/index.html">html/index.html</a>.</p>
           HTML
           # Doxygen's output contains `_`-prefixed files and a `search/` directory; Jekyll would drop or
           # rewrite them, so serve the tree as-is.

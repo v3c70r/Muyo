@@ -1,3 +1,6 @@
+/// @file
+/// @brief The result of SPIR-V reflection: descriptor bindings, push constants, IO variables, entry points
+///        and specialization constants (device layer).
 #pragma once
 #include <vulkan/vulkan.h>
 
@@ -10,37 +13,57 @@
 namespace Muyo
 {
 // Interface structure
+/// The words of a SPIR-V module, as `ReadSpirvFile` and `FetchShaderReflection` pass them around.
 using SpirvCode = std::vector<uint32_t>;
+/// The result of reflecting SPIR-V modules: the descriptor bindings, push-constant blocks, IO variables,
+/// entry points and specialization constants they declare.
+///
+/// `FetchShaderReflection` fills one from a single module and `MergeShaderReflections` folds the
+/// reflections of several shader stages into one: bindings with the same `set` and `binding` become a
+/// single record with the stage flags OR'd, overlapping push-constant ranges are combined, and every
+/// other list keeps its unique records. The render graph builds a node from the merged reflection of its
+/// shaders: it rejects a node that still declares descriptor bindings (the graph path is heap-only),
+/// takes the node's push-constant ranges from `pushConstantRanges` and checks the specialization
+/// constants the node supplies against `specializationConstants`.
 struct ShaderReflection
 {
+    /// One descriptor binding a shader declares: where it sits in the set / binding space, and what it is.
     struct DescriptorBinding
     {
-        uint32_t set;
-        uint32_t binding;
-        VkDescriptorType type;
-        uint32_t count;
-        VkShaderStageFlags stageFlags;
-        std::string name;
-        std::vector<uint32_t> arrayDims;
-        VkDescriptorBindingFlags bindingFlags;
+        uint32_t set;                           ///< Descriptor set number the shader declares.
+        uint32_t binding;                       ///< Binding number within that set.
+        VkDescriptorType type;                  ///< The descriptor type of the binding.
+        uint32_t count;                         ///< Array count: the product of `arrayDims`; 1 when not an array.
+        VkShaderStageFlags stageFlags;          ///< Stage the binding was reflected from; a merge ORs the flags.
+        std::string name;                       ///< Reflected name of the binding; empty when reflection reports none.
+        std::vector<uint32_t> arrayDims;        ///< Array dimension lengths; empty when the binding is not an array.
+        VkDescriptorBindingFlags bindingFlags;  ///< Always zero: SPIRV-Reflect does not expose binding flags.
     };
-    std::vector<DescriptorBinding> descriptorBindings;
+    std::vector<DescriptorBinding> descriptorBindings;  ///< One record per descriptor binding the shaders declare.
 
+    /// One push-constant block a shader declares, as the byte range it occupies.
     struct PushConstantRange
     {
-        uint32_t offset;
-        uint32_t size;
-        VkShaderStageFlags stageFlags;
+        uint32_t offset;                ///< Byte offset of the lowest member of the push-constant block.
+        uint32_t size;                  ///< Size of the push-constant block in bytes.
+        VkShaderStageFlags stageFlags;  ///< Stage the block was reflected from; a merge ORs the flags.
     };
-    std::vector<PushConstantRange> pushConstantRanges;
+    std::vector<PushConstantRange> pushConstantRanges;  ///< One record per push-constant block the shaders declare.
 
+    /// One input or output variable of a shader: its location, its format and its array shape.
     struct IOVariable
     {
+        /// IO location index the variable is assigned to.
         uint32_t location;
+        /// Reflected name of the variable; empty when reflection reports none.
         std::string name;
+        /// The variable's format as reflection reports it, a `SpvReflectFormat` value stored as a raw number.
         uint32_t type;  // Optionally use VkFormat or custom enum
+        /// Array dimension lengths; empty when the variable is not an array.
         std::vector<uint32_t> arrayDims;
+        /// True when the variable carries the SPIR-V `BuiltIn` decoration.
         bool isBuiltIn;
+        /// Name of the built-in variable, the same string as `name`; empty unless `isBuiltIn` is true.
         std::string builtInName;  // if isBuiltIn
         bool operator==(const IOVariable& other) const
         {
@@ -48,26 +71,34 @@ struct ShaderReflection
                    arrayDims == other.arrayDims && isBuiltIn == other.isBuiltIn && builtInName == other.builtInName;
         }
     };
-    std::vector<IOVariable> inputVariables;
-    std::vector<IOVariable> outputVariables;
+    std::vector<IOVariable> inputVariables;   ///< One record per input variable the shaders declare.
+    std::vector<IOVariable> outputVariables;  ///< One record per output variable the shaders declare.
 
+    /// The local size of a compute entry point, in invocations along each workgroup dimension.
     struct WorkgroupSize
     {
+        /// @var uint32_t WorkgroupSize::x
+        /// Invocations along the x dimension of the workgroup.
+        /// @var uint32_t WorkgroupSize::y
+        /// Invocations along the y dimension of the workgroup.
+        /// @var uint32_t WorkgroupSize::z
+        /// Invocations along the z dimension of the workgroup.
         uint32_t x, y, z;
         bool operator==(const WorkgroupSize& other) const { return x == other.x && y == other.y && z == other.z; }
     };
+    /// One entry point a module declares: its name, its stage and, for compute shaders, its local size.
     struct EntryPoint
     {
-        std::string name;
-        VkShaderStageFlagBits stage;
-        std::optional<WorkgroupSize> workgroupSize;
+        std::string name;                            ///< Name of the entry point; empty when reflection reports none.
+        VkShaderStageFlagBits stage;                 ///< The stage the entry point runs on.
+        std::optional<WorkgroupSize> workgroupSize;  ///< Local size of a compute entry point; unset for other stages.
 
         bool operator==(const EntryPoint& other) const
         {
             return name == other.name && stage == other.stage && workgroupSize == other.workgroupSize;
         }
     };
-    std::vector<EntryPoint> entryPoints;
+    std::vector<EntryPoint> entryPoints;  ///< One record per entry point the shaders declare.
 
     /// A shader specialization constant, as the SPIR-V declares it.
     ///
@@ -87,53 +118,58 @@ struct ShaderReflection
             return id == other.id && name == other.name && size == other.size && defaultValue == other.defaultValue;
         }
     };
-    std::vector<SpecializationConstant> specializationConstants;
+    std::vector<SpecializationConstant> specializationConstants;  ///< One record per specialization constant.
 
+    /// One ray-tracing entry point: its stage, its name, and the sizes of its ray payload and hit attributes.
     struct RayTracingInfo
     {
-        VkShaderStageFlagBits stage;
-        std::string entryPoint;
-        uint32_t payloadSize;
-        uint32_t attributeSize;
+        VkShaderStageFlagBits stage;  ///< Stage the ray-tracing shader runs on.
+        std::string entryPoint;       ///< Name of the ray-tracing entry point.
+        uint32_t payloadSize;         ///< Ray payload size in bytes.
+        uint32_t attributeSize;       ///< Hit attribute size in bytes.
         bool operator==(const RayTracingInfo& other) const
         {
             return stage == other.stage && entryPoint == other.entryPoint && payloadSize == other.payloadSize &&
                    attributeSize == other.attributeSize;
         }
     };
-    std::vector<RayTracingInfo> rayTracingInfos;
+    std::vector<RayTracingInfo> rayTracingInfos;  ///< Ray-tracing records; not filled by `FetchShaderReflection`.
 
+    /// One input attachment a shader declares: its descriptor binding and input attachment index.
     struct InputAttachment
     {
-        uint32_t set;
-        uint32_t binding;
-        uint32_t inputAttachmentIndex;
-        std::string name;
+        uint32_t set;                   ///< Descriptor set number of the input attachment.
+        uint32_t binding;               ///< Binding number of the input attachment.
+        uint32_t inputAttachmentIndex;  ///< Input attachment index the shader assigns.
+        std::string name;               ///< Reflected name of the input attachment.
         bool operator==(const InputAttachment& other) const
         {
             return set == other.set && binding == other.binding && inputAttachmentIndex == other.inputAttachmentIndex &&
                    name == other.name;
         }
     };
-    std::vector<InputAttachment> inputAttachments;
+    std::vector<InputAttachment> inputAttachments;  ///< Input attachments; not filled by `FetchShaderReflection`.
 
+    /// One descriptor binding's SPIR-V decorations: whether the shader reads or writes the resource, and
+    /// whether the resource is coherent and volatile.
     struct ResourceDecoration
     {
-        uint32_t set;
-        uint32_t binding;
-        bool readonly;
-        bool writeonly;
-        bool coherent;
-        bool volatile_;
+        uint32_t set;      ///< Descriptor set number of the decorated resource.
+        uint32_t binding;  ///< Binding number of the decorated resource.
+        bool readonly;     ///< True when the shader declares the resource read-only (`NonWritable`).
+        bool writeonly;    ///< True when the shader declares the resource write-only (`NonReadable`).
+        bool coherent;     ///< True when the shader declares the resource `Coherent`.
+        bool volatile_;    ///< True when the shader declares the resource `Volatile`.
         bool operator==(const ResourceDecoration& other) const
         {
             return set == other.set && binding == other.binding && readonly == other.readonly &&
                    writeonly == other.writeonly && coherent == other.coherent && volatile_ == other.volatile_;
         }
     };
+    /// Resource decoration records; not filled by `FetchShaderReflection`.
     std::vector<ResourceDecoration> resourceDecorations;
 
-    std::vector<std::string> requiredFeatures;
-    std::vector<std::string> requiredExtensions;
+    std::vector<std::string> requiredFeatures;    ///< Required feature names; not filled by `FetchShaderReflection`.
+    std::vector<std::string> requiredExtensions;  ///< Required extension names; not filled by `FetchShaderReflection`.
 };
 }  // namespace Muyo

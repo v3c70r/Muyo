@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief A device-scoped cache of loaded shaders: `VkShaderModule`, SPIR-V words and reflection, keyed by
+///        name and content hash (RenderGraph).
+
 #include <vulkan/vulkan.h>
 
 #include <cstddef>
@@ -43,6 +47,7 @@ namespace Muyo::RenderGraph
 class ShaderCache
 {
 public:
+    /// Creates an empty cache for `device`.
     /// @param device Device the shader modules are created on. Must not be `VK_NULL_HANDLE`, and has to
     ///        outlive the cache: destroying a module needs the same device.
     /// @throws std::runtime_error when `device` is `VK_NULL_HANDLE`.
@@ -89,17 +94,21 @@ public:
     ///         that cannot be read.
     std::optional<ShaderAssetKey> LoadShader(const std::string& shaderName, const IShaderSourceProvider& source);
 
+    /// Looks a loaded shader up by its key.
     /// @param key Key returned by `LoadShader`.
     /// @return The module, SPIR-V words and reflection for `key`, or nullptr when it is not cached.
     const ShaderAsset* GetShaderAsset(const ShaderAssetKey& key) const;
 
+    /// The number of shader modules the cache owns.
     /// @return How many shader modules the cache currently owns.
     std::size_t GetModuleCount() const { return m_assets.size(); }
 
+    /// The number of modules the cache has created over its lifetime, which is its misses.
     /// @return How many modules the cache has created over its lifetime (its misses). A second builder
     ///         loading the same shaders leaves this unchanged; tests use it as the reuse evidence.
     std::uint64_t GetModuleCreateCount() const { return m_moduleCreateCount; }
 
+    /// The device the modules were created on.
     /// @return The device the modules were created on, so a builder can reject a cache from another one.
     VkDevice GetDevice() const { return m_device; }
 

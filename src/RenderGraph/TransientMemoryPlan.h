@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief What a build decided about transient memory: the blocks, the slots bound into them and the two byte
+///        totals (RenderGraph).
+
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
@@ -126,6 +130,7 @@ struct TransientMemoryPlan
     /// together are the whole point - see `SharesMemory`.
     VkDeviceSize individualBytes = 0;
 
+    /// The number of distinct offsets the plan reserves across all blocks.
     /// @return How many distinct offsets the plan reserves across all blocks.
     std::size_t SlotCount() const
     {
@@ -133,6 +138,7 @@ struct TransientMemoryPlan
         for (const TransientMemoryBlock& block : blocks) count += block.slots.size();
         return count;
     }
+    /// Reports whether the plan shares memory between resources.
     /// @return True when the plan allocates less than one resource each, i.e. some slot is shared.
     ///         False is a legitimate answer for a graph whose transients all overlap; it is not a
     ///         failure, and a caller that reports it as one would be reporting on its own graph.

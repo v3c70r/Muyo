@@ -1,3 +1,5 @@
+/// @file
+/// @brief The VMA allocator wrapper, its allocation pools and the aliasing primitives (device layer).
 #pragma once
 #include <vk_mem_alloc.h>
 
@@ -7,6 +9,10 @@ namespace Muyo
 {
 class VkRenderDevice;
 
+/// The VMA pool a buffer is allocated from.
+///
+/// `Default` leaves the choice to VMA; `SBT` and `BVH` select the two pools `VkMemoryAllocator::Initalize`
+/// creates when the library is built with ray tracing.
 enum class PoolType
 {
     Default,  ///< VMA's default allocation path.
@@ -14,17 +20,19 @@ enum class PoolType
     BVH,      ///< The acceleration-structure pool, aligned for scratch offsets.
 };
 
-// Wrap allocator
-//
-// Every method that allocates or maps a resource checks its VMA/Vulkan `VkResult` with `VK_ASSERT` and
-// aborts on failure, so there is no error code to inspect: an out-of-memory is a hard stop rather than a
-// null handle used a few lines later. The destroy/free methods return `void` and need no check.
+/// The VMA allocator this repository's resources allocate through.
+///
+/// Wraps a `VmaAllocator` and, when the library is built with ray tracing, the shader-binding-table and
+/// acceleration-structure pools its buffers are allocated from. Every method that allocates or maps a
+/// resource checks its VMA/Vulkan `VkResult` with `VK_ASSERT` and aborts on failure, so there is no error
+/// code to inspect: an out-of-memory is a hard stop rather than a null handle used a few lines later. The
+/// destroy/free methods return `void` and need no check.
 class VkMemoryAllocator
 {
 public:
     /// Create the VMA allocator for `pDevice` and, with ray tracing, its SBT and BVH pools.
     /// @param pDevice Device to allocate from; must outlive this allocator.
-    /// @throws std::invalid_argument if `pDevice` is null.
+    /// @throws std::runtime_error if `pDevice` is null.
     /// @note Aborts via `VK_ASSERT` if VMA allocation or pool creation fails.
     void Initalize(VkRenderDevice *pDevice);
 
@@ -33,17 +41,36 @@ public:
 
     /// Construct an uninitialised allocator; call `Initalize` before allocating.
     VkMemoryAllocator();
+    /// Creates a buffer and its memory together on VMA's default allocation path.
+    /// @param size              Buffer size in bytes.
+    /// @param nBufferUsageFlags Vulkan buffer usage flags.
+    /// @param nMemoryUsageFlags Intended memory usage, as VMA interprets it.
+    /// @param[out] buffer       Receives the created buffer.
+    /// @param[out] allocation   Receives its allocation.
     /// @note Aborts via `VK_ASSERT` if the allocation fails (for example out of device memory).
     void AllocateBuffer(size_t size, VkBufferUsageFlags nBufferUsageFlags, VmaMemoryUsage nMemoryUsageFlags,
                         VkBuffer &buffer, VmaAllocation &allocation);
+    /// Creates a buffer and its memory together, with a name VMA stores on the allocation and a pool to
+    /// allocate from.
+    /// @param size              Buffer size in bytes.
+    /// @param nBufferUsageFlags Vulkan buffer usage flags.
+    /// @param nMemoryUsageFlags Intended memory usage, as VMA interprets it.
+    /// @param[out] buffer       Receives the created buffer.
+    /// @param[out] allocation   Receives its allocation.
+    /// @param bufferName        Name VMA copies into the allocation's user data; may be empty.
+    /// @param ePoolType         Pool to allocate from. Defaults to `PoolType::Default`.
     /// @note Aborts via `VK_ASSERT` if the allocation fails (for example out of device memory).
     void AllocateBuffer(size_t size, VkBufferUsageFlags nBufferUsageFlags, VmaMemoryUsage nMemoryUsageFlags,
                         VkBuffer &buffer, VmaAllocation &allocation, std::string bufferName,
                         PoolType ePoolType = PoolType::Default);
-    /// Free a buffer and its allocation. Handles a null allocation (an unbound buffer).
-    /// @param[in,out] buffer Buffer to destroy; left as a destroyed handle on return.
-    /// @param[in,out] allocation Allocation to free; left null on return.
+    /// Free a buffer and its allocation. Handles a null allocation (an unbound buffer). Both arguments keep
+    /// their values, which are stale once the call returns.
+    /// @param buffer Buffer to destroy.
+    /// @param allocation Allocation to free; may be null for an unbound buffer.
     void FreeBuffer(VkBuffer &buffer, VmaAllocation &allocation);
+    /// Maps an allocation's memory and stores a host pointer to its first byte.
+    /// @param allocation Allocation to map.
+    /// @param[out] ppData Receives a host pointer to the first byte of the mapped memory.
     /// @note Aborts via `VK_ASSERT` if the mapping fails.
     void MapBuffer(VmaAllocation &allocation, void **ppData);
     /// Unmap an allocation previously mapped by `MapBuffer`.
@@ -52,15 +79,16 @@ public:
 
     /// Allocate an image and its memory.
     /// @param pImageInfo Image create info; must not be null.
-    /// @param nMemoryUsage Intended memory usage, as VMA interprets it.
+    /// @param nMemoryUsageFlags Intended memory usage, as VMA interprets it.
     /// @param[out] image Receives the image handle.
     /// @param[out] allocation Receives the allocation.
     /// @note Aborts via `VK_ASSERT` if the allocation fails (for example out of device memory).
     void AllocateImage(const VkImageCreateInfo *pImageInfo, VmaMemoryUsage nMemoryUsageFlags, VkImage &image,
                        VmaAllocation &allocation);
-    /// Free an image and its allocation. Handles a null allocation (an unbound image).
-    /// @param[in,out] image Image to destroy; left as a destroyed handle on return.
-    /// @param[in,out] allocation Allocation to free; left null on return.
+    /// Free an image and its allocation. Handles a null allocation (an unbound image). Both arguments keep
+    /// their values, which are stale once the call returns.
+    /// @param image Image to destroy.
+    /// @param allocation Allocation to free; may be null for an unbound image.
     void FreeImage(VkImage &image, VmaAllocation &allocation);
 
     // ── Aliasing ─────────────────────────────────────────────────────────────
@@ -78,18 +106,28 @@ public:
     ///                     VMA's own recipe, and the AND is what makes the block valid for all of them.
     /// @param nMemoryUsage Intended usage of the block.
     /// @return The block. Free it with `FreeAliasingBlock` once everything bound to it is destroyed.
+    /// @note Aborts via `VK_ASSERT` if `vmaAllocateMemory` fails (for example out of device memory).
     VmaAllocation AllocateAliasingBlock(const VkMemoryRequirements &requirements, VmaMemoryUsage nMemoryUsage);
 
     /// Bind an already-created buffer to a byte offset of an aliasing block.
     /// The offset must satisfy the buffer's own memory alignment, which is why the requirements are
     /// queried before the offsets are chosen.
+    /// @param buffer  The unbound buffer to bind.
+    /// @param block   The aliasing block, from `AllocateAliasingBlock`.
+    /// @param nOffset Byte offset inside the block; zero binds its start.
+    /// @note Aborts via `VK_ASSERT` if `vmaBindBufferMemory2` fails.
     void BindBufferToBlock(VkBuffer buffer, VmaAllocation block, VkDeviceSize nOffset);
 
     /// Bind an already-created image to a byte offset of an aliasing block.
+    /// @param image   The unbound image to bind.
+    /// @param block   The aliasing block, from `AllocateAliasingBlock`.
+    /// @param nOffset Byte offset inside the block; zero binds its start.
+    /// @note Aborts via `VK_ASSERT` if `vmaBindImageMemory2` fails.
     void BindImageToBlock(VkImage image, VmaAllocation block, VkDeviceSize nOffset);
 
     /// Free an aliasing block. Every resource bound to it must already be destroyed: memory is not
     /// released while something is still bound, and the validation layer says so.
+    /// @param block The block to free; left null on return. A null block is ignored.
     void FreeAliasingBlock(VmaAllocation &block);
 
     /// Create a buffer with no memory bound to it, for a caller that will bind it into a block itself.
@@ -102,8 +140,10 @@ public:
     /// @param nSize              Buffer size in bytes.
     /// @param nBufferUsageFlags  Vulkan buffer usage flags.
     /// @param buffer             Receives the created, unbound buffer.
+    /// @note Aborts via `VK_ASSERT` if `vkCreateBuffer` fails.
     void CreateUnboundBuffer(VkDeviceSize nSize, VkBufferUsageFlags nBufferUsageFlags, VkBuffer &buffer);
 
+    /// Returns the size, alignment and memory types a block must offer for this buffer.
     /// @param buffer A buffer created by `CreateUnboundBuffer`.
     /// @return Its memory requirements, which is what a block has to satisfy for it.
     VkMemoryRequirements QueryBufferRequirements(VkBuffer buffer) const;
@@ -116,8 +156,10 @@ public:
     /// when the allocation is null - so a resource wrapping one needs no separate destructor.
     /// @param imageInfo Vulkan image create info.
     /// @param image     Receives the created, unbound image.
+    /// @note Aborts via `VK_ASSERT` if `vkCreateImage` fails.
     void CreateUnboundImage(const VkImageCreateInfo &imageInfo, VkImage &image);
 
+    /// Returns the size, alignment and memory types a block must offer for this image.
     /// @param image An image created by `CreateUnboundImage`.
     /// @return Its memory requirements, which is what a block has to satisfy for it.
     VkMemoryRequirements QueryImageRequirements(VkImage image) const;
@@ -129,6 +171,7 @@ private:
         VK_NULL_HANDLE;  // VkPhysicalDeviceAccelerationStructurePropertiesKHR::minAccelerationStructureScratchOffsetAlignment
 };
 
+/// Returns the process-wide allocator.
 /// @return The process-wide allocator used by the engine's resources. A library client that owns a
 ///         `VkRenderDevice` should construct and inject its own `VkMemoryAllocator` instead.
 VkMemoryAllocator *GetMemoryAllocator();

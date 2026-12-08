@@ -31,9 +31,10 @@ a device. Both configurations (default and `-DFEATURE_RAY_TRACING=ON`) must pass
 - **CMake package** — `cmake --install` writes `Muyo::muyo_rg` and `Muyo::muyo_device`; a consumer can
   `find_package(muyo_rg 0.1 REQUIRED)` and link `Muyo::muyo_rg` without the source tree.
 
-The public surface is stated and coverage-enforced: [`docs/RenderGraph.md`](docs/RenderGraph.md) lists
-it, `scripts/render_graph_docs.py --check` verifies it, and the generated API reference is published at
-<https://qgu.io/Muyo/> on every push to `master`.
+The public surface of each library is stated and standard-enforced: the module guides list it,
+`scripts/api_docs.py --check` verifies it and everything [`docs/DocumentationStandard.md`](docs/DocumentationStandard.md)
+requires, and the generated API reference of every module is published at <https://qgu.io/Muyo/> on
+every push to `master`. The map of guides and references is [`docs/README.md`](docs/README.md).
 
 ## Key documents
 
@@ -41,7 +42,11 @@ it, `scripts/render_graph_docs.py --check` verifies it, and the generated API re
 | --- | --- |
 | [`AGENTS.md`](AGENTS.md) | Working agreement: branches, testing, review (including the second-machine rule). |
 | [`docs/Roadmap.md`](docs/Roadmap.md) | The plan: goal, phases, gates, debt policy, risks. |
+| [`docs/README.md`](docs/README.md) | The documentation map: guides, API references, how to generate and check them. |
 | [`docs/RenderGraph.md`](docs/RenderGraph.md) | RenderGraph concept, quick start, public surface. |
+| [`docs/RenderDevice.md`](docs/RenderDevice.md) | The device layer: bring-up, memory, pipelines, the descriptor heap. |
+| [`docs/DebugSupport.md`](docs/DebugSupport.md) | The development-only support target: validation, capture tools, trace view. |
+| [`docs/DocumentationStandard.md`](docs/DocumentationStandard.md) | The documentation standard and how it is enforced. |
 | [`docs/RenderGraph-Library-Design.md`](docs/RenderGraph-Library-Design.md) | Target architecture and recorded decisions. |
 | [`docs/Consumers.md`](docs/Consumers.md) | Who consumes the library and the guarantees each relies on. |
 | [`CHANGELOG.md`](CHANGELOG.md) | Consumer-visible changes, breaking entries marked. |

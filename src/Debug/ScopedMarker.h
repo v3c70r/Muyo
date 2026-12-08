@@ -1,4 +1,7 @@
 #pragma once
+/// @file
+/// @brief `ScopedMarker`: a scope that opens a Vulkan debug label and a capture-tool marker on a queue or
+///        command buffer, and the `SCOPED_MARKER` macro that names one (debug support).
 
 #include <vulkan/vulkan.h>
 
@@ -28,6 +31,7 @@ template <class T>
 class ScopedMarker
 {
 public:
+    /// Opens the label and the marker; both close when the object is destroyed.
     /// @param device Device that owns @p vkObj.
     /// @param vkObj Queue or command buffer to label.
     /// @param marker Label text.
@@ -49,8 +53,14 @@ private:
 }  // namespace Muyo
 
 // Create a macro to generate local variables
+/// \cond INTERNAL
 #define TOKENPASTE(x, y) x##y
 #define TOKENPASTE2(x, y) TOKENPASTE(x, y)
+/// \endcond
 
+/// Opens a `ScopedMarker` on `OBJ` for the rest of the current scope.
+/// @param DEVICE  Device that owns `OBJ`.
+/// @param OBJ     Queue or command buffer to label.
+/// @param MESSAGE Label text.
 #define SCOPED_MARKER(DEVICE, OBJ, MESSAGE) \
     auto TOKENPASTE2(scoped_marker_, __LINE__) = ScopedMarker(DEVICE, OBJ, MESSAGE)

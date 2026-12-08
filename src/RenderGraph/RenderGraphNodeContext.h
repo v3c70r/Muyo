@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief The context a node's `execute` callback receives: its command buffer, heap indices, root data and
+///        resources (RenderGraph).
+
 #include <vulkan/vulkan.h>
 
 #include <cstddef>
@@ -64,6 +68,10 @@ struct RenderGraphNodeContext
     std::vector<std::pair<uint32_t, uint32_t>> pushedRanges;
 
     /// Allocate root memory for this node from the execution's arena.
+    /// @param size      The number of bytes to allocate.
+    /// @param alignment The required alignment in bytes.
+    /// @return The allocated slice. It belongs to the execution's arena and stays valid until the
+    ///         execution is reset.
     /// @throws std::runtime_error when the node has no root allocator or the arena is exhausted.
     RenderGraphRootSlice AllocateRoot(size_t size, size_t alignment)
     {
@@ -72,6 +80,9 @@ struct RenderGraphNodeContext
     }
 
     /// Write a 32-bit heap index into a root slice.
+    /// @param slice  The root slice to write into.
+    /// @param offset The byte offset of the index within the slice.
+    /// @param index  The heap index to store.
     /// @throws std::runtime_error when the write would leave the slice.
     void WriteRootIndex(RenderGraphRootSlice& slice, size_t offset, uint32_t index)
     {
@@ -96,6 +107,9 @@ struct RenderGraphNodeContext
         vkCmdPipelineBarrier2(commandBuffer, &dependency);
     }
 
+    /// Looks up the heap index a resource use of this node was given.
+    /// @param handle The resource the use names.
+    /// @param usage  The usage that tells the uses of one resource apart.
     /// @return The heap index for a use, if this node registered it.
     std::optional<uint32_t> GetHeapIndex(const ResourceHandle& handle, ResourceUsage usage) const
     {
@@ -105,7 +119,10 @@ struct RenderGraphNodeContext
 
     /// Record opaque root data for this node. Offsets are host-defined; the graph only bounds them by
     /// the device's push-data limit. The pipeline has no layout, so this backs the shader's push block.
-    /// @throws std::runtime_error when the node is not a heap node or the range exceeds the device limit.
+    /// @param offset The byte offset of the data within the node's root data.
+    /// @param bytes  The root data to record.
+    /// @throws std::runtime_error when the node is not a heap node, the entry point is not loaded, or the
+    ///         range exceeds the device limit.
     void PushData(uint32_t offset, std::span<const std::byte> bytes)
     {
         if (descriptorHeap == nullptr)

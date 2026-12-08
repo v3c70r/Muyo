@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief How a graph-owned buffer or image is allocated: `BufferResourceDesc`, `ImageResourceDesc` and the
+///        create info they become (RenderGraph).
+
 #include <vulkan/vulkan.h>
 
 #include <memory>
@@ -41,6 +45,7 @@ struct ImageResourceDesc
 /// The complete set of resource types the graph knows how to allocate.
 using ResourceDesc = std::variant<BufferResourceDesc, ImageResourceDesc>;
 
+/// Builds the `VkImageCreateInfo` a graph-owned image is created with.
 /// @param physicalDevice Physical device the format is queried against.
 /// @param desc           Image declaration.
 /// @return The create info an image of `desc` is created with.

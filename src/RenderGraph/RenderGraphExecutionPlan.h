@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief The scheduling plan a build derives: its queue segments, its cross-queue transfers, and the
+///        queue-family lookup (RenderGraph).
+
 #include <vulkan/vulkan.h>
 
 #include <cstddef>
@@ -28,6 +32,7 @@ inline QueueType GetQueueKey(QueueType type, bool bAsync)
     return (type == QueueType::COMPUTE && bAsync) ? QueueType::COMPUTE : QueueType::GRAPHICS;
 }
 
+/// Resolves a queue type to the Vulkan queue family it runs on.
 /// @param queueType A resolved queue key (as returned by `GetQueueKey`).
 /// @param families Queue family indices for this device.
 /// @return The Vulkan queue family the key runs on. Compute uses the compute family; graphics,
@@ -83,10 +88,13 @@ struct RenderGraphExecutionPlan
     /// Resources crossing a queue-family boundary between two segments.
     std::vector<RenderGraphQueueTransfer> transfers;
 
+    /// Reports whether the plan has any work.
     /// @return True when the graph has no GPU work to run.
     bool IsEmpty() const { return segments.empty(); }
+    /// The number of queue segments in the plan.
     /// @return Number of queue segments.
     std::size_t GetSegmentCount() const { return segments.size(); }
+    /// The number of cross-queue transfers in the plan.
     /// @return Number of cross-queue transfers.
     std::size_t GetTransferCount() const { return transfers.size(); }
 };

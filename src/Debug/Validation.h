@@ -1,4 +1,7 @@
 #pragma once
+/// @file
+/// @brief The validation-layer opt-in this repository's hosts use: `InitializeDeviceWithValidation`
+///        (debug support).
 
 #include <vector>
 

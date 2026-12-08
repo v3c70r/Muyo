@@ -1,0 +1,669 @@
+# The device layer (`muyo_device`)
+
+`muyo_device` is the bottom of the stack: the Vulkan 1.4 instance, the logical device and its queues,
+memory allocation, command pools, submission, image barriers, shader reflection, the pipeline
+builders and the descriptor-heap service. A headless client links it without a window or a surface,
+and the render graph ([RenderGraph.md](RenderGraph.md)) builds on it and links nothing else.
+
+Two things shape everything in this layer:
+
+- **Nothing is enabled on your behalf.** A layer, an instance extension or a device extension exists
+  on the device only when you asked for it, and each request is checked before anything is created,
+  so an unsupported request fails naming itself. Validation is the host's choice (#58).
+- **A configuration mistake throws; a failed Vulkan call aborts.** The first leaves the process
+  alive for you to report and recover. The second reports the `VkResult` and the call site and ends
+  the process, because there is nothing a caller can do with a device whose creation failed.
+
+Every public name this guide mentions is in the reference, `RenderDevice-api.md`, which is generated
+from the headers and lists every member with its parameters, return value and failure mode.
+
+## What is where
+
+| Header | What it is for |
+| --- | --- |
+| `VkRenderDevice.h` | The instance, the logical device, the queues, the command pools and the submission helpers. |
+| `Debug.h` | `VK_ASSERT`, `FatalError`, `FatalAbort`; naming objects; debug labels; the validation layer and extension names. |
+| `VkMemoryAllocator.h` | Buffers and images through VMA, and the aliasing blocks that let resources share memory. |
+| `VkGraphResourceAllocator.h` | The graph's resource allocator, built on `VkMemoryAllocator`. |
+| `DescriptorHeapService.h` | Descriptor allocation, writes and lifetime for the bindless path. |
+| `ShaderReflection.h`, `ShaderReflectionFetcher.h` | What a SPIR-V module declares: bindings, push constants, entry points, specialization constants. |
+| `PipelineStateBuilder.h` | Fluent builders for Vulkan pipeline state and the `VkPipeline` create calls. |
+| `ResourceBarrier.h` | An image layout transition that records itself into a command buffer. |
+| `VkExtFuncsLoader.h` | The extension entry points the device resolves, for a caller that records them itself. |
+
+## Quick start
+
+A device comes up in a fixed order, and goes down in the reverse order. This is the sequence the
+in-tree tests and the first-party consumers use:
+
+<!-- example: headless_device.cpp -->
+```cpp
+#include "Debug/Validation.h"  // muyo_debug: this repository's validation opt-in
+#include "VkMemoryAllocator.h"
+#include "VkRenderDevice.h"
+
+class HeadlessDevice
+{
+public:
+    HeadlessDevice()
+    {
+        // Validation is this host's choice. The helper asks for the layer and for the debug extension,
+        // and installs the messenger that aborts the run on a validation error.
+        Muyo::InitializeDeviceWithValidation(&m_device, {});
+        // Ask for the descriptor heap by naming both of its extensions; a device without them fails here.
+        m_device.CreateDevice({VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME, VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME},
+                              {}, nullptr, {});
+        m_device.CreateCommandPools();
+        m_memory.Initalize(&m_device);
+    }
+
+    ~HeadlessDevice()
+    {
+        m_memory.Unintialize();
+        m_device.DestroyCommandPools();
+        m_device.DestroyDevice();
+        m_device.Unintialize();
+    }
+
+private:
+    Muyo::VkRenderDevice m_device;
+    Muyo::VkMemoryAllocator m_memory;
+};
+```
+
+Three rules make the order what it is:
+
+1. <b>`Initialize` before `CreateDevice`, and `CreateDevice` before everything else.</b> The instance
+   selects the physical device; the logical device hands out the queues the command pools submit to.
+2. **Teardown is the mirror image.** The allocator allocates against the device, the command pools
+   belong to the device, and the device is a child of the instance, so each is destroyed before its
+   parent. `Unintialize()` refuses to run while a logical device exists, and says which call is
+   missing.
+3. **Initialize once.** `Initialize` on an initialized device throws instead of replacing the
+   instance, because you may own children of that instance - a surface, for example - that this class
+   cannot see.
+
+A translation unit in the source tree includes the headers by bare name, as above. From an installed
+package the same headers are `<RenderDevice/VkRenderDevice.h>`.
+
+## Initialization
+
+### Creating the instance
+
+`Initialize(extensions, layers)` creates a Vulkan 1.4 instance and selects a physical device:
+
+- Every layer and instance extension you name is checked against what the loader reports. An
+  unsupported one throws `std::runtime_error` naming it.
+- The loader must support Vulkan 1.4. An older loader throws with the version it does support.
+- The **first enumerated physical device** is selected. The selection is pinned by name for the life
+  of the process, so a re-created instance finds the same device again rather than silently moving to
+  another one (#141). To run on a different device, change what the loader enumerates first, for
+  example with `VK_DEVICE_SELECT` or `VK_DRIVER_FILES` (AGENTS.md section 8 has the recipes this
+  repository uses).
+
+Nothing is appended to your lists. In particular `Initialize` enables neither
+`VK_LAYER_KHRONOS_validation` nor `VK_EXT_debug_utils`, and creates no messenger.
+
+### Validation and the debug messenger
+
+Validation is host policy. Two ways to opt in:
+
+- `InitializeDeviceWithValidation(device, extensions)` (in `muyo_debug`, see
+  [DebugSupport.md](DebugSupport.md)) is the shortcut the in-tree hosts use: it requests the
+  validation layer, appends `VK_EXT_debug_utils` unless you already named it, and installs a
+  messenger whose callback aborts on a validation `ERROR`.
+- By hand: pass `{VK_LAYER_KHRONOS_validation}` as the layers and
+  `{VK_EXT_DEBUG_UTILS_EXTENSION_NAME}` as the extensions to `Initialize`, then call
+  `InitializeDebugMessenger()` once the instance exists. `HasDebugMessenger()` says whether one is
+  installed; `GetEnabledInstanceLayers()` says what was actually enabled.
+
+The messenger is destroyed by `Unintialize()`, or earlier by `DestroyDebugMessenger()`.
+
+### Creating the logical device
+
+`CreateDevice(extensions, layers, surface, features)` enables and **verifies** every feature it
+turns on before `vkCreateDevice`, so a device that lacks one fails here with its name rather than
+later as a validation error or a crash.
+
+| Category | What is enabled | When |
+| --- | --- | --- |
+| Core 1.0 features | `multiDrawIndirect`, `shaderInt64`, `shaderStorageImageReadWithoutFormat`, `shaderStorageImageWriteWithoutFormat` | always |
+| Vulkan 1.1 | `multiview`, `shaderDrawParameters`, `storageBuffer16BitAccess`, `uniformAndStorageBuffer16BitAccess` | always |
+| Vulkan 1.2 | `bufferDeviceAddress`, `timelineSemaphore`, `separateDepthStencilLayouts`, `runtimeDescriptorArray`, `shaderSampledImageArrayNonUniformIndexing`, `drawIndirectCount`, `scalarBlockLayout`, `shaderFloat16` | always |
+| Vulkan 1.3 | `synchronization2`, `dynamicRendering`, `maintenance4` | always |
+| Descriptor heap | `VK_EXT_descriptor_heap` with `descriptorHeap`, `VK_KHR_shader_untyped_pointers` with `shaderUntypedPointers` | when you request **both** extensions |
+| Cooperative matrix | `VK_KHR_cooperative_matrix` with `cooperativeMatrix` | when you request the extension |
+
+The rules a caller meets:
+
+- **Every device extension you name must be supported.** The first unsupported one is named in the
+  exception.
+- **The heap extensions go together.** Requesting one without the other throws: the bindless path
+  needs both features, and there is no descriptor-set fallback.
+- **Do not pass the heap or untyped-pointer feature structs in `features`.** The device owns them,
+  because they have to outlive `vkCreateDevice`; a chain that duplicates them throws. Any other
+  `VkPhysicalDeviceFeatures2`-style struct you pass is appended to the chain as you built it, and it
+  must outlive the call.
+- <b>`layers` is ignored</b>, with a warning when it is not empty: device layers were removed in Vulkan
+  1.0, and validation is an instance layer.
+- **Queues.** A graphics family is required: a device without one cannot run Muyo. A present queue
+  exists only when you pass a `surface`. For compute, a dedicated compute-only family is preferred
+  and any compute-capable family - usually the graphics one - is the fallback; `IsComputeQueueDedicated()`
+  says which happened.
+
+`vkCreateDevice` itself failing aborts through `VK_ASSERT`.
+
+### Asking what the device can do
+
+The queries answer from what was recorded at creation, so they are safe to call at any time and
+return "unsupported" before `CreateDevice`:
+
+| Query | True when |
+| --- | --- |
+| `IsDescriptorHeapEnabled()` | the heap extensions were requested and enabled |
+| `IsDescriptorHeapSupported()` | the physical device exposes them, whether or not they were requested |
+| `IsShaderUntypedPointersEnabled()` / `…Supported()` | the same for untyped pointers |
+| `IsCooperativeMatrixSupported()` | the device exposes `VK_KHR_cooperative_matrix` and the feature that gates it |
+| `IsRayTracingSupported()` | this build was compiled with `FEATURE_RAY_TRACING` - a compile-time answer, not a device query |
+| `IsComputeQueueDedicated()` | a compute-capable family exists and differs from the graphics family |
+
+`GetDescriptorHeapProperties()` returns the heap sizes and limits, and `GetDescriptorSize(type)` the
+implementation's host write size for a descriptor type. `GetCooperativeMatrixProperties()` returns
+the matrix shapes the device can compute, but only when you requested the extension: enumerating them
+dereferences a driver entry that some driver and validation-layer combinations leave null (#72).
+
+Because a configuration error throws, a host can try the capable device and fall back:
+
+<!-- example: device_create_fallback.cpp -->
+```cpp
+#include <iostream>
+#include <stdexcept>
+#include "VkRenderDevice.h"
+
+// Returns true when the descriptor-heap path is available on this device.
+bool CreateHeapOrCoreDevice(Muyo::VkRenderDevice& device)
+{
+    try
+    {
+        device.CreateDevice({VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME, VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME},
+                            {}, nullptr, {});
+        return true;
+    }
+    catch (const std::exception& error)
+    {
+        // A declaration or configuration error throws a standard exception; the process stays alive.
+        std::cerr << "No descriptor heap on this device (" << error.what() << "); using core Vulkan 1.4.\n";
+        device.CreateDevice({}, {});
+        return false;
+    }
+}
+```
+
+### Tearing down
+
+`DestroyDevice()` waits for the device to go idle and destroys it; the wait is best-effort, so a
+lost device is destroyed too. Both it and `Unintialize()` are idempotent. Command buffers must be
+freed, and the command pools destroyed, before `DestroyDevice()`; an allocator or heap service
+allocated against the device must be shut down before it as well.
+
+## Queues and command pools
+
+`GetGraphicsQueue()` is always valid after `CreateDevice`. `GetComputeQueue()` is
+`VK_NULL_HANDLE` when the device has no compute-capable family, and `GetPresentQueue()` when no
+surface was supplied. `GetImmediateQueue()` is the queue one-shot work is submitted on; it is the
+graphics queue. The family indices are `GetGraphicsQueueFamily()` and `GetComputeQueueFamily()` -
+the latter `UINT32_MAX` when there is none.
+
+`CreateCommandPools()` creates the pools the allocation helpers use:
+
+| Helper | Pool | Lifetime it is meant for |
+| --- | --- | --- |
+| `AllocateStaticPrimaryCommandbuffer()` | main | resources that live for the process |
+| `AllocateReusablePrimaryCommandbuffer()` | per-frame | a frame's or a tick's work |
+| `AllocateComputeCommandBuffer()` | compute (only with a compute family) | work submitted to the compute queue |
+| `AllocateImmediateCommandBuffer()` | transient | the one-shot buffer `ExecuteImmediateCommand` uses |
+
+Each returns a **primary** command buffer that is not yet recording, and each has a `Free…` partner
+that takes the handle by reference and must be called before `DestroyCommandPools()`. Allocation
+failure aborts through `VK_ASSERT`.
+
+<!-- example: record_submit_free.cpp -->
+```cpp
+#include <vector>
+#include "VkRenderDevice.h"
+
+// Records one dispatch and waits for it to finish.
+void DispatchOnce(Muyo::VkRenderDevice& device, VkPipeline computePipeline)
+{
+    VkCommandBuffer cmd = device.AllocateReusablePrimaryCommandbuffer();  // the Free… call takes it by reference
+
+    VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    Muyo::VK_ASSERT(vkBeginCommandBuffer(cmd, &beginInfo));
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, computePipeline);
+    vkCmdDispatch(cmd, 1, 1, 1);
+    Muyo::VK_ASSERT(vkEndCommandBuffer(cmd));
+
+    std::vector<VkCommandBuffer> buffers{cmd};
+    device.SubmitCommandBuffersAndWait(buffers);
+    device.FreeReusablePrimaryCommandbuffer(cmd);
+}
+```
+
+For setup and teardown work there is a one-call form. `ExecuteImmediateCommand` allocates a
+one-shot buffer, begins it, calls you with it, ends it, submits it on the immediate queue, waits for
+the queue, and frees the buffer. It blocks by design, so it is for initialisation, not for a frame:
+
+<!-- example: immediate_layout_transition.cpp -->
+```cpp
+#include "VkRenderDevice.h"
+
+// Moves a freshly created image into its transfer destination layout, and returns when that has run.
+void PrepareForUpload(Muyo::VkRenderDevice& device, VkImage image)
+{
+    device.ExecuteImmediateCommand([&device, image](VkCommandBuffer cmd) {
+        // Do not begin or end the buffer: the helper owns both.
+        device.TransitImageLayout(cmd, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    });
+}
+```
+
+## Submitting work
+
+- `SubmitCommandBuffers(buffers, queue, waitSemaphores, signalSemaphores, stageFlags, fence)` is the
+  general form, through `vkQueueSubmit2`. It takes **binary** semaphores; one wait stage per wait
+  semaphore, falling back to `VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT`; and an optional fence. You own
+  every handle.
+- `SubmitCommandBuffersAndWait(buffers)` submits on the graphics queue and waits for it to go idle.
+- Timeline semaphores - completion as a value on a per-queue timeline, which is what lets executions
+  chain - are how the render graph synchronises. A host that wants them uses
+  `RenderGraphExecuteInfo` (see [RenderGraph.md](RenderGraph.md)) or `vkQueueSubmit2` itself.
+
+Both abort through `VK_ASSERT` if the submission fails.
+
+## Memory
+
+`VkMemoryAllocator` wraps VMA. `Initalize(device)` creates the allocator for a device, and with a
+ray-tracing build its shader-binding-table and acceleration-structure pools. Every allocation
+aborts on failure - an out-of-memory is a hard stop rather than a null handle used a few lines
+later - and the free functions return `void`.
+
+<!-- example: staging_buffer.cpp -->
+```cpp
+#include <cstddef>
+#include <cstring>
+#include <string>
+#include "VkMemoryAllocator.h"
+
+struct StagingBuffer
+{
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation allocation = VK_NULL_HANDLE;  // Free both together with memory.FreeBuffer().
+};
+
+// Creates a host-visible buffer holding a copy of the given bytes, ready to be copied from on the GPU.
+StagingBuffer CreateStagingBuffer(Muyo::VkMemoryAllocator& memory, const void* data, size_t size, const std::string& name)
+{
+    StagingBuffer staging;
+    memory.AllocateBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, staging.buffer,
+                          staging.allocation, name);
+
+    void* mapped = nullptr;
+    memory.MapBuffer(staging.allocation, &mapped);
+    std::memcpy(mapped, data, size);
+    memory.UnmapBuffer(staging.allocation);
+    return staging;
+}
+```
+
+`PoolType` selects the SBT or BVH pool for the allocations that need their alignment;
+`AllocateImage` is the image counterpart of `AllocateBuffer`. `GetMemoryAllocator()` returns a
+process-wide allocator that the engine-style hosts use; a client that owns its `VkRenderDevice`
+constructs its own.
+
+### Aliasing: several resources, one block
+
+Two resources whose live ranges never overlap can share their bytes. VMA's usual helpers pick the
+offset for you, which is exactly what aliasing cannot have, so this is the manual recipe, in this
+order: **create unbound, query, plan, bind**.
+
+<!-- example: aliasing_block.cpp -->
+```cpp
+#include <algorithm>
+#include "VkMemoryAllocator.h"
+
+// Binds two buffers whose uses never overlap in time to the same bytes, at the same offset.
+void AliasTwoBuffers(Muyo::VkMemoryAllocator& memory, VkDeviceSize size, VkBufferUsageFlags usage)
+{
+    VkBuffer first = VK_NULL_HANDLE;
+    VkBuffer second = VK_NULL_HANDLE;
+    memory.CreateUnboundBuffer(size, usage, first);
+    memory.CreateUnboundBuffer(size, usage, second);
+
+    const VkMemoryRequirements firstRequirements = memory.QueryBufferRequirements(first);
+    const VkMemoryRequirements secondRequirements = memory.QueryBufferRequirements(second);
+    VkMemoryRequirements combined{};
+    combined.size = std::max(firstRequirements.size, secondRequirements.size);  // both live at offset 0
+    combined.alignment = std::max(firstRequirements.alignment, secondRequirements.alignment);
+    combined.memoryTypeBits = firstRequirements.memoryTypeBits & secondRequirements.memoryTypeBits;
+
+    VmaAllocation block = memory.AllocateAliasingBlock(combined, VMA_MEMORY_USAGE_GPU_ONLY);
+    memory.BindBufferToBlock(first, block, 0);
+    memory.BindBufferToBlock(second, block, 0);
+
+    // ... finish every use of first before the first use of second ...
+
+    // Every resource bound to the block is destroyed first; an unbound buffer is freed with a null
+    // allocation, which destroys the buffer and frees nothing.
+    VmaAllocation nullAllocation = VK_NULL_HANDLE;
+    memory.FreeBuffer(first, nullAllocation);
+    memory.FreeBuffer(second, nullAllocation);
+    memory.FreeAliasingBlock(block);
+}
+```
+
+An image follows the same steps with `CreateUnboundImage` and `BindImageToBlock`, and its **view is
+created only after it is bound** - a view of an image with no memory is a validation error. The
+render graph does all of this for graph-owned transients; [RenderGraph.md](RenderGraph.md),
+"Declaring a transfer", explains what it decides and what it reports.
+
+## Barriers and image layouts
+
+`TransitImageLayout(cmd, image, oldLayout, newLayout, mips, layers)` records one layout transition
+for the layout pairs it knows, with the access masks and stages derived from the pair. Pass
+`VK_NULL_HANDLE` as the command buffer to submit it on the immediate queue and wait. A pair it does
+not implement throws `std::invalid_argument`; `ResourceBarrier.h` has the table.
+
+`ImageResourceBarrier` is the same transition as an object, for anything that needs to hold one:
+build it and hand it to `AddResourceBarrier(cmd, barrier)`. `EnabledPipelineStages()` is the mask of
+stages the device's feature chain makes legal; a barrier that names a stage whose feature is off is
+a validation error, which is why the graph filters its masks through it.
+
+## Shader reflection
+
+`ReadSpirvFile(path)` reads a `.spv` file into words, `FetchShaderReflection(words)` reflects one
+module, and `MergeShaderReflections(reflections)` combines the stages of one pipeline:
+
+- Bindings are merged by `(set, binding)` and their stage flags are joined. Two stages that declare
+  the same binding with a different type, count or name throw.
+- Push-constant ranges that overlap are joined into one range covering both.
+- Entry points and specialization constants are collected.
+
+A module that is not SPIR-V throws from `FetchShaderReflection`.
+
+<!-- example: reflection_push_constants.cpp -->
+```cpp
+#include <algorithm>
+#include <filesystem>
+#include "ShaderReflectionFetcher.h"
+
+// Returns the size in bytes of the push-constant block a vertex and a fragment stage share.
+uint32_t PushConstantBlockSize(const std::filesystem::path& vertexSpirv, const std::filesystem::path& fragmentSpirv)
+{
+    const Muyo::ShaderReflection merged = Muyo::MergeShaderReflections(
+        {Muyo::FetchShaderReflection(Muyo::ReadSpirvFile(vertexSpirv)),
+         Muyo::FetchShaderReflection(Muyo::ReadSpirvFile(fragmentSpirv))});
+
+    uint32_t end = 0;
+    for (const Muyo::ShaderReflection::PushConstantRange& range : merged.pushConstantRanges)
+    {
+        end = std::max(end, range.offset + range.size);
+    }
+    return end;
+}
+```
+
+`ShaderReflection` also lists the input and output variables with their locations, the entry points
+with the local size of a compute shader, the specialization constants with their default bytes, and
+the ray-tracing payload and attribute sizes. The render graph reads it at `Build()` to derive heap
+indices and push-constant ranges.
+
+## Pipelines
+
+`PipelineStateBuilder` is a fluent builder for a graphics `VkPipeline`: each `set…` call stores one
+piece of pipeline state and returns the builder. The small state builders in the same header give
+the defaults - back-face culling, a clockwise front face, depth test and write enabled, one sample
+per pixel, no blending.
+
+<!-- example: graphics_pipeline.cpp -->
+```cpp
+#include "PipelineStateBuilder.h"
+#include "VkRenderDevice.h"
+
+// Builds a full-screen triangle pipeline for dynamic rendering, with no layout: the descriptor-heap
+// path passes VK_NULL_HANDLE and binds heaps instead.
+VkPipeline BuildFullscreenPipeline(Muyo::VkRenderDevice& device, VkShaderModule vertex, VkShaderModule fragment,
+                                   VkFormat colorFormat)
+{
+    // Keep the blend state builder alive until Build(): the create info it returns points into it.
+    Muyo::BlendStateCIBuilder blendState;
+    const VkFormat colorFormats[] = {colorFormat};  // must outlive Build() for the same reason
+
+    Muyo::PipelineStateBuilder builder;
+    builder.SetShaderModule(vertex, VK_SHADER_STAGE_VERTEX_BIT)
+        .SetShaderModule(fragment, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .setAssembly(Muyo::InputAssemblyStateCIBuilder().setTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST).Build())
+        .setViewport(VkViewport{0.0F, 0.0F, 1920.0F, 1080.0F, 0.0F, 1.0F}, VkRect2D{{0, 0}, {1920, 1080}})
+        .setRasterizer(Muyo::RasterizationStateCIBuilder().SetCullMode(VK_CULL_MODE_NONE).Build())
+        .setMSAA(Muyo::MultisampleStateCIBuilder().Build())
+        .setColorBlending(blendState.setAttachments(1, false).Build())
+        .setDepthStencil(Muyo::DepthStencilCIBuilder().setDepthTestEnabled(false).Build())
+        .setRenderingCreateInfo(VkPipelineRenderingCreateInfo{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+            .colorAttachmentCount = 1,
+            .pColorAttachmentFormats = colorFormats,
+        })
+        .setDescriptorHeap();
+    return builder.Build(device.GetDevice());
+}
+```
+
+Three things to know before the first pipeline:
+
+- <b>`setDescriptorHeap()` is the bindless path.</b> The pipeline is created with
+  `VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT` and `layout = VK_NULL_HANDLE`. Without it, the
+  pipeline needs `setPipelineLayout(layout)`.
+- **A create-info struct is shallow.** `setColorBlending`, `setRenderingCreateInfo` and
+  `setDynamicStates` copy the struct you pass, not what it points to: the blend builder, the format
+  array and the dynamic-state vector must all outlive `Build()`.
+- <b>`Build` creates a graphics pipeline.</b> A compute or ray-tracing pipeline is created from the
+  builders the graph uses (`RayTracingPipelineBuilder`) or directly; `PipelineStateBuilder` has no
+  compute path.
+
+`Build(device, cache)` takes an optional `VkPipelineCache` - `PipelineCache::GetVkPipelineCache()`
+from the render graph is the one to pass when you want the driver to reuse compiled state across
+runs. `CreateShaderModule(device, bytes)` creates a module from SPIR-V bytes on the device you name;
+`ReadSpv` reads the bytes from a file.
+
+## The descriptor heap service
+
+`DescriptorHeapService` is the bindless path's allocator: one resource heap and one sampler heap,
+split into typed regions - images and texel buffers in the image-sized region, buffers in the
+buffer-sized region, acceleration structures in their own, samplers in the sampler heap. Each region
+has a **static** free list and a **ring** per in-flight execution.
+
+| Step | Call | What it does |
+| --- | --- | --- |
+| Bring up | `Initialize(device)` or `Initialize(device, config)` | Creates both heaps. The device must have the heap feature enabled; `config` sizes the regions. |
+| Register | `AcquireImage`, `AcquireTexelBuffer`, `AcquireBuffer`, `AcquireAccelerationStructure`, `AcquireSampler` | Writes a descriptor into host staging and returns its `DescriptorSlot`. |
+| Hand to the shader | `IndexOf(slot)` | The shader-visible index the shader indexes the heap with. Rejects a stale slot. |
+| Publish | `Upload(cmd)` | Copies staging into the device-local heaps, barriers, and binds both heaps. Once per command buffer. |
+| Publish again | `Bind(cmd)` | Binds the heaps without copying, after an `Upload` on the same command buffer. |
+| Recycle | `Release(slot)` or `Retire(slot, timelineValue)` | Returns a static slot to its free list: now, or once the timeline passes `timelineValue`. |
+
+A descriptor is written once, when it is acquired: the `VkImageViewCreateInfo`, the buffer's device
+address and size, or the sampler create info is baked into the heap. Changing it means acquiring a
+new slot. A slot whose content an in-flight execution may still read must be `Retire`d, not
+`Release`d.
+
+The default `Config` - 256 image and 256 buffer static slots, 16 acceleration-structure slots, 64
+sampler slots, 32 ring slots per execution and two in-flight executions - is sized for a frame-sized
+graph. A workload with more distinct descriptors, such as a large compute graph, raises the counts;
+`Initialize` throws when the request exceeds the implementation's heap maxima.
+
+<!-- example: heap_direct_use.cpp -->
+```cpp
+#include <vector>
+#include "DescriptorHeapService.h"
+#include "VkRenderDevice.h"
+
+// Registers one sampled image and records a command buffer with both heaps bound, without the graph.
+uint32_t RecordWithHeap(Muyo::VkRenderDevice& device, Muyo::DescriptorHeapService& heap,
+                        const VkImageViewCreateInfo& view, Muyo::DescriptorSlot& slotOut)
+{
+    heap.Initialize(&device);
+
+    const Muyo::DescriptorSlot slot = heap.AcquireImage(view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    slotOut = slot;
+    const uint32_t index = heap.IndexOf(slot);  // what the shader indexes the heap with
+
+    VkCommandBuffer cmd = device.AllocateReusablePrimaryCommandbuffer();  // the Free… call takes it by reference
+    VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    Muyo::VK_ASSERT(vkBeginCommandBuffer(cmd, &beginInfo));
+    heap.Upload(cmd);  // copy the descriptor in, then bind both heaps
+    // ... dispatch or draw: the shader reads the image at index ...
+    Muyo::VK_ASSERT(vkEndCommandBuffer(cmd));
+
+    std::vector<VkCommandBuffer> buffers{cmd};
+    device.SubmitCommandBuffersAndWait(buffers);
+    device.FreeReusablePrimaryCommandbuffer(cmd);
+    return index;
+}
+```
+
+The render graph drives the service for you: a node's `ResourceUse` becomes an acquired descriptor
+at `Build()` or, for an imported resource, at `Execute()`, and `RenderGraphNodeContext::GetHeapIndex`
+hands the index to the node. The in-flight rings exist for that second case.
+
+`CanUseDirectAccelerationStructure()` answers whether the implementation's acceleration-structure
+descriptor has the 8-byte layout Slang's `RaytracingAccelerationStructure.Handle` expects, which
+decides whether a trace can bind a TLAS directly.
+
+## Graph resources
+
+The render graph does not know VMA. It allocates through `RenderGraph::IGraphResourceAllocator`
+(in `RenderGraph/RenderGraphResources.h`), and `muyo_device` provides the implementation:
+`VkGraphResourceAllocator`, over a `VkRenderDevice` and a `VkMemoryAllocator`.
+
+<!-- example: graph_allocator.cpp -->
+```cpp
+#include <memory>
+#include "RenderGraph/RenderGraphResources.h"
+#include "VkGraphResourceAllocator.h"
+#include "VkRenderDevice.h"
+
+// The allocator a RenderGraphBuilder is given through RenderGraphServices::resourceAllocator.
+std::unique_ptr<Muyo::RenderGraph::IGraphResourceAllocator> MakeGraphAllocator(Muyo::VkRenderDevice& device)
+{
+    return Muyo::CreateVkGraphResourceAllocator(&device);
+}
+```
+
+`CreateVkGraphResourceAllocator(device)` uses the process-wide `VkMemoryAllocator()`; a host that
+owns its allocator constructs `VkGraphResourceAllocator(device, allocator)` instead. The allocator
+is device-scoped and must outlive every builder that uses it. A consumer with its own memory manager
+implements the interface and never links this header.
+
+## Extension entry points
+
+`VkExt` holds the extension functions the device resolves - acceleration-structure and ray-tracing
+commands, the descriptor-heap commands, `vkCmdPipelineBarrier2KHR`, `vkCmdDrawMeshTasksEXT`. The
+instance-level ones are loaded at `CreateDevice` before the device exists, the device-level ones
+right after it. A pointer stays null when the extension is not supported, so a caller that records
+one of these commands itself checks the feature first - `IsDescriptorHeapEnabled()`, for the heap
+commands.
+
+## Diagnostics and the error contract
+
+| Failure | Behaviour | Where it is documented |
+| --- | --- | --- |
+| A layer, extension, feature or configuration you asked for is unavailable | throws `std::runtime_error` or `std::invalid_argument`; the process stays alive | each function's `@throws` in the reference |
+| A Vulkan call returns an error | `VK_ASSERT` reports the `VkResult` and the call site, then aborts | each function's *Aborts via `VK_ASSERT`* note |
+| A validation message at `ERROR` severity | the messenger's callback aborts, when the host installed one | [DebugSupport.md](DebugSupport.md) |
+
+`FatalError(message)` is the throwing form and `FatalAbort(message)` the aborting one, for a host's
+own checks; `VK_ASSERT(result)` is the form for a `VkResult`. None of the three is removed by
+`NDEBUG`.
+
+To name a Vulkan object for the validation layer and a capture tool, use the overload that takes
+the device: `setDebugUtilsObjectName(device, instance, handle, type, name)`. The single-device
+convenience overload resolves the process-wide device and is for the engine-style hosts only. For a
+timed range in a capture, `ScopedMarker` (in `muyo_debug`) opens a debug label on a queue or a
+command buffer and closes it at the end of the scope:
+
+<!-- example: scoped_marker.cpp -->
+```cpp
+#include "Debug.h"
+#include "Debug/ScopedMarker.h"
+
+void RecordShadowPass(Muyo::VkRenderDevice& device, VkCommandBuffer cmd, VkBuffer vertexBuffer)
+{
+    Muyo::setDebugUtilsObjectName(device.GetDevice(), device.GetInstance(),
+                                  reinterpret_cast<uint64_t>(vertexBuffer), VK_OBJECT_TYPE_BUFFER, "Shadow vertices");
+
+    Muyo::ScopedMarker marker(device.GetDevice(), cmd, "Shadow pass");  // closes when the scope ends
+    // ... record the pass ...
+}
+```
+
+`SCOPED_MARKER(device, obj, "text")` is the one-line form of the same declaration. It expands to an
+unqualified `ScopedMarker`, so it compiles only inside `namespace Muyo` or where `using Muyo::ScopedMarker;`
+is in scope; everywhere else, declare the class as above.
+
+## Failure index
+
+A configuration error is reported at the call that found it, before any GPU work, and names what
+was wrong. Find the bracketed part in this table.
+
+| Message contains | Cause | Fix |
+| --- | --- | --- |
+| `requested Vulkan layer is not available` / `requested Vulkan instance extension is not available` | The loader does not report a name you passed to `Initialize`. | Install the layer or SDK, or remove the name; the validation layer is `VK_LAYER_KHRONOS_validation`. |
+| `Vulkan 1.4 is required` | The loader is older than 1.4. | Update the loader (`VULKAN_SDK` and `LD_LIBRARY_PATH` on the environment). |
+| `no Vulkan physical device was found` | The loader enumerates no device. | Check the installed ICDs; on Linux see whether an implicit layer filters enumeration (AGENTS.md section 8). |
+| `Initialize called on an initialized device` | `Initialize` ran twice. | Call `DestroyDevice()` if needed, then `Unintialize()`, first. |
+| `does not support the requested extension` | A device extension you passed to `CreateDevice` is not reported by the physical device. | Remove it, or select a device that has it. |
+| `must be requested together` | One of the two heap extensions was requested without the other. | Request `VK_EXT_descriptor_heap` and `VK_KHR_shader_untyped_pointers` together. |
+| `owns the descriptor-heap feature structs` | The `features` chain passed a heap or untyped-pointer feature struct. | Leave those two to the device; pass only your own feature structs. |
+| `the descriptor-heap path requires Vulkan 1.4` | The device reports an older API version. | The heap path needs 1.4; create the device without the heap extensions. |
+| `Required device feature is not supported` | The device lacks a feature `CreateDevice` always enables. | Use a device that supports the required feature set. |
+| `no graphics queue family was found` | The device has no graphics-capable family. | Muyo cannot run on this device. |
+| `Unintialize called while a logical device exists` | Teardown out of order. | Call `DestroyDevice()` first. |
+| `DescriptorHeapService: the device was not created with the descriptor heap` | `Initialize` on a device without the heap feature. | Create the device with both heap extensions. |
+| `DescriptorHeapService: static descriptor region exhausted` / `execution ring exhausted` | More descriptors than `Config` allows. | Raise the region's slot count, or release slots you no longer need. |
+| `stale descriptor slot generation` / `slot is out of region` | `IndexOf` was given a released slot, or one from another region. | Keep the `DescriptorSlot` the acquire call returned and do not reuse it after `Release`. |
+| `Failed to open file` / `SPIR-V file size is not a multiple of 4` | `ReadSpirvFile` could not read a whole module. | Check the path, and that the file is a SPIR-V module. |
+| `ShaderReflection: spvReflectCreateShaderModule failed` | The words are not a valid SPIR-V module. | Recompile the shader, or check that the bytes reached `FetchShaderReflection` intact. |
+| `Incompatible descriptor binding across shader stages` | Two stages declare one binding with different type, count or name. | Make the stages agree, as Vulkan requires of one pipeline layout. |
+| `not one of its enumerators, so it has no Vulkan mapping` | A graph enum value outside its range reached a conversion. | Set the field to a declared enumerator; never cast an integer into one. |
+
+## Public surface
+
+`muyo_device` has a **stated public surface**: the headers below are API, they are what the CMake
+package installs under `include/RenderDevice/`, and `python3 scripts/api_docs.py --check` fails when
+the install list differs from this list. Every header under `src/RenderDevice/` is public today.
+When the device layer gets an internal split, an internal header leaves the list, stops being
+installed, and leaves the reference.
+
+The list is canonical in `scripts/api_docs.py` (the `RenderDevice` module of `MODULES`) and is
+reproduced in the checked block below.
+
+<!-- public-surface:begin -->
+**Public headers (API, installed under `include/RenderDevice/`):**
+
+- `Debug.h`
+- `DescriptorHeapService.h`
+- `PipelineStateBuilder.h`
+- `ResourceBarrier.h`
+- `ShaderReflection.h`
+- `ShaderReflectionFetcher.h`
+- `VkExtFuncsLoader.h`
+- `VkGraphResourceAllocator.h`
+- `VkMemoryAllocator.h`
+- `VkRenderDevice.h`
+
+**Internal headers:** none. Every header under `src/RenderDevice/` is public.
+<!-- public-surface:end -->
+
+A consumer of these headers needs Vulkan, VMA and SPIRV-Reflect: the allocator speaks `VmaMemoryUsage`
+and `VmaAllocation`, and `ShaderAsset` carries the reflection object. The package makes them
+reachable by shipping VMA and SPIRV-Reflect with it (#73).

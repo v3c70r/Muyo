@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief The capture-tool abstraction a host chooses a backend for, its no-op default, and the scoped marker
+///        that routes a name to it (debug support).
+
 #include <string>
 #include <string_view>
 
@@ -18,6 +22,7 @@ public:
     /// @brief Required so a backend can be destroyed through the interface.
     virtual ~ICaptureTool();
 
+    /// Reports whether this backend can capture in this process.
     /// @return True when this backend can actually capture in this process.
     virtual bool IsAvailable() const = 0;
 
@@ -27,12 +32,14 @@ public:
     /// Finish the capture started by `BeginCapture`.
     virtual void EndCapture() = 0;
 
+    /// Opens a labelled range that `EndMarker` closes.
     /// @param name Marker name, e.g. a node or segment name.
     virtual void BeginMarker(const std::string& name) = 0;
 
     /// Close the innermost marker opened by `BeginMarker`.
     virtual void EndMarker() = 0;
 
+    /// Attaches a free-text annotation to a resource or pass.
     /// @param name Resource or pass the annotation belongs to.
     /// @param text What to say about it.
     virtual void Annotate(const std::string& name, const std::string& text) = 0;
@@ -45,16 +52,19 @@ public:
 class NoopCaptureTool final : public ICaptureTool
 {
 public:
+    /// Reports that there is nothing to capture with.
     /// @return Always false: there is nothing to capture with.
     bool IsAvailable() const override { return false; }
     /// @brief Does nothing.
     void BeginCapture() override {}
     /// @brief Does nothing.
     void EndCapture() override {}
+    /// Does nothing.
     /// @param name Ignored.
     void BeginMarker(const std::string& name) override;
     /// @brief Does nothing.
     void EndMarker() override {}
+    /// Does nothing.
     /// @param name Ignored.
     /// @param text Ignored.
     void Annotate(const std::string& name, const std::string& text) override;
@@ -68,9 +78,11 @@ public:
 /// @param pTool Backend to install. `nullptr` restores the no-op default.
 void SetCaptureTool(ICaptureTool* pTool);
 
+/// Returns the installed capture tool.
 /// @return The installed tool, or the no-op default. Never null.
 ICaptureTool& GetCaptureTool();
 
+/// Reports whether a usable capture backend is installed.
 /// @return True when a backend other than the no-op default is installed *and* reports itself available.
 bool IsCaptureToolAvailable();
 
@@ -82,6 +94,7 @@ bool IsCaptureToolAvailable();
 class ScopedCaptureMarker
 {
 public:
+    /// Opens a marker named `name` on the installed tool.
     /// @param name Marker name; copied, because the tool may outlive the caller's string.
     explicit ScopedCaptureMarker(std::string_view name);
     /// Closes the marker.

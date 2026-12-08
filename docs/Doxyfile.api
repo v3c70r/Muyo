@@ -1,0 +1,81 @@
+# Doxygen configuration for the Muyo API reference - a template.
+#
+# Rendered by `scripts/api_docs.py` (see docs/README.md), which substitutes the four placeholders
+# below: run that script rather than `doxygen` directly. `cmake --build <build> --target api_docs`
+# is the usual way.
+#
+# What is documented is the **stated public surface of every module**: `MODULES` in
+# scripts/api_docs.py owns the header lists and substitutes them into INPUT. Internal headers are
+# deliberately absent, and so is everything a design document describes but the code does not have.
+#
+# Coverage is enforced twice. WARN_AS_ERROR fails Doxygen on a malformed comment block, and
+# docs/check_api_coverage.py fails the run on a public entity that breaks a rule of
+# docs/DocumentationStandard.md - Doxygen itself stays quiet about those, because EXTRACT_ALL is on
+# and the reference must show an undocumented entity rather than hide it.
+
+PROJECT_NAME           = "Muyo"
+PROJECT_BRIEF          = "A Vulkan 1.4 device layer and a data-driven render graph"
+OUTPUT_DIRECTORY       = @DOXYGEN_OUTPUT_DIR@
+
+INPUT                  = @API_PUBLIC_INPUTS@
+FILE_PATTERNS          = *.h *.md
+RECURSIVE              = NO
+USE_MDFILE_AS_MAINPAGE = @API_MAINPAGE@
+
+# Show a header's path from the repository root, never from the machine that ran Doxygen.
+STRIP_FROM_PATH        = @API_REPO_ROOT@
+STRIP_FROM_INC_PATH    = @API_REPO_ROOT@
+
+# Extract the documented public surface; internal headers are not in INPUT.
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = NO
+EXTRACT_STATIC         = NO
+EXTRACT_LOCAL_CLASSES  = NO
+EXTRACT_ANON_NSPACES   = NO
+HIDE_UNDOC_MEMBERS     = NO
+HIDE_UNDOC_CLASSES     = NO
+
+# A `///` comment's first sentence is its brief description. The brief is what the class list, the
+# file list and every member table show, so without it those tables have a blank description column.
+# The summary rule of the documentation standard is what guarantees there is one.
+JAVADOC_AUTOBRIEF      = YES
+
+# Entities marked \internal are excluded from the public reference and from the coverage check.
+INTERNAL_DOCS          = NO
+
+# ── Coverage enforcement ─────────────────────────────────────────────────────
+# A malformed comment (an unbalanced \cond, a parameter named that the signature lacks, ...) is an
+# error. An entity with no comment at all is check_api_coverage.py's to report.
+WARN_IF_UNDOCUMENTED   = YES
+WARN_IF_DOC_ERROR      = YES
+WARN_NO_PARAMDOC       = YES
+WARN_AS_ERROR          = FAIL_ON_WARNINGS
+WARN_LOGFILE           = @DOXYGEN_WARNLOG@
+
+QUIET                  = YES
+
+GENERATE_HTML          = YES
+# The site's sidebar is a tree: every module's classes, namespaces and files stay reachable from
+# any page.
+GENERATE_TREEVIEW      = YES
+GENERATE_LATEX         = NO
+GENERATE_XML           = YES
+XML_PROGRAMLISTING     = NO
+SOURCE_BROWSER         = NO
+REFERENCED_BY_RELATION = NO
+REFERENCES_RELATION    = NO
+
+# Do not require graphviz; the API reference is read as text/markdown.
+HAVE_DOT               = NO
+CLASS_GRAPH            = NO
+COLLABORATION_GRAPH    = NO
+INCLUDE_GRAPH          = NO
+INCLUDED_BY_GRAPH      = NO
+DIRECTORY_GRAPH        = NO
+GRAPHICAL_HIERARCHY    = NO
+
+# The ray-tracing configuration's API is part of the surface. PREDEFINED makes the
+# FEATURE_RAY_TRACING half of the headers visible to a Doxygen run in the default configuration, so
+# the reference is the same in both.
+PREDEFINED             = FEATURE_RAY_TRACING
+MACRO_EXPANSION        = NO

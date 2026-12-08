@@ -1,3 +1,7 @@
+/// @file
+/// @brief The Vulkan 1.4 instance, logical device, queues, command pools and submission helpers
+///        behind `VkRenderDevice`, its process-wide singleton, and the extension and layer lookup
+///        helpers (device layer).
 #pragma once
 #include <vulkan/vulkan.h>
 
@@ -9,10 +13,13 @@
 
 #include "Debug.h"
 
+/// The device layer and the development-support types: the Vulkan 1.4 device, memory, the descriptor
+/// heap, shader reflection and diagnostics. The render graph is `Muyo::RenderGraph`.
 namespace Muyo
 {
 class IResourceBarrier;
 
+/// True when one of `vSupportedExtensions` is the instance extension named `sName`.
 /// @param vSupportedExtensions Extensions enumerated from the instance.
 /// @param sName Extension name to look for.
 /// @return True when an entry's name equals `sName`.
@@ -22,6 +29,7 @@ class IResourceBarrier;
 /// negative case, so the asserts guarding startup could never fire.
 bool HasInstanceExtension(const std::vector<VkExtensionProperties>& vSupportedExtensions, const char* sName);
 
+/// True when one of `vSupportedLayers` is the layer named `sName`.
 /// @param vSupportedLayers Layers enumerated from the instance.
 /// @param sName Layer name to look for.
 /// @return True when an entry's name equals `sName`.
@@ -45,9 +53,27 @@ bool HasDeviceExtension(const std::vector<VkExtensionProperties>& vSupportedExte
 const char* FindUnsupportedDeviceExtension(const std::vector<const char*>& vRequestedExtensions,
                                            const std::vector<VkExtensionProperties>& vSupportedExtensions);
 
+/// Owns the Vulkan instance, the logical device with its queues and command pools, and submits work.
+///
+/// `Initialize` creates the instance and selects a physical device. `CreateDevice` creates the logical
+/// device and its queues and records which optional capabilities the device supports. `CreateCommandPools`
+/// creates the pools the `Allocate*CommandBuffer` helpers draw from. `ExecuteImmediateCommand`,
+/// `SubmitCommandBuffers` and `SubmitCommandBuffersAndWait` submit recorded work; `TransitImageLayout` and
+/// `AddResourceBarrier` record barriers. The accessors hand out the handles and the answers recorded at
+/// creation.
+///
+/// Nothing is appended to what the host asks for: validation is enabled only when `Initialize` is given
+/// `VK_LAYER_KHRONOS_validation`, and a debug messenger exists only after the host calls
+/// `InitializeDebugMessenger` (#58).
+///
+/// `GetRenderDevice()` returns one process-wide instance of this class. A library client that needs more
+/// than one device, or wants to own its lifetime, constructs its own; the class has no static members.
+///
+/// Teardown reverses creation: `DestroyCommandPools`, then `DestroyDevice`, then `Unintialize`.
 class VkRenderDevice
 {
 public:
+    /// Reports whether the ray-tracing code path is compiled into this build.
     /// @return True when this build was compiled with `FEATURE_RAY_TRACING`.
     ///
     /// A compile-time answer, not a device query: it says the ray-tracing code path exists, not that the
@@ -62,21 +88,26 @@ public:
 #endif
     }
 
+    /// Reports whether the selected physical device supports the descriptor heap.
     /// @return True when the selected physical device exposes `VK_EXT_descriptor_heap` *and* reports
     ///         `VkPhysicalDeviceDescriptorHeapFeaturesEXT::descriptorHeap`. Queried at device creation.
     bool IsDescriptorHeapSupported() const { return m_bDescriptorHeapSupported; }
 
+    /// Reports whether the descriptor heap was requested and enabled on the logical device.
     /// @return True when the descriptor heap extension and feature were requested and enabled on the
     ///         device. False before `CreateDevice`, and false on a device that does not support it.
     bool IsDescriptorHeapEnabled() const { return m_bDescriptorHeapEnabled; }
 
+    /// Reports whether the selected physical device supports shader untyped pointers.
     /// @return True when the device exposes `VK_KHR_shader_untyped_pointers` and reports
     ///         `shaderUntypedPointers`. Queried at device creation.
     bool IsShaderUntypedPointersSupported() const { return m_bShaderUntypedPointersSupported; }
 
+    /// Reports whether shader untyped pointers were requested and enabled on the logical device.
     /// @return True when untyped pointers were requested and enabled on the device.
     bool IsShaderUntypedPointersEnabled() const { return m_bShaderUntypedPointersEnabled; }
 
+    /// Returns the descriptor-heap properties queried from the physical device at `CreateDevice`.
     /// @return The queried descriptor-heap properties, or a zeroed struct before `CreateDevice` or on a
     ///         device without the extension. Read sizes from `GetDescriptorSize` rather than assuming
     ///         the per-region maxima are the per-type strides.
@@ -85,13 +116,16 @@ public:
         return m_descriptorHeapProperties;
     }
 
+    /// Returns the size in bytes of one descriptor of `type` as the implementation writes it.
     /// @param type A descriptor type written to a descriptor heap.
     /// @return The implementation's per-type descriptor size, or 0 when the extension is unavailable.
     VkDeviceSize GetDescriptorSize(VkDescriptorType type) const;
 
+    /// Returns the Vulkan instance version the loader reported to `Initialize`.
     /// @return The loader's supported instance version, recorded by `Initialize`.
     uint32_t GetInstanceVersion() const { return m_uInstanceVersion; }
 
+    /// Reports whether the validation layer is among the instance layers this device enabled.
     /// @return True when `Initialize` was asked for `VK_LAYER_KHRONOS_validation`.
     ///
     /// This reflects the caller's request, not the layer's behaviour: the device appends neither the
@@ -99,21 +133,25 @@ public:
     /// `Muyo::InitializeDeviceWithValidation` for this repository's hosts' default.
     bool IsValidationLayerEnabled() const { return m_bIsValidationLayerEnabled; }
 
+    /// Reports whether a debug-utils messenger is currently installed on the instance.
     /// @return True when a debug-utils messenger is currently installed by `InitializeDebugMessenger`.
     ///
     /// A device can be fully initialized and usable with this false; tests and the engine hosts select
     /// validation at the call site (#58).
     bool HasDebugMessenger() const { return m_debugMessenger.IsCreated(); }
 
+    /// Returns the instance layers `Initialize` enabled, in request order.
     /// @return The instance layers this device was initialized with, in request order.
     ///
     /// Recorded rather than inferred so a host can report what it actually enabled, and so the
     /// validation-policy test can assert that the minimal initialization enables none.
     const std::vector<std::string>& GetEnabledInstanceLayers() const { return m_vInstanceLayers; }
 
+    /// Returns the instance extensions `Initialize` enabled, in request order.
     /// @return The instance extensions this device was initialized with, in request order.
     const std::vector<std::string>& GetEnabledInstanceExtensions() const { return m_vInstanceExtensions; }
 
+    /// Returns the name of the physical device this object selected.
     /// @return The selected device's name. Stable across instance re-creations because `PickPhysicalDevice`
     ///         pins the device by name (#141).
     const std::string& GetPhysicalDeviceName() const { return m_pinnedPhysicalDeviceName; }
@@ -145,9 +183,10 @@ public:
     ///
     /// @param vExtensions Instance extensions to enable. Each must be reported by the loader.
     /// @param vLayers Instance layers to enable. Each must be reported by the loader.
-    /// @throws std::runtime_error if a requested layer or extension is unavailable, the loader is older
-    ///         than Vulkan 1.4, or no physical device is enumerated. Thrown by `FatalError`, so it is
-    ///         reachable in every build configuration.
+    /// @throws std::runtime_error if this device already holds an instance, a requested layer or
+    ///         extension is unavailable, the loader is older than Vulkan 1.4, or no physical device is
+    ///         enumerated. Thrown by `FatalError`, so it is reachable in every build configuration.
+    /// @note Aborts via `VK_ASSERT` if `vkEnumerateInstanceVersion` or `vkCreateInstance` returns an error.
     /// @note Must be called before `CreateDevice`. Calling it on an initialized device throws rather than
     ///       replacing the instance: the caller may own instance children this class cannot see (a
     ///       surface, for example), so destroying the parent would be invalid usage. Call `Unintialize`
@@ -229,23 +268,31 @@ public:
     /// Destroys every command pool. Call before `DestroyDevice`; command buffers must be freed first.
     void DestroyCommandPools();
 
+    /// Returns a reference to the stored logical device handle.
     /// @return The logical device, or `VK_NULL_HANDLE` before `CreateDevice`.
     VkDevice& GetDevice() { return m_device; }
+    /// Returns a reference to the stored physical device handle.
     /// @return The selected physical device, or `VK_NULL_HANDLE` before `Initialize` or after
     ///         `Unintialize` (the instance's child handles are invalid once it is destroyed).
     VkPhysicalDevice& GetPhysicalDevice() { return m_physicalDevice; }
+    /// Returns a reference to the stored graphics queue handle.
     /// @return The graphics queue, or `VK_NULL_HANDLE` before `CreateDevice`.
     VkQueue& GetGraphicsQueue() { return m_graphicsQueue; }
+    /// Returns a reference to the queue immediate commands are submitted on.
     /// @return The queue immediate commands are submitted on; currently the graphics queue.
     VkQueue& GetImmediateQueue() { return m_graphicsQueue; }
+    /// Returns a reference to the stored present queue handle.
     /// @return The present queue, or `VK_NULL_HANDLE` when no surface was supplied to `CreateDevice` or the
     ///         device has no present-capable family.
     VkQueue& GetPresentQueue() { return m_presentQueue; }
+    /// Returns a reference to the stored compute queue handle.
     /// @return The compute queue, or `VK_NULL_HANDLE` when no compute family exists.
     VkQueue& GetComputeQueue() { return m_computeQueue; }
 
+    /// Returns the index of the queue family selected for graphics.
     /// @return The graphics family index selected by `CreateDevice`.
     uint32_t GetGraphicsQueueFamily() const { return static_cast<uint32_t>(m_queueFamilyIndices.nGraphicsQueueFamily); }
+    /// Returns the index of the queue family selected for compute.
     /// @return The compute family index, or `UINT32_MAX` when none was found: the member is `-1` and is
     ///         cast here. Call `IsComputeQueueDedicated` before treating it as an independent family.
     uint32_t GetComputeQueueFamily() const { return static_cast<uint32_t>(m_queueFamilyIndices.nComputeQueueFamily); }
@@ -259,6 +306,7 @@ public:
         return m_queueFamilyIndices.nComputeQueueFamily >= 0 &&
                m_queueFamilyIndices.nComputeQueueFamily != m_queueFamilyIndices.nGraphicsQueueFamily;
     }
+    /// Reports whether the selected physical device supports cooperative matrix.
     /// @return True when the selected physical device exposes `VK_KHR_cooperative_matrix` *and* the
     ///         feature that gates it. Queried at device creation; false before `CreateDevice` runs.
     bool IsCooperativeMatrixSupported() const { return m_bCooperativeMatrixSupported; }
@@ -279,14 +327,19 @@ public:
         return m_vCooperativeMatrixProperties;
     }
 
+    /// Returns a reference to the stored instance handle.
     /// @return The Vulkan instance, or `VK_NULL_HANDLE` before `Initialize`.
     VkInstance& GetInstance() { return m_instance; }
 
     /// Overrides the logical-device handle. For test injection; `CreateDevice` is the normal path.
+    /// @param device The logical device handle to store, as given; nothing is created or destroyed here.
     void SetDevice(VkDevice device) { m_device = device; }
     /// Overrides the physical-device handle. For test injection; `Initialize` is the normal path.
+    /// @param physicalDevice The physical device handle to store, as given; nothing is created or destroyed
+    ///        here.
     void SetPhysicalDevice(VkPhysicalDevice physicalDevice) { m_physicalDevice = physicalDevice; }
     /// Overrides the instance handle. For test injection; `Initialize` is the normal path.
+    /// @param instance The instance handle to store, as given; nothing is created or destroyed here.
     void SetInstance(VkInstance instance) { m_instance = instance; }
 
     /// @name Command buffer allocations
@@ -376,6 +429,7 @@ public:
     /// @note Synchronous; aborts via `VK_ASSERT` on submission or wait failure.
     void SubmitCommandBuffersAndWait(std::vector<VkCommandBuffer>& vCmdBuffers);
 
+    /// Returns the device address of `buffer`.
     /// @param buffer Buffer created with `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`.
     /// @return The buffer's device address. A buffer without the usage bit is invalid usage; this
     ///         helper does not verify it.
@@ -525,6 +579,7 @@ protected:
     VkInstance m_instance = VK_NULL_HANDLE;
 };
 
+/// Returns the process-wide `VkRenderDevice` instance, the same object on every call.
 /// @return The process-wide device singleton. It applies no validation or debug-messenger policy: call
 ///         `Initialize` with the layers and extensions the host wants, and `InitializeDebugMessenger` if
 ///         it wants the callback (#58).

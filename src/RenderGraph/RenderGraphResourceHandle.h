@@ -1,11 +1,18 @@
 #pragma once
+/// @file
+/// @brief The string-named handle every resource is referred to by, and the hashing behind it (`ResourceHandle`)
+///        (RenderGraph).
+
 #include <cstdint>
 #include <string>
 #include <string_view>
 
+/// The `std::hash` specialisations that let a graph handle key an unordered container.
 namespace Hash
 {
 /// FNV-1a 64-bit string hash. Reserved for a future hashed resource handle.
+/// @param str The bytes to hash.
+/// @return The 64-bit FNV-1a hash of `str`.
 constexpr uint64_t StrFnV1A64(std::string_view str)
 {
     uint64_t hash = 14695981039346656037ULL;  // FNV offset basis

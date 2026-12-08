@@ -53,8 +53,37 @@ commit that deprecated it (#87).
   one-argument overload keeps using the default file source. This closes the `docs/Consumers.md`
   guarantee "A client can supply SPIR-V bytes / a shader search path, not only a file name" (#292).
 
+- **A documentation standard, enforced over every module.** `docs/DocumentationStandard.md` states
+  what "documented" means - derived from Diátaxis, the Google developer documentation style guide,
+  the Rust API Guidelines and the .NET and Corrade/Magnum Doxygen conventions - and
+  `python3 scripts/api_docs.py --check` enforces its mechanical half: a stated surface per module,
+  every public entity described with a summary, its parameters, its return value and its failure mode
+  (a throw or an abort its own implementation contains), a `@file` brief per header, each page's links,
+  and each reference current. The audit before the reconciliation found **477 gaps across 34 files**:
+  475 in the 32 headers this branch reconciles - 125 of them in the 17 public RenderGraph headers that
+  had passed the old coverage check - and 2 on the guide pages. The figure is reproducible with the
+  shipped checker (`python3 scripts/api_docs.py --coverage-only` at the branch base `1ca5dd3`, with
+  this branch's tooling).
+- **The device layer and the debug support target are documented.** `RenderDevice-api.md` and
+  `DebugSupport-api.md` are generated beside `RenderGraph-api.md`. The device layer has a stated
+  public surface and a guide, `docs/RenderDevice.md`, with compile-checked examples for bring-up,
+  command buffers, memory and aliasing, barriers, reflection, pipelines and the descriptor heap;
+  `docs/DebugSupport.md` covers the validation opt-in, the capture tools and the trace view.
+- **Documentation examples are compiled.** A guide's complete usage examples carry a marker;
+  `scripts/extract_doc_examples.py` turns each into a translation unit, and the `doc_examples` target
+  - which `tests` depends on - compiles and links them in every configuration the tests build in.
+- **The site has a front page.** `docs/README.md` is the documentation map and Doxygen's main page:
+  <https://qgu.io/Muyo/> now lists every module, guide and reference.
+
 ### Changed
 
+- **The device layer's install list is stated.** `cmake --install` installs exactly the ten
+  `MUYO_DEVICE_PUBLIC_HEADERS` instead of every header under `src/RenderDevice/` - the same ten
+  files, now compared with `scripts/api_docs.py`. `scripts/check_installed_package.py` checks the
+  installed tree of both libraries and refuses an installed `libmuyo_debug.a`.
+- **`scripts/api_docs.py` replaces `scripts/render_graph_docs.py`** as the documentation pipeline, for
+  every module; the old name still runs it. The CMake target is `api_docs` (`render_graph_docs` still
+  builds it), and the CTest tests are `ApiDocs` and `ApiDocsSelfTest`.
 - **The public graph headers are self-contained, so the package installs no detail headers.**
   `RenderGraphBuilder`'s private state is an out-of-line `Impl` held by `std::unique_ptr`, so
   `RenderGraphBuilder.h` includes only public and device headers and `include/Muyo/detail/RenderGraph/`
@@ -119,6 +148,21 @@ commit that deprecated it (#87).
 
 ### Fixed
 
+- **The RenderGraph quick start did not compile.** It passed a `resourceManager` service that #272
+  and #285 removed, and imported raw buffers through an overload that does not exist
+  (`ImportResource` takes an `IGraphResource`). The guide now shows an `IGraphBuffer`, and its
+  examples are compiled by the build.
+- **Comments that contradicted the code.** `VkMemoryAllocator::Initalize` documented
+  `std::invalid_argument` and throws `std::runtime_error`; `DescriptorHeapService::Initialize`
+  documented `std::runtime_error` for a null device and throws `std::invalid_argument`;
+  `AllocateImage`'s `@param` named a parameter that does not exist; `FreeBuffer` and `FreeImage`
+  documented their handles as cleared on return and leave them unchanged; the `RenderGraphServices`
+  comment described the convenience constructor as reading process-wide globals, which it no longer
+  does.
+- **Markup the published site rendered as text.** Doxygen leaves a code span that contains an
+  apostrophe unparsed, which broke the failure index's messages on the site and in the reference, and
+  a summary that ended at `e.g.` truncated two enumerator descriptions. Both spellings are checked
+  now and fixed.
 - **A per-frame `Build()` could rewrite the ray-tracing shader binding table an in-flight trace was
   reading.** The builder now tracks the group handles it wrote per node, skips the write when they are
   unchanged, and drains before rewriting a changed handle set (#307).

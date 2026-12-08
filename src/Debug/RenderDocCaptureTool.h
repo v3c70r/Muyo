@@ -1,4 +1,8 @@
 #pragma once
+/// @file
+/// @brief RenderDoc as a capture backend: the `ICaptureTool` implementation over `RenderDocScopedCapture`
+///        (debug support).
+
 #include <optional>
 #include <string>
 #include <utility>
@@ -19,15 +23,19 @@ namespace Muyo
 class RenderDocCaptureTool final : public ICaptureTool
 {
 public:
+    /// Creates the backend.
     /// @param captureName File-path template and capture title, as RenderDoc takes them.
     explicit RenderDocCaptureTool(std::string captureName = "") : m_captureName(std::move(captureName)) {}
 
+    /// The capture name the next capture uses.
     /// @return The capture name used for the next capture.
     const std::string& GetCaptureName() const { return m_captureName; }
 
+    /// Sets the capture name for the next capture.
     /// @param captureName File-path template and capture title for the next capture.
     void SetCaptureName(std::string captureName) { m_captureName = std::move(captureName); }
 
+    /// Reports whether RenderDoc is injected into this process.
     /// @return True when RenderDoc is injected into this process.
     bool IsAvailable() const override { return GetRenderDocAPI() != nullptr; }
 
@@ -43,10 +51,12 @@ public:
     /// Finish the capture started by `BeginCapture`.
     void EndCapture() override { m_pCapture.reset(); }
 
+    /// Does nothing: the Vulkan debug labels already carry the name into the capture.
     /// @param name Ignored; the Vulkan debug labels already carry it into the capture.
     void BeginMarker(const std::string& name) override;
     /// @brief Does nothing, for the reason above.
     void EndMarker() override {}
+    /// Does nothing.
     /// @param name Ignored.
     /// @param text Ignored.
     void Annotate(const std::string& name, const std::string& text) override;

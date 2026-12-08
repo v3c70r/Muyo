@@ -1,4 +1,10 @@
 #pragma once
+/// @file
+/// @brief The RenderDoc in-process API: whether it is injected, and an RAII scope around one frame
+///        capture (debug support).
+
+/// Defined so that `renderdoc_app.h` exposes its API declarations. An implementation detail of this
+/// header, not a setting a caller reads.
 #define RENDERDOC_API_ENABLED
 #include <renderdoc_app.h>
 
@@ -17,8 +23,9 @@
 #include <dlfcn.h>
 #endif
 
-// Returns the RenderDoc API if the library is injected into the current process, otherwise
-// nullptr. Safe to call repeatedly; the dynamic library handle is only looked up once.
+/// Returns the RenderDoc API when the library is injected into the current process, and `nullptr`
+/// otherwise. Safe to call repeatedly: the dynamic library handle is only looked up once.
+/// @return The API when RenderDoc is injected, and `nullptr` otherwise.
 inline RENDERDOC_API_1_6_0* GetRenderDocAPI()
 {
     static RENDERDOC_API_1_6_0* s_api = []() -> RENDERDOC_API_1_6_0*
@@ -48,18 +55,18 @@ inline RENDERDOC_API_1_6_0* GetRenderDocAPI()
     return s_api;
 }
 
-// RAII helper around a RenderDoc frame capture.
-//
-// Every capture is scoped to a single "frame" (the work submitted between construction and
-// destruction). RenderDoc explicitly forbids overlapping captures, so this helper keeps a
-// process-wide count and only the outermost instance actually drives Start/EndFrameCapture.
-// Inner instances are no-ops beyond keeping the frame alive.
+/// An RAII scope around one RenderDoc frame capture.
+///
+/// Every capture is scoped to a single "frame" (the work submitted between construction and
+/// destruction). RenderDoc explicitly forbids overlapping captures, so this helper keeps a
+/// process-wide count and only the outermost instance actually drives Start/EndFrameCapture.
+/// Inner instances are no-ops beyond keeping the frame alive.
 class RenderDocScopedCapture
 {
 public:
-    // `name` is used as the capture file path template (captures are written to
-    // "<name>_frame<N>.rdc") and as the capture title shown in the RenderDoc UI.
-    // It is only applied by the outermost capture of a frame.
+    /// Creates a capture scope. Nothing is captured when RenderDoc is not injected.
+    /// @param name The capture file path template (captures are written to "<name>_frame<N>.rdc") and
+    ///        the capture title shown in the RenderDoc UI. Only the outermost capture of a frame applies it.
     explicit RenderDocScopedCapture(const std::string& name = "") : m_api(GetRenderDocAPI())
     {
         if (!m_api) return;
@@ -81,6 +88,7 @@ public:
         }
     }
 
+    /// Ends the frame capture when this scope is the outermost one.
     ~RenderDocScopedCapture()
     {
         if (m_api && m_isOutermost)
@@ -97,15 +105,21 @@ public:
         }
     }
 
+    /// RenderDoc forbids overlapping captures, so one scope owns the frame; copying would close it twice.
     RenderDocScopedCapture(const RenderDocScopedCapture&) = delete;
+    /// Deleted for the same reason as the copy constructor.
     RenderDocScopedCapture& operator=(const RenderDocScopedCapture&) = delete;
+    /// Deleted for the same reason as the copy constructor.
     RenderDocScopedCapture& operator=(RenderDocScopedCapture&&) = delete;
+    /// Deleted for the same reason as the copy constructor.
     RenderDocScopedCapture(RenderDocScopedCapture&&) = delete;
 
-    // True while a frame capture is in progress (including captures started by an outer scope).
+    /// Reports whether a frame capture is in progress.
+    /// @return True while a frame capture is in progress, including one started by an outer scope.
     bool IsCapturing() const { return m_api != nullptr && m_api->IsFrameCapturing() != 0; }
 
-    // True when RenderDoc is injected and can produce captures at all.
+    /// Reports whether RenderDoc can produce captures at all.
+    /// @return True when RenderDoc is injected.
     bool IsAvailable() const { return m_api != nullptr; }
 
 private:

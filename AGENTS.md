@@ -144,23 +144,34 @@ gh project item-edit --project-id <project-id> --id <item-id> \
   "rendered nothing", were one `VkDescriptorBufferInfo` declared inside the branch whose address was
   used after the branch closed. Both configurations are cheap; the rule in section 4 already requires
   both, so this is the *reason*, not a new obligation.
-- **Documentation is coverage-enforced.** Every public entity in the stated public headers needs a
-  Doxygen description or the docs build fails; internal headers are outside the reference.
+- **Documentation is standard-enforced.** `docs/DocumentationStandard.md` states what "documented"
+  means. `python3 scripts/api_docs.py --check` enforces its mechanical half over **every** module -
+  `MODULES` in the script: `RenderGraph`, `RenderDevice`, `DebugSupport`: every public entity described,
+  with a summary, its parameters, its return value and its failure mode (a throw or an abort its own
+  implementation contains), a `@file` brief per header, each hand-written page's links and example
+  markers, and each checked-in reference current. The guides' examples are compiled by the build
+  (`doc_examples`, which `tests` depends on). Internal headers are outside the reference.
 
 ```bash
-# regenerate HTML/XML + docs/RenderGraph-api.md (fails on undocumented public API)
-cmake --build build --target render_graph_docs
-# verify only: coverage + checked-in markdown is current
-python3 scripts/render_graph_docs.py --check
+# regenerate the HTML site and one docs/<Module>-api.md per module (fails on a public entity the standard rejects)
+cmake --build build --target api_docs        # or: python3 scripts/api_docs.py
+# verify only: surfaces, pages, the standard and the references - what CI runs
+python3 scripts/api_docs.py --check
+python3 scripts/api_docs.py --self-test
 ```
 
-- Doxygen parses only the **stated public surface**: the public headers in `scripts/render_graph_docs.py`
-  (`PUBLIC_HEADERS`) plus `docs/RenderGraph.md` (the `INPUT` list is generated from the script, not edited
-  in `docs/Doxyfile.render_graph`). Every header under `src/RenderGraph/` must be in `PUBLIC_HEADERS` or
-  `INTERNAL_HEADERS`; the docs check fails on an unclassified or missing header, and when the checked block
-  in `docs/RenderGraph.md` disagrees with the lists. Internal headers are not in the reference. Markdown
-  inside the set may **only** link to other files in the set — add a page to `PUBLIC_DOCS` in the script if
-  it belongs in the reference, otherwise the docs build fails on an unresolvable reference.
+- Doxygen parses only the **stated public surface**: each module's public headers in
+  `scripts/api_docs.py` (`MODULES`), plus the site pages (`docs/README.md` and the guides); the
+  `INPUT` list is generated from the script, not edited in `docs/Doxyfile.api`. Every header under a
+  module's directory must be classified there, public or internal; the docs check fails on an
+  unclassified or missing header, when a guide's checked surface block disagrees with the lists, when
+  an installed module's CMake install list is not its public list, and when a public header includes
+  an internal one. Internal headers are not in the reference. Markdown on a site page may **only**
+  link relatively to another site page - link a generated reference or a process document by absolute
+  URL, or the docs build fails on an unresolvable reference. `scripts/render_graph_docs.py` is the
+  pipeline's former name and still runs it.
+- The author's loop for one header lists every gap in it with its rule id:
+  `python3 scripts/api_docs.py --coverage-only --output-dir /tmp/api-docs-mine --header MyHeader.h`.
 - Designs that are not implemented yet live in `docs/*-Design.md` and are explicitly kept out of
   the API reference.
 
@@ -229,13 +240,13 @@ Operational notes, each of which has cost someone a red herring:
 
 - **CI exists, and it gates what a software device can prove.** `.github/workflows/ci.yml` runs on
 github-hosted runners with mesa's lavapipe as the Vulkan device - Linux and Windows. On Linux both
-configurations build, the checked-in reference matches the headers (`render_graph_docs.py --check`),
+configurations build, the checked-in references match the headers (`api_docs.py --check`),
 the changed lines are `clang-format` clean, and both test binaries pass in Debug, Release, both ray-
 tracing shapes and under the sanitizers - with the validation layer on. The Windows job builds the
 same two test binaries with MSVC and runs them on its own lavapipe. The generated
 reference is published to GitHub Pages on every push to `master` (`.github/workflows/docs.yml`),
-from the same pinned Doxygen the check uses; the deploy fails rather than publish when the checked-
-in `docs/RenderGraph-api.md` is stale. The workflow's header states the three axes it does **not**
+from the same pinned Doxygen the check uses; the deploy fails rather than publish when a checked-in
+`docs/*-api.md` is stale. The workflow's header states the three axes it does **not**
 cover, and the job writes them into the run summary on every build:
 
   - **Queue topology.** lavapipe reports one queue family with one queue, so no cross-family ownership
@@ -433,7 +444,7 @@ verified" — is closed with a copy-pasteable command, not by re-reading:
 
 ```bash
 grep -rn "vkCmdPipelineBarrier(" src/          # expect: no matches
-python3 scripts/render_graph_docs.py --check   # expect: coverage OK
+python3 scripts/api_docs.py --check           # expect: checks passed
 ```
 
 Check symmetric claims in **both** directions: nothing enabled-but-unchecked, nothing
@@ -761,9 +772,12 @@ been reproduced on the merged content **by a reviewer on a different host**.
 | [`.clang-format`](.clang-format) / [`.clang-tidy`](.clang-tidy) | Formatting and static-analysis configuration (see section 5). |
 | [`docs/CodingConventions.md`](docs/CodingConventions.md) | Repository-wide code rules. |
 | [`docs/RenderGraph.md`](docs/RenderGraph.md) | RenderGraph concept, quick start, status/limitations. |
-| [`docs/RenderGraph-api.md`](docs/RenderGraph-api.md) | Generated API reference (do not hand-edit). Published as HTML at <https://qgu.io/Muyo/> on every push to `master`. |
+| [`docs/RenderDevice.md`](docs/RenderDevice.md) | The device layer (`muyo_device`): bring-up, memory, pipelines, the descriptor heap, with compile-checked examples. |
+| [`docs/DebugSupport.md`](docs/DebugSupport.md) | The development-only target (`muyo_debug`): validation opt-in, capture tools, the trace view. |
+| [`docs/RenderGraph-api.md`](docs/RenderGraph-api.md), [`docs/RenderDevice-api.md`](docs/RenderDevice-api.md), [`docs/DebugSupport-api.md`](docs/DebugSupport-api.md) | Generated API references, one per module (do not hand-edit). Published as HTML at <https://qgu.io/Muyo/> on every push to `master`. |
+| [`docs/DocumentationStandard.md`](docs/DocumentationStandard.md) | What "documented" means: where the rules come from, which are checked by `scripts/api_docs.py`, and how to write a comment, a page and an example that pass. |
 | [`docs/DescriptorSet-Lifecycle-Design.md`](docs/DescriptorSet-Lifecycle-Design.md) | Historical descriptor-set design: the content-addressed cache half landed (#108/#109); the direction is superseded by the descriptor-heap bindless design (`docs/DescriptorHeap-Bindless-Design.md`, [#211](https://github.com/v3c70r/Muyo/pull/211)). |
-| [`docs/README.md`](docs/README.md) | How to generate and check the docs. |
+| [`docs/README.md`](docs/README.md) | The documentation map, and how to generate and check the docs. |
 | [`docs/Roadmap.md`](docs/Roadmap.md) | The plan: goal, phases, gates, debt policy, risks. Reasoning lives here; state lives in the GitHub milestones and project fields — the doc's "Where the plan lives" section is the contract between them. |
 | [`docs/Roadmap-Visual.md`](docs/Roadmap-Visual.md) | A visualized snapshot: phase/gate diagrams, the critical path, the open-issue dependency graph, and the reconciliation record. A view, not a source. |
 | [`docs/RenderGraph-Library-Design.md`](docs/RenderGraph-Library-Design.md) | The library target architecture: the layer stack, per-concern boundaries, and decisions recorded with their triggers. |

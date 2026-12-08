@@ -57,8 +57,9 @@ jobs:
       - name: Install doxygen and clang-format
         run: |
           sudo apt-get update
-          # doxygen: the checked-in RenderGraph-api.md is generated with 1.9.8, which is this release's
-          # package (docs/README.md). A different version is a suspected cause of a --check mismatch.
+          # doxygen: the checked-in docs/*-api.md references are generated with 1.9.8, which is this
+          # release's package (docs/README.md). A different version is a suspected cause of a --check
+          # mismatch.
           sudo apt-get install -y --no-install-recommends python3 doxygen clang-format git
 
       - name: Record the tool versions this run used
@@ -66,13 +67,18 @@ jobs:
           echo "doxygen       $(doxygen --version)"
           echo "clang-format  $(clang-format --version)"
 
-      - name: Documentation coverage and the checked-in reference
-        run: python3 scripts/render_graph_docs.py --check
+      - name: The documentation standard over every module, and the checked-in references
+        # One Doxygen run over every module in scripts/api_docs.py: the stated surfaces, the pages'
+        # links and example markers, the comment rules (docs/DocumentationStandard.md), and whether
+        # each docs/<Module>-api.md is what the generator produces. That the guides' examples compile
+        # is the build matrix's half: `tests` depends on the `doc_examples` target.
+        run: python3 scripts/api_docs.py --check
 
-      - name: Install-list parser self-test
-        # Proves the install-set check still has teeth after the #299 review P1: a header commented
-        # out of `MUYO_RG_PUBLIC_HEADERS` must no longer parse as installed.
-        run: python3 scripts/render_graph_docs.py --self-test
+      - name: The checkers' self-tests
+        # Proves the checks still have teeth: a header commented out of an install list must no longer
+        # parse as installed (#299 review P1), the comment checker must find the throw in FatalError,
+        # and the example extractor must reject a malformed marker.
+        run: python3 scripts/api_docs.py --self-test
 
       - name: No descriptor-set path on the graph path
         run: python3 scripts/check_descriptor_path.py
