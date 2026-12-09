@@ -78,6 +78,15 @@ jobs:
           echo "doxygen       $(doxygen --version)"
           echo "clang-format  $(clang-format --version)"
 
+      # TEMPORARY diagnostic (remove before merge): print the Linux-vs-tree reference diff so a
+      # platform rendering difference is visible in the log instead of only a staleness verdict.
+      - name: DIAG linux reference diff
+        run: |
+          python3 scripts/api_docs.py --output-dir "$PWD/diag-site" || true
+          git diff --stat -- 'docs/*-api.md'
+          git diff -- 'docs/*-api.md' | head -120
+          git checkout -- 'docs/*-api.md'
+
       - name: The documentation standard over every module, and the checked-in references
         # One Doxygen run over every module in scripts/api_docs.py: the stated surfaces, the pages'
         # links and example markers, the comment rules (docs/DocumentationStandard.md), and whether
