@@ -12,19 +12,19 @@ Coverage is enforced: `docs/check_api_coverage.py` fails the build when a public
 
 | Header | Contents |
 | --- | --- |
-| [`CaptureTool.h`](#_capture_tool_8h) | The capture-tool abstraction a host chooses a backend for, its no-op default, and the scoped marker that routes a name to it (debug support). |
-| [`RenderDoc.h`](#_render_doc_8h) | The RenderDoc in-process API: whether it is injected, and an RAII scope around one frame capture (debug support). |
-| [`RenderDocCaptureTool.h`](#_render_doc_capture_tool_8h) | RenderDoc as a capture backend: the `ICaptureTool` implementation over [RenderDocScopedCapture](#class_render_doc_scoped_capture) (debug support). |
-| [`RenderGraphLaneLayout.h`](#_render_graph_lane_layout_8h) | The geometry that draws one execution as queue lanes: the lane view of the graph trace (debug support). |
-| [`ScopedMarker.h`](#_scoped_marker_8h) | `ScopedMarker`: a scope that opens a Vulkan debug label and a capture-tool marker on a queue or command buffer, and the [SCOPED_MARKER](#_scoped_marker_8h_1af5f0a3ba6e147bc04ea693a2a623a979) macro that names one (debug support). |
-| [`Validation.h`](#_validation_8h) | The validation-layer opt-in this repository's hosts use: `InitializeDeviceWithValidation` (debug support). |
+| [`CaptureTool.h`](#capturetool8h) | The capture-tool abstraction a host chooses a backend for, its no-op default, and the scoped marker that routes a name to it (debug support). |
+| [`RenderDoc.h`](#renderdoc8h) | The RenderDoc in-process API: whether it is injected, and an RAII scope around one frame capture (debug support). |
+| [`RenderDocCaptureTool.h`](#renderdoccapturetool8h) | RenderDoc as a capture backend: the `ICaptureTool` implementation over [RenderDocScopedCapture](#classrenderdocscopedcapture) (debug support). |
+| [`RenderGraphLaneLayout.h`](#rendergraphlanelayout8h) | The geometry that draws one execution as queue lanes: the lane view of the graph trace (debug support). |
+| [`ScopedMarker.h`](#scopedmarker8h) | `ScopedMarker`: a scope that opens a Vulkan debug label and a capture-tool marker on a queue or command buffer, and the [SCOPED_MARKER](#scopedmarker8h1af5f0a3ba6e147bc04ea693a2a623a979) macro that names one (debug support). |
+| [`Validation.h`](#validation8h) | The validation-layer opt-in this repository's hosts use: `InitializeDeviceWithValidation` (debug support). |
 
-<a id="_capture_tool_8h"></a>
+<a id="capturetool8h"></a>
 ## `CaptureTool.h`
 
 The capture-tool abstraction a host chooses a backend for, its no-op default, and the scoped marker that routes a name to it (debug support).
 
-<a id="class_muyo_1_1_i_capture_tool"></a>
+<a id="classmuyo11icapturetool"></a>
 ### `class Muyo::ICaptureTool`
 
 A capture or profiling backend: begin and end a capture, and label the work inside it.
@@ -35,60 +35,60 @@ Lives in `muyo`, not `muyo_rg`: choosing a tool is host policy, the same split #
 
 | Member | Description |
 | --- | --- |
-| <a id="class_muyo_1_1_i_capture_tool_1ab7334508ea83e00c3c894285ee699973"></a> `virtual ~ICaptureTool()` | Required so a backend can be destroyed through the interface. |
-| <a id="class_muyo_1_1_i_capture_tool_1a81cec74b4017ecb49a9ceb0246e3b635"></a> `virtual bool IsAvailable() const =0` | Reports whether this backend can capture in this process.<br><br>Returns: True when this backend can actually capture in this process. |
-| <a id="class_muyo_1_1_i_capture_tool_1a2a766a95795b1f4ef65b10fe7e88bed3"></a> `virtual void BeginCapture()=0` | Start a capture. Called once per captured scope; an implementation may ignore nesting it cannot express. |
-| <a id="class_muyo_1_1_i_capture_tool_1aad541eef623748318a8211a6011eefe4"></a> `virtual void EndCapture()=0` | Finish the capture started by [BeginCapture](#class_muyo_1_1_i_capture_tool_1a2a766a95795b1f4ef65b10fe7e88bed3). |
-| <a id="class_muyo_1_1_i_capture_tool_1a93d536468a30c7d817f8e3611bfb240a"></a> `virtual void BeginMarker(const std::string &name)=0` | Opens a labelled range that [EndMarker](#class_muyo_1_1_i_capture_tool_1a7b58d1c6f76400d5f1b9aa3f74e9fc01) closes.<br><br>Parameters: `name` - Marker name, e.g. a node or segment name. |
-| <a id="class_muyo_1_1_i_capture_tool_1a7b58d1c6f76400d5f1b9aa3f74e9fc01"></a> `virtual void EndMarker()=0` | Close the innermost marker opened by [BeginMarker](#class_muyo_1_1_i_capture_tool_1a93d536468a30c7d817f8e3611bfb240a). |
-| <a id="class_muyo_1_1_i_capture_tool_1a4909a9c03448a369aec65aa95b541457"></a> `virtual void Annotate(const std::string &name, const std::string &text)=0` | Attaches a free-text annotation to a resource or pass.<br><br>Parameters: `name` - Resource or pass the annotation belongs to.; `text` - What to say about it. |
+| <a id="classmuyo11icapturetool1ab7334508ea83e00c3c894285ee699973"></a> `virtual ~ICaptureTool()` | Required so a backend can be destroyed through the interface. |
+| <a id="classmuyo11icapturetool1a81cec74b4017ecb49a9ceb0246e3b635"></a> `virtual bool IsAvailable() const =0` | Reports whether this backend can capture in this process.<br><br>Returns: True when this backend can actually capture in this process. |
+| <a id="classmuyo11icapturetool1a2a766a95795b1f4ef65b10fe7e88bed3"></a> `virtual void BeginCapture()=0` | Start a capture. Called once per captured scope; an implementation may ignore nesting it cannot express. |
+| <a id="classmuyo11icapturetool1aad541eef623748318a8211a6011eefe4"></a> `virtual void EndCapture()=0` | Finish the capture started by [BeginCapture](#classmuyo11icapturetool1a2a766a95795b1f4ef65b10fe7e88bed3). |
+| <a id="classmuyo11icapturetool1a93d536468a30c7d817f8e3611bfb240a"></a> `virtual void BeginMarker(const std::string &name)=0` | Opens a labelled range that [EndMarker](#classmuyo11icapturetool1a7b58d1c6f76400d5f1b9aa3f74e9fc01) closes.<br><br>Parameters: `name` - Marker name, e.g. a node or segment name. |
+| <a id="classmuyo11icapturetool1a7b58d1c6f76400d5f1b9aa3f74e9fc01"></a> `virtual void EndMarker()=0` | Close the innermost marker opened by [BeginMarker](#classmuyo11icapturetool1a93d536468a30c7d817f8e3611bfb240a). |
+| <a id="classmuyo11icapturetool1a4909a9c03448a369aec65aa95b541457"></a> `virtual void Annotate(const std::string &name, const std::string &text)=0` | Attaches a free-text annotation to a resource or pass.<br><br>Parameters: `name` - Resource or pass the annotation belongs to.; `text` - What to say about it. |
 
-<a id="class_muyo_1_1_noop_capture_tool"></a>
+<a id="classmuyo11noopcapturetool"></a>
 ### `class Muyo::NoopCaptureTool`
 
 The default backend: every call does nothing.
 
-Installed by default so no call site needs a null check, which is the same reason [GetCaptureTool()](RenderGraph-api.md#namespace_muyo_1afc9dd11f9b133c38784f8b764cfc1710) returns a reference rather than a pointer.
+Installed by default so no call site needs a null check, which is the same reason [GetCaptureTool()](RenderGraph-api.md#namespacemuyo1afc9dd11f9b133c38784f8b764cfc1710) returns a reference rather than a pointer.
 
 | Member | Description |
 | --- | --- |
-| <a id="class_muyo_1_1_noop_capture_tool_1ae0091cf636a4350a5c37809ec5e56c54"></a> `bool IsAvailable() const override` | Reports that there is nothing to capture with.<br><br>Returns: Always false: there is nothing to capture with. |
-| <a id="class_muyo_1_1_noop_capture_tool_1aa19b8fd8cf6c20ee85162dc1c6def615"></a> `void BeginCapture() override` | Does nothing. |
-| <a id="class_muyo_1_1_noop_capture_tool_1a2565d841622dfa4168c2ef8fd81569e3"></a> `void EndCapture() override` | Does nothing. |
-| <a id="class_muyo_1_1_noop_capture_tool_1a687c7b56e1187e2842e8f2ef7e8fb83f"></a> `void BeginMarker(const std::string &name) override` | Does nothing.<br><br>Parameters: `name` - Ignored. |
-| <a id="class_muyo_1_1_noop_capture_tool_1a8281c951105a6132b1f3a566512d4862"></a> `void EndMarker() override` | Does nothing. |
-| <a id="class_muyo_1_1_noop_capture_tool_1ae9778bdb88c1c89e9c61f5c6c0514498"></a> `void Annotate(const std::string &name, const std::string &text) override` | Does nothing.<br><br>Parameters: `name` - Ignored.; `text` - Ignored. |
+| <a id="classmuyo11noopcapturetool1ae0091cf636a4350a5c37809ec5e56c54"></a> `bool IsAvailable() const override` | Reports that there is nothing to capture with.<br><br>Returns: Always false: there is nothing to capture with. |
+| <a id="classmuyo11noopcapturetool1aa19b8fd8cf6c20ee85162dc1c6def615"></a> `void BeginCapture() override` | Does nothing. |
+| <a id="classmuyo11noopcapturetool1a2565d841622dfa4168c2ef8fd81569e3"></a> `void EndCapture() override` | Does nothing. |
+| <a id="classmuyo11noopcapturetool1a687c7b56e1187e2842e8f2ef7e8fb83f"></a> `void BeginMarker(const std::string &name) override` | Does nothing.<br><br>Parameters: `name` - Ignored. |
+| <a id="classmuyo11noopcapturetool1a8281c951105a6132b1f3a566512d4862"></a> `void EndMarker() override` | Does nothing. |
+| <a id="classmuyo11noopcapturetool1ae9778bdb88c1c89e9c61f5c6c0514498"></a> `void Annotate(const std::string &name, const std::string &text) override` | Does nothing.<br><br>Parameters: `name` - Ignored.; `text` - Ignored. |
 
-<a id="class_muyo_1_1_scoped_capture_marker"></a>
+<a id="classmuyo11scopedcapturemarker"></a>
 ### `class Muyo::ScopedCaptureMarker`
 
 Opens a marker on the installed tool and closes it on destruction.
 
-Split out of the Vulkan [ScopedMarker](#class_muyo_1_1_scoped_marker) so the pairing and order are testable: [ScopedMarker](#class_muyo_1_1_scoped_marker) emits Vulkan debug labels, which need a real device, while this needs nothing. [ScopedMarker](#class_muyo_1_1_scoped_marker) composes one of these, so routing a marker to a backend is a one-line composition that a review can read.
+Split out of the Vulkan [ScopedMarker](#classmuyo11scopedmarker) so the pairing and order are testable: [ScopedMarker](#classmuyo11scopedmarker) emits Vulkan debug labels, which need a real device, while this needs nothing. [ScopedMarker](#classmuyo11scopedmarker) composes one of these, so routing a marker to a backend is a one-line composition that a review can read.
 
 | Member | Description |
 | --- | --- |
-| <a id="class_muyo_1_1_scoped_capture_marker_1af07a502b444a6968b394c4b33414aa98"></a> `ScopedCaptureMarker(std::string_view name)` | Opens a marker named `name` on the installed tool.<br><br>Parameters: `name` - Marker name; copied, because the tool may outlive the caller's string. |
-| <a id="class_muyo_1_1_scoped_capture_marker_1ad07836ee328da103bc455183ce1c9ba4"></a> `~ScopedCaptureMarker()` | Closes the marker. |
-| <a id="class_muyo_1_1_scoped_capture_marker_1adf181b4b17c7b756ec5f3fb280ca6f88"></a> `ScopedCaptureMarker(const ScopedCaptureMarker &)=delete` | Owning the marker is the whole point, so copying would double-close it. |
-| <a id="class_muyo_1_1_scoped_capture_marker_1ac97d7422a80753135d63a93c6c2d6a13"></a> `ScopedCaptureMarker & operator=(const ScopedCaptureMarker &)=delete` | Deleted for the same reason as the copy constructor. |
-| <a id="class_muyo_1_1_scoped_capture_marker_1ab402406aaad432fbfbdb4f43be9e86fa"></a> `ScopedCaptureMarker(ScopedCaptureMarker &&)=delete` | Deleted for the same reason as the copy constructor. |
-| <a id="class_muyo_1_1_scoped_capture_marker_1a14d55ddd431f6ffdcea0ad0b3ae4ab63"></a> `ScopedCaptureMarker & operator=(ScopedCaptureMarker &&)=delete` | Deleted for the same reason as the copy constructor. |
+| <a id="classmuyo11scopedcapturemarker1af07a502b444a6968b394c4b33414aa98"></a> `ScopedCaptureMarker(std::string_view name)` | Opens a marker named `name` on the installed tool.<br><br>Parameters: `name` - Marker name; copied, because the tool may outlive the caller's string. |
+| <a id="classmuyo11scopedcapturemarker1ad07836ee328da103bc455183ce1c9ba4"></a> `~ScopedCaptureMarker()` | Closes the marker. |
+| <a id="classmuyo11scopedcapturemarker1adf181b4b17c7b756ec5f3fb280ca6f88"></a> `ScopedCaptureMarker(const ScopedCaptureMarker &)=delete` | Owning the marker is the whole point, so copying would double-close it. |
+| <a id="classmuyo11scopedcapturemarker1ac97d7422a80753135d63a93c6c2d6a13"></a> `ScopedCaptureMarker & operator=(const ScopedCaptureMarker &)=delete` | Deleted for the same reason as the copy constructor. |
+| <a id="classmuyo11scopedcapturemarker1ab402406aaad432fbfbdb4f43be9e86fa"></a> `ScopedCaptureMarker(ScopedCaptureMarker &&)=delete` | Deleted for the same reason as the copy constructor. |
+| <a id="classmuyo11scopedcapturemarker1a14d55ddd431f6ffdcea0ad0b3ae4ab63"></a> `ScopedCaptureMarker & operator=(ScopedCaptureMarker &&)=delete` | Deleted for the same reason as the copy constructor. |
 
 
-<a id="_render_doc_8h"></a>
+<a id="renderdoc8h"></a>
 ## `RenderDoc.h`
 
 The RenderDoc in-process API: whether it is injected, and an RAII scope around one frame capture (debug support).
 
-<a id="_render_doc_8h_1a3387ba25f67e2bf1991ac3e23b90471e"></a>
+<a id="renderdoc8h1a3387ba25f67e2bf1991ac3e23b90471e"></a>
 ### `#define RENDERDOC_API_ENABLED`
 
 Defined so that `renderdoc_app.h` exposes its API declarations.
 
 An implementation detail of this header, not a setting a caller reads.
 
-<a id="_render_doc_8h_1af1f088afffb55712c5a2dbc3e29e8b86"></a>
+<a id="renderdoc8h1af1f088afffb55712c5a2dbc3e29e8b86"></a>
 ### `RENDERDOC_API_1_6_0 * GetRenderDocAPI()`
 
 Returns the RenderDoc API when the library is injected into the current process, and `nullptr` otherwise.
@@ -97,7 +97,7 @@ Safe to call repeatedly: the dynamic library handle is only looked up once.
 
 **Returns** — The API when RenderDoc is injected, and `nullptr` otherwise.
 
-<a id="class_render_doc_scoped_capture"></a>
+<a id="classrenderdocscopedcapture"></a>
 ### `class RenderDocScopedCapture`
 
 An RAII scope around one RenderDoc frame capture.
@@ -106,49 +106,49 @@ Every capture is scoped to a single "frame" (the work submitted between construc
 
 | Member | Description |
 | --- | --- |
-| <a id="class_render_doc_scoped_capture_1ab4d6196a134a30c6b9f380095930c2ad"></a> `RenderDocScopedCapture(const std::string &name="")` | Creates a capture scope.<br><br>Nothing is captured when RenderDoc is not injected.<br><br>Parameters: `name` - The capture file path template (captures are written to "<name>_frame<N>.rdc") and the capture title shown in the RenderDoc UI. Only the outermost capture of a frame applies it. |
-| <a id="class_render_doc_scoped_capture_1a54d4b7de47d2c22cf55cbe792c86eead"></a> `~RenderDocScopedCapture()` | Ends the frame capture when this scope is the outermost one. |
-| <a id="class_render_doc_scoped_capture_1aabf8fd713e214d23aaa96a193d2ac940"></a> `RenderDocScopedCapture(const RenderDocScopedCapture &)=delete` | RenderDoc forbids overlapping captures, so one scope owns the frame; copying would close it twice. |
-| <a id="class_render_doc_scoped_capture_1a7437eeffc701914edf3b6d3bb9bdc1db"></a> `RenderDocScopedCapture & operator=(const RenderDocScopedCapture &)=delete` | Deleted for the same reason as the copy constructor. |
-| <a id="class_render_doc_scoped_capture_1a5dc7c40c2154583e72194818f7e6dc35"></a> `RenderDocScopedCapture & operator=(RenderDocScopedCapture &&)=delete` | Deleted for the same reason as the copy constructor. |
-| <a id="class_render_doc_scoped_capture_1a8972142bd0ad4646b0e1e972b7c4a212"></a> `RenderDocScopedCapture(RenderDocScopedCapture &&)=delete` | Deleted for the same reason as the copy constructor. |
-| <a id="class_render_doc_scoped_capture_1a022a6aabd9a7045c3dd263af13b2e7a9"></a> `bool IsCapturing() const` | Reports whether a frame capture is in progress.<br><br>Returns: True while a frame capture is in progress, including one started by an outer scope. |
-| <a id="class_render_doc_scoped_capture_1a2cf85827d28c183f78c9dc4b15c61482"></a> `bool IsAvailable() const` | Reports whether RenderDoc can produce captures at all.<br><br>Returns: True when RenderDoc is injected. |
+| <a id="classrenderdocscopedcapture1ab4d6196a134a30c6b9f380095930c2ad"></a> `RenderDocScopedCapture(const std::string &name="")` | Creates a capture scope.<br><br>Nothing is captured when RenderDoc is not injected.<br><br>Parameters: `name` - The capture file path template (captures are written to "<name>_frame<N>.rdc") and the capture title shown in the RenderDoc UI. Only the outermost capture of a frame applies it. |
+| <a id="classrenderdocscopedcapture1a54d4b7de47d2c22cf55cbe792c86eead"></a> `~RenderDocScopedCapture()` | Ends the frame capture when this scope is the outermost one. |
+| <a id="classrenderdocscopedcapture1aabf8fd713e214d23aaa96a193d2ac940"></a> `RenderDocScopedCapture(const RenderDocScopedCapture &)=delete` | RenderDoc forbids overlapping captures, so one scope owns the frame; copying would close it twice. |
+| <a id="classrenderdocscopedcapture1a7437eeffc701914edf3b6d3bb9bdc1db"></a> `RenderDocScopedCapture & operator=(const RenderDocScopedCapture &)=delete` | Deleted for the same reason as the copy constructor. |
+| <a id="classrenderdocscopedcapture1a5dc7c40c2154583e72194818f7e6dc35"></a> `RenderDocScopedCapture & operator=(RenderDocScopedCapture &&)=delete` | Deleted for the same reason as the copy constructor. |
+| <a id="classrenderdocscopedcapture1a8972142bd0ad4646b0e1e972b7c4a212"></a> `RenderDocScopedCapture(RenderDocScopedCapture &&)=delete` | Deleted for the same reason as the copy constructor. |
+| <a id="classrenderdocscopedcapture1a022a6aabd9a7045c3dd263af13b2e7a9"></a> `bool IsCapturing() const` | Reports whether a frame capture is in progress.<br><br>Returns: True while a frame capture is in progress, including one started by an outer scope. |
+| <a id="classrenderdocscopedcapture1a2cf85827d28c183f78c9dc4b15c61482"></a> `bool IsAvailable() const` | Reports whether RenderDoc can produce captures at all.<br><br>Returns: True when RenderDoc is injected. |
 
 
-<a id="_render_doc_capture_tool_8h"></a>
+<a id="renderdoccapturetool8h"></a>
 ## `RenderDocCaptureTool.h`
 
-RenderDoc as a capture backend: the `ICaptureTool` implementation over [RenderDocScopedCapture](#class_render_doc_scoped_capture) (debug support).
+RenderDoc as a capture backend: the `ICaptureTool` implementation over [RenderDocScopedCapture](#classrenderdocscopedcapture) (debug support).
 
-<a id="class_muyo_1_1_render_doc_capture_tool"></a>
+<a id="classmuyo11renderdoccapturetool"></a>
 ### `class Muyo::RenderDocCaptureTool`
 
 RenderDoc as a capture backend.
 
-The capture itself is the same [RenderDocScopedCapture](#class_render_doc_scoped_capture) the engine already used, so nesting, naming and the "only the outermost scope owns the frame" rule are unchanged - this class only fits it behind the interface.
+The capture itself is the same [RenderDocScopedCapture](#classrenderdocscopedcapture) the engine already used, so nesting, naming and the "only the outermost scope owns the frame" rule are unchanged - this class only fits it behind the interface.
 
-Markers are deliberately no-ops here: RenderDoc reads the Vulkan debug labels the engine already emits ([ScopedMarker](#class_muyo_1_1_scoped_marker)), so mirroring them through this interface would duplicate what the capture already shows. A backend that has its own marker API (a vendor profiler's user ranges) implements [BeginMarker](#class_muyo_1_1_render_doc_capture_tool_1ae010929a370acb5d7f3589863f1c1831) instead.
+Markers are deliberately no-ops here: RenderDoc reads the Vulkan debug labels the engine already emits ([ScopedMarker](#classmuyo11scopedmarker)), so mirroring them through this interface would duplicate what the capture already shows. A backend that has its own marker API (a vendor profiler's user ranges) implements [BeginMarker](#classmuyo11renderdoccapturetool1ae010929a370acb5d7f3589863f1c1831) instead.
 
 | Member | Description |
 | --- | --- |
-| <a id="class_muyo_1_1_render_doc_capture_tool_1aeaa417ff7640b58b22c2870fe26cefc5"></a> `RenderDocCaptureTool(std::string captureName="")` | Creates the backend.<br><br>Parameters: `captureName` - File-path template and capture title, as RenderDoc takes them. |
-| <a id="class_muyo_1_1_render_doc_capture_tool_1a7ff0561737347787fd15cfe12eed9a81"></a> `const std::string & GetCaptureName() const` | The capture name the next capture uses.<br><br>Returns: The capture name used for the next capture. |
-| <a id="class_muyo_1_1_render_doc_capture_tool_1a2e94c725afa6f42e8e5e60f5be8dfc42"></a> `void SetCaptureName(std::string captureName)` | Sets the capture name for the next capture.<br><br>Parameters: `captureName` - File-path template and capture title for the next capture. |
-| <a id="class_muyo_1_1_render_doc_capture_tool_1ab0b0d3ccbc43b2c24d2525a34ed6cbd1"></a> `bool IsAvailable() const override` | Reports whether RenderDoc is injected into this process.<br><br>Returns: True when RenderDoc is injected into this process. |
-| <a id="class_muyo_1_1_render_doc_capture_tool_1aa51e8e7f0bb0f41e48ae4bcdb6969f59"></a> `void BeginCapture() override` | Start a capture; a nested begin is a no-op, as [RenderDocScopedCapture](#class_render_doc_scoped_capture) treats it. |
-| <a id="class_muyo_1_1_render_doc_capture_tool_1a75c8cf69b8fc1f96d98f3952b519695b"></a> `void EndCapture() override` | Finish the capture started by [BeginCapture](#class_muyo_1_1_render_doc_capture_tool_1aa51e8e7f0bb0f41e48ae4bcdb6969f59). |
-| <a id="class_muyo_1_1_render_doc_capture_tool_1ae010929a370acb5d7f3589863f1c1831"></a> `void BeginMarker(const std::string &name) override` | Does nothing: the Vulkan debug labels already carry the name into the capture.<br><br>Parameters: `name` - Ignored; the Vulkan debug labels already carry it into the capture. |
-| <a id="class_muyo_1_1_render_doc_capture_tool_1a1c8e58460b870bb994d8ed31d7596d4a"></a> `void EndMarker() override` | Does nothing, for the reason above. |
-| <a id="class_muyo_1_1_render_doc_capture_tool_1a02de294f2abf817c762f6368b8535056"></a> `void Annotate(const std::string &name, const std::string &text) override` | Does nothing.<br><br>Parameters: `name` - Ignored.; `text` - Ignored. |
+| <a id="classmuyo11renderdoccapturetool1aeaa417ff7640b58b22c2870fe26cefc5"></a> `RenderDocCaptureTool(std::string captureName="")` | Creates the backend.<br><br>Parameters: `captureName` - File-path template and capture title, as RenderDoc takes them. |
+| <a id="classmuyo11renderdoccapturetool1a7ff0561737347787fd15cfe12eed9a81"></a> `const std::string & GetCaptureName() const` | The capture name the next capture uses.<br><br>Returns: The capture name used for the next capture. |
+| <a id="classmuyo11renderdoccapturetool1a2e94c725afa6f42e8e5e60f5be8dfc42"></a> `void SetCaptureName(std::string captureName)` | Sets the capture name for the next capture.<br><br>Parameters: `captureName` - File-path template and capture title for the next capture. |
+| <a id="classmuyo11renderdoccapturetool1ab0b0d3ccbc43b2c24d2525a34ed6cbd1"></a> `bool IsAvailable() const override` | Reports whether RenderDoc is injected into this process.<br><br>Returns: True when RenderDoc is injected into this process. |
+| <a id="classmuyo11renderdoccapturetool1aa51e8e7f0bb0f41e48ae4bcdb6969f59"></a> `void BeginCapture() override` | Start a capture; a nested begin is a no-op, as [RenderDocScopedCapture](#classrenderdocscopedcapture) treats it. |
+| <a id="classmuyo11renderdoccapturetool1a75c8cf69b8fc1f96d98f3952b519695b"></a> `void EndCapture() override` | Finish the capture started by [BeginCapture](#classmuyo11renderdoccapturetool1aa51e8e7f0bb0f41e48ae4bcdb6969f59). |
+| <a id="classmuyo11renderdoccapturetool1ae010929a370acb5d7f3589863f1c1831"></a> `void BeginMarker(const std::string &name) override` | Does nothing: the Vulkan debug labels already carry the name into the capture.<br><br>Parameters: `name` - Ignored; the Vulkan debug labels already carry it into the capture. |
+| <a id="classmuyo11renderdoccapturetool1a1c8e58460b870bb994d8ed31d7596d4a"></a> `void EndMarker() override` | Does nothing, for the reason above. |
+| <a id="classmuyo11renderdoccapturetool1a02de294f2abf817c762f6368b8535056"></a> `void Annotate(const std::string &name, const std::string &text) override` | Does nothing.<br><br>Parameters: `name` - Ignored.; `text` - Ignored. |
 
 
-<a id="_render_graph_lane_layout_8h"></a>
+<a id="rendergraphlanelayout8h"></a>
 ## `RenderGraphLaneLayout.h`
 
 The geometry that draws one execution as queue lanes: the lane view of the graph trace (debug support).
 
-<a id="struct_muyo_1_1_lane_viewport"></a>
+<a id="structmuyo11laneviewport"></a>
 ### `struct Muyo::LaneViewport`
 
 How much space the lane view has, and how it is subdivided.
@@ -157,83 +157,83 @@ Widths are in view units, not pixels: the caller scales the result to whatever i
 
 | Member | Description |
 | --- | --- |
-| <a id="struct_muyo_1_1_lane_viewport_1aff76fbcecd2b12865810419c17ac612e"></a> `float width` | Horizontal space for the lanes, excluding [leftGutter](#struct_muyo_1_1_lane_viewport_1ab407aec86354507c508869c2dff7e4f2). |
-| <a id="struct_muyo_1_1_lane_viewport_1ab407aec86354507c508869c2dff7e4f2"></a> `float leftGutter` | Space reserved for lane labels. |
-| <a id="struct_muyo_1_1_lane_viewport_1a60d8f57888cc69c57290e9952fc4f8bc"></a> `float laneHeight` | Vertical space per lane. |
-| <a id="struct_muyo_1_1_lane_viewport_1ad80044e50b8513214b6bfca1a897c56b"></a> `float laneGap` | Vertical space between lanes. |
-| <a id="struct_muyo_1_1_lane_viewport_1aa6c88e560b3541ae92d156518dcef0ca"></a> `float minSegmentWidth` | A one-node segment still has to be clickable. |
-| <a id="struct_muyo_1_1_lane_viewport_1a9526a17f8be7816cd35ce8036dadd45d"></a> `float zoom` | Horizontal scale; 1 fits the viewport, 2 scrolls. |
+| <a id="structmuyo11laneviewport1aff76fbcecd2b12865810419c17ac612e"></a> `float width` | Horizontal space for the lanes, excluding [leftGutter](#structmuyo11laneviewport1ab407aec86354507c508869c2dff7e4f2). |
+| <a id="structmuyo11laneviewport1ab407aec86354507c508869c2dff7e4f2"></a> `float leftGutter` | Space reserved for lane labels. |
+| <a id="structmuyo11laneviewport1a60d8f57888cc69c57290e9952fc4f8bc"></a> `float laneHeight` | Vertical space per lane. |
+| <a id="structmuyo11laneviewport1ad80044e50b8513214b6bfca1a897c56b"></a> `float laneGap` | Vertical space between lanes. |
+| <a id="structmuyo11laneviewport1aa6c88e560b3541ae92d156518dcef0ca"></a> `float minSegmentWidth` | A one-node segment still has to be clickable. |
+| <a id="structmuyo11laneviewport1a9526a17f8be7816cd35ce8036dadd45d"></a> `float zoom` | Horizontal scale; 1 fits the viewport, 2 scrolls. |
 
-<a id="struct_muyo_1_1_lane_rect"></a>
+<a id="structmuyo11lanerect"></a>
 ### `struct Muyo::LaneRect`
 
 One block in the lane view: a segment, or a host-side node.
 
 | Member | Description |
 | --- | --- |
-| <a id="struct_muyo_1_1_lane_rect_1acc80cd1f7355d6d428ac0af7c8f293c0"></a> `RenderGraph::QueueType lane` | Lane the block is drawn in. |
-| <a id="struct_muyo_1_1_lane_rect_1a6702cab3f59f07946868c023d6804bfc"></a> `std::size_t segment` | Segment index, or the node index for a host block ([bHostBlock](#struct_muyo_1_1_lane_rect_1a3f982b3bb1466b8f6eaad1708fd97e68)). |
-| <a id="struct_muyo_1_1_lane_rect_1aec94e9f45b5e8240bae5c1b93ababc67"></a> `std::size_t firstNode` | First compiled node the block covers. |
-| <a id="struct_muyo_1_1_lane_rect_1a11f69dd4008a8a228c41d00f3aff49a3"></a> `std::size_t nodeCount` | How many nodes it covers; its width follows from this. |
-| <a id="struct_muyo_1_1_lane_rect_1a3f982b3bb1466b8f6eaad1708fd97e68"></a> `bool bHostBlock` | True for a host-side node, which belongs to no segment. |
-| <a id="struct_muyo_1_1_lane_rect_1a9e654dfb13c0dc164989daf164e19ee8"></a> `float x` | Left edge, in view units. |
-| <a id="struct_muyo_1_1_lane_rect_1ac5b71ab1590baa5afcf8c8479682b92c"></a> `float w` | Width, in view units. |
-| <a id="struct_muyo_1_1_lane_rect_1a5b9f17ef7ee94e12ad760781434cff76"></a> `float y` | Top edge, in view units. |
-| <a id="struct_muyo_1_1_lane_rect_1ad0d557ef50e4c61c237e203f8927bdff"></a> `std::string label` | Node names, for the block's tooltip. |
+| <a id="structmuyo11lanerect1acc80cd1f7355d6d428ac0af7c8f293c0"></a> `RenderGraph::QueueType lane` | Lane the block is drawn in. |
+| <a id="structmuyo11lanerect1a6702cab3f59f07946868c023d6804bfc"></a> `std::size_t segment` | Segment index, or the node index for a host block ([bHostBlock](#structmuyo11lanerect1a3f982b3bb1466b8f6eaad1708fd97e68)). |
+| <a id="structmuyo11lanerect1aec94e9f45b5e8240bae5c1b93ababc67"></a> `std::size_t firstNode` | First compiled node the block covers. |
+| <a id="structmuyo11lanerect1a11f69dd4008a8a228c41d00f3aff49a3"></a> `std::size_t nodeCount` | How many nodes it covers; its width follows from this. |
+| <a id="structmuyo11lanerect1a3f982b3bb1466b8f6eaad1708fd97e68"></a> `bool bHostBlock` | True for a host-side node, which belongs to no segment. |
+| <a id="structmuyo11lanerect1a9e654dfb13c0dc164989daf164e19ee8"></a> `float x` | Left edge, in view units. |
+| <a id="structmuyo11lanerect1ac5b71ab1590baa5afcf8c8479682b92c"></a> `float w` | Width, in view units. |
+| <a id="structmuyo11lanerect1a5b9f17ef7ee94e12ad760781434cff76"></a> `float y` | Top edge, in view units. |
+| <a id="structmuyo11lanerect1ad0d557ef50e4c61c237e203f8927bdff"></a> `std::string label` | Node names, for the block's tooltip. |
 
-<a id="struct_muyo_1_1_lane_arrow"></a>
+<a id="structmuyo11lanearrow"></a>
 ### `struct Muyo::LaneArrow`
 
 A dependency between two blocks, drawn from one lane to another.
 
 | Member | Description |
 | --- | --- |
-| <a id="struct_muyo_1_1_lane_arrow_1abe693406aa8568defbbc8435237b798a"></a> `RenderGraph::QueueType from` | Lane the producer is drawn in. |
-| <a id="struct_muyo_1_1_lane_arrow_1a325c03eb4067ef57e6f6f2766b06811b"></a> `RenderGraph::QueueType to` | Lane the consumer is drawn in. |
-| <a id="struct_muyo_1_1_lane_arrow_1a32eabfda7778682217d68755e86bca76"></a> `std::size_t producerSegment` | Producing segment. |
-| <a id="struct_muyo_1_1_lane_arrow_1a42c1fa3c0e388ed5776610bac9de7fb1"></a> `std::size_t consumerSegment` | Consuming segment. |
-| <a id="struct_muyo_1_1_lane_arrow_1a893b1b86c792507e166886890fd72f0b"></a> `float x0` | Tail, at the producer's right edge. |
-| <a id="struct_muyo_1_1_lane_arrow_1a9b74ac28f6dbb73bdd02b8e8ac672e0e"></a> `float x1` | Head, at the consumer's left edge. |
-| <a id="struct_muyo_1_1_lane_arrow_1a5d231eb1e6eda74cf496775452f50952"></a> `float y0` | Tail's lane centre. |
-| <a id="struct_muyo_1_1_lane_arrow_1a8c02877d45108d4ccb157d963ef43b34"></a> `float y1` | Head's lane centre. |
-| <a id="struct_muyo_1_1_lane_arrow_1ab25d7a9603bb8dca1254901aaa3447b9"></a> `std::string label` | The resource that forces the order, and the edge kind. |
+| <a id="structmuyo11lanearrow1abe693406aa8568defbbc8435237b798a"></a> `RenderGraph::QueueType from` | Lane the producer is drawn in. |
+| <a id="structmuyo11lanearrow1a325c03eb4067ef57e6f6f2766b06811b"></a> `RenderGraph::QueueType to` | Lane the consumer is drawn in. |
+| <a id="structmuyo11lanearrow1a32eabfda7778682217d68755e86bca76"></a> `std::size_t producerSegment` | Producing segment. |
+| <a id="structmuyo11lanearrow1a42c1fa3c0e388ed5776610bac9de7fb1"></a> `std::size_t consumerSegment` | Consuming segment. |
+| <a id="structmuyo11lanearrow1a893b1b86c792507e166886890fd72f0b"></a> `float x0` | Tail, at the producer's right edge. |
+| <a id="structmuyo11lanearrow1a9b74ac28f6dbb73bdd02b8e8ac672e0e"></a> `float x1` | Head, at the consumer's left edge. |
+| <a id="structmuyo11lanearrow1a5d231eb1e6eda74cf496775452f50952"></a> `float y0` | Tail's lane centre. |
+| <a id="structmuyo11lanearrow1a8c02877d45108d4ccb157d963ef43b34"></a> `float y1` | Head's lane centre. |
+| <a id="structmuyo11lanearrow1ab25d7a9603bb8dca1254901aaa3447b9"></a> `std::string label` | The resource that forces the order, and the edge kind. |
 
-<a id="struct_muyo_1_1_lane_layout"></a>
+<a id="structmuyo11lanelayout"></a>
 ### `struct Muyo::LaneLayout`
 
 Lanes and blocks for one execution, in view units.
 
 | Member | Description |
 | --- | --- |
-| <a id="struct_muyo_1_1_lane_layout_1a9bcd0865e793ff187696ddc935c3822c"></a> `std::vector<RenderGraph::QueueType> lanes` | Lane order, top to bottom. |
-| <a id="struct_muyo_1_1_lane_layout_1a7611263d41187b243fae1a797f858eba"></a> `std::vector<LaneRect> blocks` | Segments and host blocks, in execution order. |
-| <a id="struct_muyo_1_1_lane_layout_1a24ba6d9bd0d86742c74be01ea993d391"></a> `std::vector<LaneArrow> arrows` | Dependency edges between segments. |
-| <a id="struct_muyo_1_1_lane_layout_1a9f7806ce3d51bdea10c4e9ed5b2083fc"></a> `float width` | Total width used, including the gutter. |
-| <a id="struct_muyo_1_1_lane_layout_1abf1a8c649d85d5c382bca9defe1ba116"></a> `float height` | Total height used. |
+| <a id="structmuyo11lanelayout1a9bcd0865e793ff187696ddc935c3822c"></a> `std::vector<RenderGraph::QueueType> lanes` | Lane order, top to bottom. |
+| <a id="structmuyo11lanelayout1a7611263d41187b243fae1a797f858eba"></a> `std::vector<LaneRect> blocks` | Segments and host blocks, in execution order. |
+| <a id="structmuyo11lanelayout1a24ba6d9bd0d86742c74be01ea993d391"></a> `std::vector<LaneArrow> arrows` | Dependency edges between segments. |
+| <a id="structmuyo11lanelayout1a9f7806ce3d51bdea10c4e9ed5b2083fc"></a> `float width` | Total width used, including the gutter. |
+| <a id="structmuyo11lanelayout1abf1a8c649d85d5c382bca9defe1ba116"></a> `float height` | Total height used. |
 
 
-<a id="_scoped_marker_8h"></a>
+<a id="scopedmarker8h"></a>
 ## `ScopedMarker.h`
 
-`ScopedMarker`: a scope that opens a Vulkan debug label and a capture-tool marker on a queue or command buffer, and the [SCOPED_MARKER](#_scoped_marker_8h_1af5f0a3ba6e147bc04ea693a2a623a979) macro that names one (debug support).
+`ScopedMarker`: a scope that opens a Vulkan debug label and a capture-tool marker on a queue or command buffer, and the [SCOPED_MARKER](#scopedmarker8h1af5f0a3ba6e147bc04ea693a2a623a979) macro that names one (debug support).
 
-<a id="class_muyo_1_1_scoped_marker"></a>
+<a id="classmuyo11scopedmarker"></a>
 ### `class Muyo::ScopedMarker`
 
 Opens a Vulkan debug label and a capture-tool marker, and closes both on destruction.
 
 The Vulkan label closes first, then the capture marker, so the two scopes nest the same way they were opened. `T` is `VkQueue` or `VkCommandBuffer`.
 
-The owning `VkDevice` is supplied by the caller rather than resolved from [GetRenderDevice()](RenderGraph-api.md#namespace_muyo_1ad8261c5e63357faeb7661977e00ba388): `muyo_device` is usable by a library client that owns its own device, and a marker that resolves the process-wide singleton labels the wrong device or none (#274).
+The owning `VkDevice` is supplied by the caller rather than resolved from [GetRenderDevice()](RenderGraph-api.md#namespacemuyo1ad8261c5e63357faeb7661977e00ba388): `muyo_device` is usable by a library client that owns its own device, and a marker that resolves the process-wide singleton labels the wrong device or none (#274).
 
-This lives in the engine rather than `muyo_device` because it composes two concerns: the Vulkan label belongs to the device layer, and the capture backend is host policy (`CaptureTool.h`). Keeping it out of `Debug.h` is what lets a consumer link `muyo_device` alone without unresolved [ScopedCaptureMarker](#class_muyo_1_1_scoped_capture_marker) symbols; the graph and the engine include this header explicitly (#275).
+This lives in the engine rather than `muyo_device` because it composes two concerns: the Vulkan label belongs to the device layer, and the capture backend is host policy (`CaptureTool.h`). Keeping it out of `Debug.h` is what lets a consumer link `muyo_device` alone without unresolved [ScopedCaptureMarker](#classmuyo11scopedcapturemarker) symbols; the graph and the engine include this header explicitly (#275).
 
 | Member | Description |
 | --- | --- |
-| <a id="class_muyo_1_1_scoped_marker_1a8201fa0f9852cd92a768bf1353d1296b"></a> `Muyo::ScopedMarker<T>::ScopedMarker(VkDevice device, T vkObj, std::string &&marker)` | Opens the label and the marker; both close when the object is destroyed.<br><br>Parameters: `device` - Device that owns `vkObj`.; `vkObj` - Queue or command buffer to label.; `marker` - Label text. |
-| <a id="class_muyo_1_1_scoped_marker_1a8f9210b419371c0dc67e4113bc3eb7da"></a> `Muyo::ScopedMarker<T>::~ScopedMarker()` | Closes the Vulkan label, then the capture marker. |
+| <a id="classmuyo11scopedmarker1a8201fa0f9852cd92a768bf1353d1296b"></a> `Muyo::ScopedMarker<T>::ScopedMarker(VkDevice device, T vkObj, std::string &&marker)` | Opens the label and the marker; both close when the object is destroyed.<br><br>Parameters: `device` - Device that owns `vkObj`.; `vkObj` - Queue or command buffer to label.; `marker` - Label text. |
+| <a id="classmuyo11scopedmarker1a8f9210b419371c0dc67e4113bc3eb7da"></a> `Muyo::ScopedMarker<T>::~ScopedMarker()` | Closes the Vulkan label, then the capture marker. |
 
-<a id="_scoped_marker_8h_1af5f0a3ba6e147bc04ea693a2a623a979"></a>
+<a id="scopedmarker8h1af5f0a3ba6e147bc04ea693a2a623a979"></a>
 ### `#define SCOPED_MARKER`
 
 Opens a `ScopedMarker` on `OBJ` for the rest of the current scope.
@@ -245,7 +245,7 @@ Opens a `ScopedMarker` on `OBJ` for the rest of the current scope.
 | `MESSAGE` | Label text. |
 
 
-<a id="_validation_8h"></a>
+<a id="validation8h"></a>
 ## `Validation.h`
 
 The validation-layer opt-in this repository's hosts use: `InitializeDeviceWithValidation` (debug support).
