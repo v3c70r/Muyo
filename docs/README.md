@@ -61,7 +61,7 @@ python3 scripts/api_docs.py --check
 python3 scripts/api_docs.py --self-test
 
 # The loop for one header: every gap in it, with the rule it breaks.
-DOXYGEN=$PWD/.tools/doxygen/usr/bin/doxygen python3 scripts/api_docs.py --coverage-only \
+DOXYGEN=$PWD/.tools/doxygen/bin/doxygen python3 scripts/api_docs.py --coverage-only \
     --output-dir /tmp/api-docs-mine --header MyHeader.h
 
 # Do the guides' examples still compile and link?
@@ -146,30 +146,42 @@ unmarked.
 ## Getting Doxygen
 
 `scripts/api_docs.py` looks for Doxygen in `$DOXYGEN`, then on `PATH`, then in `<repo>/.tools`.
-Without root you can fetch the Ubuntu package and extract it locally:
+The pinned version is the official **1.18.0** Linux binary (built for Ubuntu 22.04, runs on 24.04).
+Without root:
 
 ```bash
-apt-get download doxygen
-mkdir -p .tools/doxygen && dpkg-deb -x doxygen_*.deb .tools/doxygen
+curl -fsSL -o /tmp/doxygen.tar.gz https://www.doxygen.nl/files/doxygen-1.18.0.linux.bin.tar.gz
+echo "14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90  /tmp/doxygen.tar.gz" | sha256sum -c -
+mkdir -p .tools/doxygen && tar -xzf /tmp/doxygen.tar.gz -C .tools/doxygen --strip-components=1
 # then either rely on the .tools lookup, or:
-export DOXYGEN="$PWD/.tools/doxygen/usr/bin/doxygen"
+export DOXYGEN="$PWD/.tools/doxygen/bin/doxygen"
 ```
 
-Graphviz (`dot`) is optional: class and include diagrams are enabled only when it is on `PATH`.
+The Ubuntu 24.04 `doxygen` package is 1.9.8, which is **not** the pinned version - a reference
+generated with it differs (see below). Graphviz (`dot`) is optional: class and include diagrams are
+enabled only when it is on `PATH`.
 
 ## Doxygen version
 
-The checked-in references are generated with **Doxygen 1.9.8** (the Ubuntu 24.04 `doxygen` package),
-which is also what the publish workflow installs.
+The checked-in references are generated with **Doxygen 1.18.0** (the official Linux binary, pinned
+by URL and sha256 in both workflows), which is also what the publish workflow installs.
 
 One version difference is normalised by the generator: 1.9.8 renders `constexpr` inside the
-`type`/`definition` text of a symbol, while 1.12.0 omits it. `docs/gen_api_md.py` strips it from the
-rendered text and re-derives it from the `constexpr` attribute, which has been stable.
+`type`/`definition` text of a symbol, while 1.12.0 and later omit it. `docs/gen_api_md.py` strips it
+from the rendered text and re-derives it from the `constexpr` attribute, which has been stable.
 
-Two settings make the output sensitive to the version beyond that. `JAVADOC_AUTOBRIEF` decides where
-a `///` block's brief ends and its detailed description begins, and the brief is a reference's
-summary line. And the publish workflow notes that 1.18.0 truncates long descriptions. So if
-`--check` reports a reference as out of date, read the Doxygen version it prints first: if the only
-difference is a qualifier such as `constexpr`, or a sentence that moved from the summary to the
-body, suspect the version before assuming real drift, and regenerate with 1.9.8 for a trustworthy
-comparison.
+The 1.9.8 -> 1.18.0 move was measured on the current pipeline: the standard's checks pass unchanged
+and no documented text is lost. What changes is rendering - every anchor moves from the CamelCase
+refid scheme to the snake_case one (`CompiledRenderGraph_8h` -> `_compiled_render_graph_8h`), symbol
+names in prose become links (autolink), and one function-pointer signature renders differently
+(`TraceField::render`: `std::string(* render` -> `std::string(*) render`). The truncation once
+attributed to 1.18.0 was measured on the pipeline before its rewrite and does not reproduce on the
+current one; the upgrade PR's CI docs job regenerates on Linux and byte-compares against these
+references, so a platform difference fails the gate rather than publishing silently.
+
+`JAVADOC_AUTOBRIEF` still decides where a `///` block's brief ends and its detailed description
+begins - on 1.18.0 it still cuts a summary at an abbreviation's period (`e.g.`), measured - and the
+brief is a reference's summary line. So if `--check` reports a reference as out of date, read the
+Doxygen version it prints first: if the only difference is a qualifier such as `constexpr`, an
+anchor name, or a sentence that moved from the summary to the body, suspect the version before
+assuming real drift, and regenerate with the pinned 1.18.0 for a trustworthy comparison.

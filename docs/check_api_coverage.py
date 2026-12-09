@@ -18,10 +18,11 @@ states each rule and where it comes from; this is the list of what is checked, w
                   ceiling: it reads the function's own body, not what that body calls.
   A6 file         Every public header has a `@file` brief saying what it contains.
   A9 parsed       Doxygen renders each description as written: no code span is left as text, and no
-                  paragraph becomes a verbatim block. On the pinned Doxygen (1.9.8) two constructs
-                  break - an apostrophe inside a single-backtick code span, and a summary whose
-                  first sentence ends at an abbreviation's period (`e.g.`), which JAVADOC_AUTOBRIEF
-                  takes for the end of the sentence. It also covers the guide pages.
+                  paragraph becomes a verbatim block. On the pinned Doxygen (1.18.0) a summary whose
+                  first sentence ends at an abbreviation's period (`e.g.`) still breaks -
+                  JAVADOC_AUTOBRIEF takes it for the end of the sentence. An apostrophe inside a
+                  single-backtick code span broke on 1.9.8 and renders correctly on 1.18.0
+                  (measured); the check reads the XML for either. It also covers the guide pages.
 
 What is deliberately *not* checked here - lifetime and ownership notes, preconditions, whether a
 description is true - is review's half of the standard.
@@ -135,10 +136,11 @@ def _summary(member: ET.Element) -> str:
 def _unparsed(element: ET.Element | None) -> str:
     """Return why Doxygen left `element` unparsed, or an empty string when it rendered as written.
 
-    Doxygen's markdown has two blind spots that turn prose into visible markup instead of failing: a
-    code span with an apostrophe in it stays as text with a stray backtick, and a summary cut at an
-    abbreviation's period can swallow the next paragraph into a verbatim block. Both show on the
-    published site as literal characters, so a description is read back from the XML to catch them.
+    Doxygen's markdown has blind spots that turn prose into visible markup instead of failing: on
+    1.9.8 a code span with an apostrophe in it stayed as text with a stray backtick (1.18.0 renders
+    it correctly, measured), and a summary cut at an abbreviation's period can swallow the next
+    paragraph into a verbatim block. Both show on the published site as literal characters, so a
+    description is read back from the XML to catch them.
     """
     if element is None:
         return ""

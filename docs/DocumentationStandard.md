@@ -61,13 +61,14 @@ reads the Doxygen XML and fails the run on a breach of A1-A6.
 | **A4 returns** | Every function that returns something documents what, with `@return`. | "It returns a handle" is not a contract: null cases and ownership are. | Constructors, destructors, and the operators above. |
 | **A5 failure** | A function whose implementation throws documents the exception with `@throws`; one whose implementation aborts (`VK_ASSERT`, `FatalAbort`) says so, with the word *aborts*. | The library's error-reporting contract is a stated consumer guarantee. A function that could throw while reading as unconditional is the defect #161 found. | None. The check reads the function's **own** body, so it is a floor: a function that only throws through what it calls is not caught. |
 | **A6 file** | Every public header opens with `/// @file` and a `/// @brief` saying what it contains. | The file list is a table of contents for a module; a header with no brief is a row with no title. | None. |
-| **A9 parsed** | Doxygen renders every description as written: no code span is left as text and no paragraph becomes a verbatim block. The rule reads the XML back, for the headers and the guide pages alike. | On the pinned Doxygen, a code span with an apostrophe in it and a summary that ends at an abbreviation's period both turn prose into visible markup on the published site - a defect the repository carried in its failure index. | None. |
+| **A9 parsed** | Doxygen renders every description as written: no code span is left as text and no paragraph becomes a verbatim block. The rule reads the XML back, for the headers and the guide pages alike. | On the pinned Doxygen (1.18.0), a summary that ends at an abbreviation's period is still cut there; a code span with an apostrophe in it was left as text by 1.9.8 and renders correctly on 1.18.0 (measured). Both were defects the repository carried in its failure index, and both spellings below are kept. | None. |
 | **A8 lifetime** | A function that keeps a pointer or reference says who outlives whom: *must outlive this builder*, *borrowed*, *owned by the caller*. A precondition the function enforces is `@pre`; a result the caller may rely on is `@post`. | Most misuse of this library is a lifetime or ordering mistake, and none of it shows in a signature. | Not checked by machine: review reads for it. |
 
 Two spellings keep A9 satisfied, and both are checked:
 
 - **An apostrophe inside a code span** is written with double backticks: `` ``Node 'N' declares shader 'S'`` ``.
-  A single-backtick span with a `'` in it is left as text by Doxygen 1.9.8, where GitHub renders it.
+  Doxygen 1.9.8 left a single-backtick span with a `'` in it as text, where GitHub renders it; 1.18.0
+  renders it correctly (measured). The double-backtick spelling is kept: it renders identically on both.
 - **A summary's first sentence has no `e.g.`, `i.e.` or `etc.`** `JAVADOC_AUTOBRIEF` ends the brief at
   the first period followed by a space, so `… through a mapping, e.g. \`SetData\`.` makes the brief
   "… through a mapping, e.g." and can swallow the next paragraph. Write *for example*.
@@ -160,7 +161,7 @@ is in neither the reference nor the checks:
 | **P4 a guide teaches** | Each component guide carries at least one compile-checked example. | `api_docs.py --check` |
 | **P5 one kind** | A page is a reference, a guide, or an explanation, per the map in section 2. | Review. |
 | **P6 site pages** | The pages in the Doxygen `INPUT` (`docs/README.md` and the guides) link relatively only to each other. A link to a generated reference or a process document is an absolute URL. | Doxygen fails on a link it cannot resolve. |
-| **P7 bold around code** | On a site page, emphasis that opens with a code span is written `<b>\`name\`</b>`, not `**\`name\`**`: Doxygen 1.9.8 leaves the asterisks as text where GitHub renders them. | `api_docs.py --check` |
+| **P7 bold around code** | On a site page, emphasis that opens with a code span is written `<b>\`name\`</b>`, not `**\`name\`**`: Doxygen 1.9.8 left the asterisks as text where GitHub renders them; 1.18.0 renders the `**` form too (measured), and the `<b>` form is kept as the one spelling that renders on every version. | `api_docs.py --check` |
 
 A guide has this shape: what the component is and when to use it; a **quick start** that compiles;
 one section per task the reader arrives with; a **failure index** that maps each message to its

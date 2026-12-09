@@ -41,16 +41,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 1.9.8 is the Ubuntu 24.04 package, which is the Doxygen version the checked-in references are
-      # generated with (docs/README.md, "Doxygen version"). Do not take `latest`: 1.18.0 truncates long
-      # descriptions in the generated Markdown (measured), and JAVADOC_AUTOBRIEF decides where a
-      # description's summary ends, so an unpinned generator can publish a different reference from
-      # the one in the tree. The staleness check below is what catches that.
+      # The checked-in references are generated with Doxygen 1.18.0 (docs/README.md, "Doxygen
+      # version"), pinned by URL and sha256 - not the distro package (ubuntu-24.04 ships 1.9.8) and
+      # not `latest`. The pin is load-bearing: 1.9.8 -> 1.18.0 alone moved every anchor and added
+      # autolinks (measured: 1153 lines across the three references), and JAVADOC_AUTOBRIEF decides
+      # where a description's summary ends, so an unpinned generator can publish a different
+      # reference from the one in the tree. The staleness check below is what catches that. The
+      # truncation once attributed to 1.18.0 here was measured on the pipeline before its rewrite
+      # and does not reproduce on the current one (docs/README.md, "Doxygen version").
       - name: Install Doxygen
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3 doxygen graphviz
-          echo "doxygen $(doxygen --version)"
+          sudo apt-get install -y --no-install-recommends python3 graphviz
+          curl -fsSL -o "$RUNNER_TEMP/doxygen.tar.gz" \
+            "https://www.doxygen.nl/files/doxygen-1.18.0.linux.bin.tar.gz"
+          echo "14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90  $RUNNER_TEMP/doxygen.tar.gz" \
+            | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/doxygen.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/doxygen-1.18.0/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/doxygen-1.18.0/bin/doxygen" --version
 
       - name: Generate the reference
         run: |
