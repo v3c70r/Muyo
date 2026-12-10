@@ -44,7 +44,7 @@ jobs:
       # The checked-in references are generated with Doxygen 1.18.0 (docs/README.md, "Doxygen
       # version"), pinned by URL and sha256 - not the distro package (ubuntu-24.04 ships 1.9.8) and
       # not `latest`. The pin is load-bearing: 1.9.8 -> 1.18.0 alone moved every anchor and added
-      # autolinks (measured: 1153 lines across the three references), and JAVADOC_AUTOBRIEF decides
+      # autolinks (measured: 1152 lines across the three references), and JAVADOC_AUTOBRIEF decides
       # where a description's summary ends, so an unpinned generator can publish a different
       # reference from the one in the tree. The staleness check below is what catches that. The
       # truncation once attributed to 1.18.0 here was measured on the pipeline before its rewrite

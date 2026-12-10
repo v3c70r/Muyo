@@ -61,7 +61,7 @@ jobs:
 
       # doxygen: the checked-in docs/*-api.md references are generated with 1.18.0 (docs/README.md,
       # "Doxygen version"). Pinned by URL and sha256, not by the distro package: ubuntu-24.04 ships
-      # 1.9.8, whose anchors and autolinks differ (measured: 1153 lines across the three references),
+      # 1.9.8, whose anchors and autolinks differ (measured: 1152 lines across the three references),
       # and a runner-image update must not silently change the generator. A different version is a
       # suspected cause of a --check mismatch.
       - name: Install the pinned Doxygen (1.18.0)

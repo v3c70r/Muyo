@@ -167,15 +167,12 @@ class Renderer:
     def target(self, refid: str | None) -> str | None:
         """Return the Markdown link target for a Doxygen id, or None when nothing renders it.
 
-        A member that is in no reference (it is private, or belongs to an internal compound) still
-        has a class that may be: the link then goes to the class.
+        The id is normalised to the flat anchor scheme first; an id no reference renders (a private
+        member, or one in an internal compound) yields None and the caller keeps it as plain code.
         """
         if not refid:
             return None
         refid = _canonical_id(refid)
-        if refid not in self._anchors:
-            stem = refid.rsplit("_", 1)[0]
-            refid = stem if stem in self._anchors else refid
         owner = self._anchors.get(refid)
         if owner is None:
             return None

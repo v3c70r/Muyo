@@ -61,17 +61,19 @@ reads the Doxygen XML and fails the run on a breach of A1-A6.
 | **A4 returns** | Every function that returns something documents what, with `@return`. | "It returns a handle" is not a contract: null cases and ownership are. | Constructors, destructors, and the operators above. |
 | **A5 failure** | A function whose implementation throws documents the exception with `@throws`; one whose implementation aborts (`VK_ASSERT`, `FatalAbort`) says so, with the word *aborts*. | The library's error-reporting contract is a stated consumer guarantee. A function that could throw while reading as unconditional is the defect #161 found. | None. The check reads the function's **own** body, so it is a floor: a function that only throws through what it calls is not caught. |
 | **A6 file** | Every public header opens with `/// @file` and a `/// @brief` saying what it contains. | The file list is a table of contents for a module; a header with no brief is a row with no title. | None. |
-| **A9 parsed** | Doxygen renders every description as written: no code span is left as text and no paragraph becomes a verbatim block. The rule reads the XML back, for the headers and the guide pages alike. | On the pinned Doxygen (1.18.0), a summary that ends at an abbreviation's period is still cut there; a code span with an apostrophe in it was left as text by 1.9.8 and renders correctly on 1.18.0 (measured). Both were defects the repository carried in its failure index, and both spellings below are kept. | None. |
+| **A9 parsed** | Doxygen renders every description as written: no code span is left as text and no paragraph becomes a verbatim block. The check reads the XML back for those two rendering defects, for the headers and the guide pages alike. | A code span with an apostrophe in it was left as text by 1.9.8 and renders correctly on 1.18.0 (measured). The abbreviation rule below (a summary cut at `e.g.`) is **review-enforced**: the check does not grep a brief for abbreviations, on any Doxygen version. Both spellings below are kept. | The stray-backtick and verbatim defects: `api_docs.py --check`. The abbreviation rule: review. |
 | **A8 lifetime** | A function that keeps a pointer or reference says who outlives whom: *must outlive this builder*, *borrowed*, *owned by the caller*. A precondition the function enforces is `@pre`; a result the caller may rely on is `@post`. | Most misuse of this library is a lifetime or ordering mistake, and none of it shows in a signature. | Not checked by machine: review reads for it. |
 
-Two spellings keep A9 satisfied, and both are checked:
+Two spellings keep A9 satisfied; the first is machine-checked, the second is review-enforced:
 
 - **An apostrophe inside a code span** is written with double backticks: `` ``Node 'N' declares shader 'S'`` ``.
   Doxygen 1.9.8 left a single-backtick span with a `'` in it as text, where GitHub renders it; 1.18.0
   renders it correctly (measured). The double-backtick spelling is kept: it renders identically on both.
 - **A summary's first sentence has no `e.g.`, `i.e.` or `etc.`** `JAVADOC_AUTOBRIEF` ends the brief at
   the first period followed by a space, so `… through a mapping, e.g. \`SetData\`.` makes the brief
-  "… through a mapping, e.g." and can swallow the next paragraph. Write *for example*.
+  "… through a mapping, e.g." and can swallow the next paragraph. Write *for example*. This half is
+  **review-enforced**: `check_api_coverage.py` reads the XML for stray backticks and verbatim blocks,
+  not for abbreviations, so a brief cut at `e.g.` passes the check on every Doxygen version (measured).
 
 A comparison operator is exempt from A1-A4 because a value type states its equality once, on the
 type ("Two entries are equal when their names, stages and workgroup sizes are equal"), and
