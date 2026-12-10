@@ -16,9 +16,11 @@ What is rendered, and why it is rendered that way
   class member's description goes into its table cell in full.
 - **In declaration order**, not by name: the reference then reads like the header, whose order the
   author chose, and a `@name` group stays together.
-- **With anchors and links.** Every entity carries an anchor named after its Doxygen id, and every
-  cross reference Doxygen resolved becomes a link - to the entity's own entry, or to the other
-  module's reference when the entity lives there. A name Doxygen did not resolve stays plain code.
+- **With anchors and links.** Every entity carries an anchor named after its Doxygen id, normalised
+  to a flat lowercase form so it is identical across Doxygen builds (the Windows and Linux builds of
+  one release emit different refid schemes), and every cross reference Doxygen resolved becomes a
+  link - to the entity's own entry, or to the other module's reference when the entity lives there. A
+  name Doxygen did not resolve stays plain code.
 - **Independent of the Doxygen version where it can be.** 1.9.8 renders `constexpr` inside a
   signature's text and 1.12.0 omits it; the generator strips it and re-derives it from the
   `constexpr` attribute, which has been stable.
@@ -56,6 +58,19 @@ GENERATOR_NOTE = (
 # the generated reference - and therefore the freshness check - does not depend on the Doxygen
 # version. See docs/README.md.
 _CONSTEXPR_RE = re.compile(r"\bconstexpr\b\s*")
+
+# Doxygen's refid/anchor scheme is not stable across builds of the same release: the official Windows
+# 1.18.0 installer emits snake_case ids (`_compiled_render_graph_8h`, `class_muyo_1_1_...`) while the
+# official Linux 1.18.0 tarball (and 1.9.8) emit CamelCase ids (`CompiledRenderGraph_8h`,
+# `classMuyo_1_1...`). The two forms carry the same characters once underscores are removed, so the
+# generator normalises every id to a flat lowercase form (underscores stripped) before it becomes an
+# anchor or a link target. That form is idempotent, collision-free over the public surface, and
+# identical whichever build generated the XML, so the Markdown reference - and the freshness check -
+# does not depend on the platform. Only the emitted anchors and link targets are normalised; the XML
+# file names keep Doxygen's raw refid. See docs/README.md.
+def _canonical_id(raw: str) -> str:
+    """Return `raw` as a flat lowercase anchor id, idempotently."""
+    return raw.replace("_", "").lower() if raw else raw
 
 _SYMBOLS = {"ndash": "–", "mdash": "—", "lsquo": "‘", "rsquo": "’", "ldquo": "“", "rdquo": "”", "deg": "°"}
 # How a `@note`-style section is titled. `@see` and `@return` are rendered by their own rules.
@@ -152,14 +167,12 @@ class Renderer:
     def target(self, refid: str | None) -> str | None:
         """Return the Markdown link target for a Doxygen id, or None when nothing renders it.
 
-        A member that is in no reference (it is private, or belongs to an internal compound) still
-        has a class that may be: the link then goes to the class.
+        The id is normalised to the flat anchor scheme first; an id no reference renders (a private
+        member, or one in an internal compound) yields None and the caller keeps it as plain code.
         """
         if not refid:
             return None
-        if refid not in self._anchors:
-            stem = refid.rsplit("_", 1)[0]
-            refid = stem if stem in self._anchors else refid
+        refid = _canonical_id(refid)
         owner = self._anchors.get(refid)
         if owner is None:
             return None
@@ -214,7 +227,7 @@ class Renderer:
         if tag == "ulink":
             return f"[{inner}]({child.get('url')})"
         if tag == "anchor":
-            return f'<a id="{child.get("id")}"></a>'
+            return f'<a id="{_canonical_id(child.get("id") or "")}"></a>'
         if tag in _SYMBOLS:
             return _SYMBOLS[tag]
         return inner
@@ -522,10 +535,10 @@ def build_anchors(xml_dir: str) -> dict[str, str]:
         # A namespace is a container, not an entry: it has no heading to anchor to. Its free functions
         # and variables are entries, and are registered as members below.
         if kind in API_COMPOUND_KINDS:
-            anchors[refid] = module.key
+            anchors[_canonical_id(refid)] = module.key
         for member in _public_members(compounddef):
             if member.get("id"):
-                anchors[member.get("id")] = module.key
+                anchors[_canonical_id(member.get("id"))] = module.key
     return anchors
 
 
@@ -549,21 +562,21 @@ def collect(xml_dir: str, module: api_docs.Module, anchors: dict[str, str]) -> d
         page = page_for(_header_name(compounddef))
 
         if kind == "file":
-            page.anchor = refid
+            page.anchor = _canonical_id(refid)
             page.brief = renderer.description(compounddef.find("briefdescription"))
             page.body = renderer.description(compounddef.find("detaileddescription"))
             # A function or variable outside every namespace belongs to its file.
             for member in _public_members(compounddef):
-                page.entries.append(Entry(member.get("id") or "", signature(member), _described(renderer, member), _line(member)))
+                page.entries.append(Entry(_canonical_id(member.get("id") or ""), signature(member), _described(renderer, member), _line(member)))
             continue
 
         if kind == "namespace":
             for member in _public_members(compounddef):
-                page.entries.append(Entry(member.get("id") or "", signature(member), _described(renderer, member), _line(member)))
+                page.entries.append(Entry(_canonical_id(member.get("id") or ""), signature(member), _described(renderer, member), _line(member)))
             continue
 
         name = _tidy(_squash(compounddef.findtext("compoundname") or ""))
-        entry = Entry(refid, f"{API_COMPOUND_KINDS[kind]} {name}", _described(renderer, compounddef), _line(compounddef))
+        entry = Entry(_canonical_id(refid), f"{API_COMPOUND_KINDS[kind]} {name}", _described(renderer, compounddef), _line(compounddef))
         if kind == "enum":
             for section in compounddef.iter("sectiondef"):
                 if section.get("kind") == "enumvalue":
@@ -571,7 +584,7 @@ def collect(xml_dir: str, module: api_docs.Module, anchors: dict[str, str]) -> d
                         entry.values.append((value.findtext("name") or "", _described(renderer, value)))
         scope = name.split("<", 1)[0] + "::"
         for member in _public_members(compounddef):
-            entry.members.append(MemberRow(member.get("id") or "", _member_signature(member, scope), _described(renderer, member)))
+            entry.members.append(MemberRow(_canonical_id(member.get("id") or ""), _member_signature(member, scope), _described(renderer, member)))
         page.entries.append(entry)
 
     for page in pages.values():

@@ -77,6 +77,12 @@ commit that deprecated it (#87).
 
 ### Changed
 
+- **The API reference is generated with Doxygen 1.18.0.** The pin moves from the Ubuntu 24.04 package
+  (1.9.8) to the official 1.18.0 Linux binary, fixed by URL and sha256 in both workflows. Symbol names
+  in prose become links; no documented text changes. Reference anchors are normalised to a flat
+  lowercase id so they are identical across the Windows and Linux Doxygen builds (which emit different
+  refid schemes for the same release); a consumer that deep-links into a generated reference by anchor
+  follows the new names (`docs/README.md`, "Doxygen version").
 - **The device layer's install list is stated.** `cmake --install` installs exactly the ten
   `MUYO_DEVICE_PUBLIC_HEADERS` instead of every header under `src/RenderDevice/` - the same ten
   files, now compared with `scripts/api_docs.py`. `scripts/check_installed_package.py` checks the

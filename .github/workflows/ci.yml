@@ -54,13 +54,24 @@ jobs:
       # Debug and Debug+RT builds the test matrix already does - 189 s of the job's 270 - for a job
       # whose own two checks take one second and zero. The build gate is the matrix, which builds each
       # configuration once *and* runs it, which is strictly stronger than a build-only job.
-      - name: Install doxygen and clang-format
+      - name: Install clang-format
         run: |
           sudo apt-get update
-          # doxygen: the checked-in docs/*-api.md references are generated with 1.9.8, which is this
-          # release's package (docs/README.md). A different version is a suspected cause of a --check
-          # mismatch.
-          sudo apt-get install -y --no-install-recommends python3 doxygen clang-format git
+          sudo apt-get install -y --no-install-recommends python3 clang-format git
+
+      # doxygen: the checked-in docs/*-api.md references are generated with 1.18.0 (docs/README.md,
+      # "Doxygen version"). Pinned by URL and sha256, not by the distro package: ubuntu-24.04 ships
+      # 1.9.8, whose anchors and autolinks differ (measured: 1152 lines across the three references),
+      # and a runner-image update must not silently change the generator. A different version is a
+      # suspected cause of a --check mismatch.
+      - name: Install the pinned Doxygen (1.18.0)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/doxygen.tar.gz" \
+            "https://www.doxygen.nl/files/doxygen-1.18.0.linux.bin.tar.gz"
+          echo "14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90  $RUNNER_TEMP/doxygen.tar.gz" \
+            | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/doxygen.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/doxygen-1.18.0/bin" >> "$GITHUB_PATH"
 
       - name: Record the tool versions this run used
         run: |

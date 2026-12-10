@@ -531,7 +531,10 @@ quote — and "no validation errors" without it is a claim about an unnamed pair
 `apt-get download <pkg> && dpkg-deb -x <pkg>.deb <dir>`, run with
 `LD_LIBRARY_PATH=<dir>/usr/lib/x86_64-linux-gnu`. Needed for: `clang-format-18` (the version
 matters — include-block handling differs across versions and the format verdict can flip), and
-`doxygen` plus `libfmt9` (the reference is generated with 1.9.8; see `docs/README.md`).
+`doxygen` 1.18.0 — the official Linux tarball, sha256-pinned and extracted to `.tools/doxygen`
+(the reference is generated with it; `docs/README.md`, "Getting Doxygen", has the recipe). The
+Ubuntu 24.04 package is 1.9.8 and no longer matches the pin; `libfmt9` was its dependency, not the
+tarball's.
 
 **Teeth, attribution, flakes.**
 

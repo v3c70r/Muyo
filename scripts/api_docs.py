@@ -514,8 +514,9 @@ def verify_doc_links(pages: list[str]) -> list[str]:
     return errors
 
 
-# Doxygen 1.9.8 leaves `**` as text when a bold span opens with a code span - `**`x`**` renders as
-# "** x **" on the site - while GitHub renders it. The form that renders on both is `<b>`x`</b>`.
+# Doxygen 1.9.8 left `**` as text when a bold span opens with a code span - `**`x`**` rendered as
+# "** x **" on the site - while GitHub renders it; 1.18.0 renders it too (measured). The standard's
+# form is still `<b>`x`</b>`, the one spelling that renders on every version.
 # An opening `**` sits at the start of a line or after a space; a closing one follows a character, and
 # `**bold** \`code\`` is a span that ends before the code starts.
 _BOLD_CODE_RE = re.compile(r"(?:^|(?<=\s))\*\*[ \t]*`", re.MULTILINE)
@@ -533,7 +534,7 @@ def verify_site_pages() -> list[str]:
             if _BOLD_CODE_RE.search(line):
                 errors.append(
                     f"{os.path.relpath(page, REPO_ROOT)}:{number}: a bold span that opens with a code span "
-                    "does not render on the site (Doxygen leaves the `**` as text); write <b>`...`</b>"
+                    "is not the standard's form (Doxygen 1.9.8 left the `**` as text); write <b>`...`</b>"
                 )
     return errors
 

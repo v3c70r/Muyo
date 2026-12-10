@@ -18,10 +18,14 @@ states each rule and where it comes from; this is the list of what is checked, w
                   ceiling: it reads the function's own body, not what that body calls.
   A6 file         Every public header has a `@file` brief saying what it contains.
   A9 parsed       Doxygen renders each description as written: no code span is left as text, and no
-                  paragraph becomes a verbatim block. On the pinned Doxygen (1.9.8) two constructs
-                  break - an apostrophe inside a single-backtick code span, and a summary whose
-                  first sentence ends at an abbreviation's period (`e.g.`), which JAVADOC_AUTOBRIEF
-                  takes for the end of the sentence. It also covers the guide pages.
+                  paragraph becomes a verbatim block. The check reads the XML back for those two
+                  rendering defects (a stray backtick, a `<verbatim>` block). It does NOT see the
+                  abbreviation rule: a summary whose first sentence ends at `e.g.` / `i.e.` / `etc.`
+                  is cut there by JAVADOC_AUTOBRIEF on every Doxygen version (measured on 1.9.8 and
+                  1.18.0), but nothing here greps a brief for the abbreviations - that half of the
+                  rule is review-enforced, not machine-checked. An apostrophe inside a single-backtick
+                  code span broke on 1.9.8 and renders correctly on 1.18.0 (measured). It also covers
+                  the guide pages.
 
 What is deliberately *not* checked here - lifetime and ownership notes, preconditions, whether a
 description is true - is review's half of the standard.
@@ -75,8 +79,9 @@ RULE_HINTS = {
     "A5": "state the failure mode: `@throws std::runtime_error if ...` for a throw, "
           "`@note Aborts via \\`VK_ASSERT\\` if ...` for an abort",
     "A6": "add `/// @file` and `/// @brief <what the header contains>` at the top of the header",
-    "A9": "write an apostrophe inside a code span as `` ``Node 'N' ...`` `` (double backticks), and "
-          "avoid `e.g.` / `i.e.` / `etc.` in a summary's first sentence: use *for example*",
+    "A9": "write an apostrophe inside a code span as `` ``Node 'N' ...`` `` (double backticks); the "
+          "abbreviation rule (no `e.g.` / `i.e.` / `etc.` in a summary's first sentence - use *for "
+          "example*) is review-enforced, this check does not see it",
 }
 
 
@@ -135,10 +140,12 @@ def _summary(member: ET.Element) -> str:
 def _unparsed(element: ET.Element | None) -> str:
     """Return why Doxygen left `element` unparsed, or an empty string when it rendered as written.
 
-    Doxygen's markdown has two blind spots that turn prose into visible markup instead of failing: a
-    code span with an apostrophe in it stays as text with a stray backtick, and a summary cut at an
-    abbreviation's period can swallow the next paragraph into a verbatim block. Both show on the
-    published site as literal characters, so a description is read back from the XML to catch them.
+    Doxygen's markdown has blind spots that turn prose into visible markup instead of failing: on
+    1.9.8 a code span with an apostrophe in it stayed as text with a stray backtick (1.18.0 renders
+    it correctly, measured), and a paragraph can become a verbatim block. Both show on the published
+    site as literal characters, so a description is read back from the XML to catch them. This does
+    not catch the abbreviation rule (a summary cut at `e.g.`): that is review-enforced, see the module
+    docstring.
     """
     if element is None:
         return ""
