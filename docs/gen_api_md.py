@@ -16,9 +16,11 @@ What is rendered, and why it is rendered that way
   class member's description goes into its table cell in full.
 - **In declaration order**, not by name: the reference then reads like the header, whose order the
   author chose, and a `@name` group stays together.
-- **With anchors and links.** Every entity carries an anchor named after its Doxygen id, and every
-  cross reference Doxygen resolved becomes a link - to the entity's own entry, or to the other
-  module's reference when the entity lives there. A name Doxygen did not resolve stays plain code.
+- **With anchors and links.** Every entity carries an anchor named after its Doxygen id, normalised
+  to a flat lowercase form so it is identical across Doxygen builds (the Windows and Linux builds of
+  one release emit different refid schemes), and every cross reference Doxygen resolved becomes a
+  link - to the entity's own entry, or to the other module's reference when the entity lives there. A
+  name Doxygen did not resolve stays plain code.
 - **Independent of the Doxygen version where it can be.** 1.9.8 renders `constexpr` inside a
   signature's text and 1.12.0 omits it; the generator strips it and re-derives it from the
   `constexpr` attribute, which has been stable.

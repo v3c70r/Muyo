@@ -171,13 +171,22 @@ One version difference is normalised by the generator: 1.9.8 renders `constexpr`
 from the rendered text and re-derives it from the `constexpr` attribute, which has been stable.
 
 The 1.9.8 -> 1.18.0 move was measured on the current pipeline: the standard's checks pass unchanged
-and no documented text is lost. What changes is rendering - every anchor moves from the CamelCase
-refid scheme to the snake_case one (`CompiledRenderGraph_8h` -> `_compiled_render_graph_8h`), symbol
-names in prose become links (autolink), and one function-pointer signature renders differently
-(`TraceField::render`: `std::string(* render` -> `std::string(*) render`). The truncation once
-attributed to 1.18.0 was measured on the pipeline before its rewrite and does not reproduce on the
-current one; the upgrade PR's CI docs job regenerates on Linux and byte-compares against these
-references, so a platform difference fails the gate rather than publishing silently.
+and no documented text is lost. What changes is rendering - symbol names in prose become links
+(autolink), and one function-pointer signature renders differently (`TraceField::render`:
+`std::string(* render` -> `std::string(*) render`). The truncation once attributed to 1.18.0 was
+measured on the pipeline before its rewrite and does not reproduce on the current one.
+
+**The anchor scheme is a platform build difference, not a version one.** The official Windows 1.18.0
+installer emits snake_case refids (`_compiled_render_graph_8h`, `class_muyo_1_1_...`) while the
+official Linux 1.18.0 tarball (and 1.9.8) emit CamelCase refids (`CompiledRenderGraph_8h`,
+`classMuyo_1_1...`) for the same release. A reference regenerated on one platform therefore failed
+the staleness check on the other. `docs/gen_api_md.py` now normalises every anchor and link target to
+a **flat lowercase id** (underscores stripped, e.g. `compiledrendergraph8h`,
+`classmuyo11icapturetool`): the two forms carry the same characters once underscores are removed, so
+the flat id is idempotent, collision-free over the public surface, and identical whichever build
+generated the XML. The XML file names keep Doxygen's raw refid; only the emitted Markdown anchors and
+links are normalised. This was verified by regenerating on both platforms and byte-comparing the three
+references (identical sha256).
 
 `JAVADOC_AUTOBRIEF` still decides where a `///` block's brief ends and its detailed description
 begins - on 1.18.0 it still cuts a summary at an abbreviation's period (`e.g.`), measured - and the
