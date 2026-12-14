@@ -18,6 +18,7 @@
 #include <cstring>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -762,4 +763,121 @@ TEST_CASE("Descriptor heap: a graph above the default Config reports both counts
         CHECK_THROWS_WITH(builder.Build(), ContainsSubstring("needs 33 ring descriptor") &&
                                                ContainsSubstring("Config::ringSlots is 32"));
     }
+}
+
+TEST_CASE("Descriptor heap: a failed Initialize leaves the service shut down", "[DescriptorHeap][State]")
+{
+    HeapTestDevice fixture;
+    fixture.RequireHeap();
+    const VkPhysicalDeviceDescriptorHeapPropertiesEXT& properties = fixture.device.GetDescriptorHeapProperties();
+    if (properties.maxResourceHeapSize == 0)
+    {
+        SkipHeapCase("device reports no finite maxResourceHeapSize; cannot force the late Initialize failure");
+    }
+
+    // A ringSlots value that pushes the resource-region requirement past maxResourceHeapSize without
+    // allocating a per-slot vector: ringSlots only sizes the heap bytes, not generations. With zero static
+    // slots and one in-flight execution, the heap is at least ringSlots * (three region strides).
+    const VkDeviceSize nImageStride = std::max(properties.imageDescriptorSize, properties.imageDescriptorAlignment);
+    const VkDeviceSize nBufferStride = std::max(properties.bufferDescriptorSize, properties.bufferDescriptorAlignment);
+    const VkDeviceSize nAccelerationStride =
+        std::max(fixture.device.GetDescriptorSize(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR),
+                 properties.bufferDescriptorAlignment);
+    const VkDeviceSize nTotalStride = nImageStride + nBufferStride + nAccelerationStride;
+    constexpr uint64_t kMaxRingSlots = std::numeric_limits<uint32_t>::max();
+    if (nTotalStride == 0 || properties.maxResourceHeapSize / nTotalStride >= kMaxRingSlots)
+    {
+        SkipHeapCase("device's maxResourceHeapSize is too large to exceed with a uint32 ringSlots on " +
+                     std::string(fixture.properties.deviceName));
+    }
+
+    DescriptorHeapService::Config oversized;
+    oversized.imageSlots = 0;
+    oversized.bufferSlots = 0;
+    oversized.accelerationSlots = 0;
+    oversized.samplerSlots = 0;
+    oversized.inFlightCount = 1;
+    oversized.ringSlots = static_cast<uint32_t>(properties.maxResourceHeapSize / nTotalStride + 1);
+
+    DescriptorHeapService service;
+    // Start from an initialized service, so the failure must also tear down the old heaps and clear the
+    // cached properties rather than merely leave a fresh object untouched.
+    service.Initialize(&fixture.device);
+    REQUIRE(service.IsInitialized());
+    CHECK_THROWS_WITH(service.Initialize(&fixture.device, oversized), ContainsSubstring("maxResourceHeapSize"));
+
+    const DescriptorHeapService::Config defaultConfig;
+    CHECK_FALSE(service.IsInitialized());
+    CHECK(service.GetInFlightCount() == 0);
+    CHECK(service.GetConfig().imageSlots == defaultConfig.imageSlots);
+    CHECK(service.GetConfig().bufferSlots == defaultConfig.bufferSlots);
+    CHECK(service.GetConfig().accelerationSlots == defaultConfig.accelerationSlots);
+    CHECK(service.GetConfig().samplerSlots == defaultConfig.samplerSlots);
+    CHECK(service.GetConfig().ringSlots == defaultConfig.ringSlots);
+    CHECK(service.GetConfig().inFlightCount == defaultConfig.inFlightCount);
+    CHECK(service.GetResourceHeapSize() == 0);
+    CHECK(service.GetSamplerHeapSize() == 0);
+    CHECK(service.GetProperties().maxResourceHeapSize == 0);
+    CHECK_FALSE(service.CanUseDirectAccelerationStructure());
+
+    // The shutdown state is retryable.
+    CHECK_NOTHROW(service.Initialize(&fixture.device));
+    CHECK(service.IsInitialized());
+    CHECK(service.GetConfig().bufferSlots == defaultConfig.bufferSlots);
+}
+
+TEST_CASE("Descriptor heap: the ring ledger resolves an imported use's current kind",
+          "[DescriptorHeap][Capacity][Imports]")
+{
+    HeapTestDevice fixture;
+    fixture.RequireHeap();
+    VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
+    DescriptorHeapService heap;
+    DescriptorHeapService::Config config;
+    config.ringSlots = 1;
+    heap.Initialize(&fixture.device, config);
+    const MemoryShaderSource shaderSource;
+
+    std::unique_ptr<IGraphBuffer> pBuffer = graphAllocator.CreateBuffer(
+        sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        VMA_MEMORY_USAGE_CPU_TO_GPU, "RingLedgerBuffer", GraphBufferPool::Default);
+    VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    imageInfo.imageType = VK_IMAGE_TYPE_2D;
+    imageInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    imageInfo.extent = {4, 4, 1};
+    imageInfo.mipLevels = 1;
+    imageInfo.arrayLayers = 1;
+    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    imageInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    std::unique_ptr<IGraphImage> pImage =
+        graphAllocator.CreateImage(imageInfo, VMA_MEMORY_USAGE_GPU_ONLY, "RingLedgerImage");
+
+    RenderGraphBuilder builder(RenderGraphServices{.device = &fixture.device,
+                                                   .resourceAllocator = &graphAllocator,
+                                                   .descriptorHeap = &heap,
+                                                   .shaderSource = &shaderSource});
+    builder.ImportResource("Repointed", pBuffer.get());
+    builder.ImportResource("StillABuffer", pBuffer.get());
+    const auto makeBufferNode = [](const std::string& nodeName, const std::string& handle)
+    {
+        return RenderGraphNodeCreateInfo{.nodeName = nodeName,
+                                         .queueType = QueueType::COMPUTE,
+                                         .resourceUses = {{.handle = ResourceHandle(handle),
+                                                           .io = ResourceIOType::READ,
+                                                           .usage = ResourceUsage::STORAGE_BUFFER,
+                                                           .kind = ResourceKind::BUFFER}},
+                                         .shaderNames = {"heapCopy"},
+                                         .execute = [](RenderGraphNodeContext&) {}};
+    };
+    builder.AddNode(makeBufferNode("UseRepointed", "Repointed"));
+    builder.AddNode(makeBufferNode("UseStillABuffer", "StillABuffer"));
+
+    // AddNode validated both uses as buffers. Re-point "Repointed" to an image before Build: the node's
+    // declared kind stays BUFFER, while Execute would resolve an IMAGE and skip its ring descriptor. The
+    // old declared-kind ledger counted two uses against ringSlots=1 and failed here.
+    builder.ImportResource("Repointed", pImage.get());
+    CHECK_NOTHROW(builder.Build());
 }

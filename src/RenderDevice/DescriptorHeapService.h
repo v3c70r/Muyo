@@ -78,10 +78,14 @@ public:
     ///         heap entry points are not loaded, `config.inFlightCount` is 0, an implementation descriptor
     ///         size is zero, or the requested sizes exceed the implementation's heap maxima.
     /// @throws std::invalid_argument if `device` is null.
+    /// @note A call that fails by throwing leaves the service shut down: no heap is owned,
+    ///       `IsInitialized()` is false, `GetInFlightCount()` is 0 and `GetConfig()` is a default-constructed
+    ///       `Config`, so the service can be initialized again.
     /// @note Aborts via `VK_ASSERT` if a Vulkan allocation fails.
     void Initialize(VkRenderDevice* device, const Config& config);
 
-    /// Destroy the heaps and any registered custom-border indices. Safe to call repeatedly.
+    /// Destroy the heaps and any registered custom-border indices. Safe to call repeatedly. Resets the
+    /// service to the same uninitialized state it has after construction.
     void Shutdown();
 
     /// Reports whether the service currently owns its heaps.
@@ -248,8 +252,8 @@ public:
 
     /// Reports the descriptor-heap properties the service was initialized with.
     /// @return The queried heap properties, borrowed for the service's lifetime. Read sizes from the
-    ///         implementation rather than assuming them; a zeroed struct means `Initialize` has not run
-    ///         or the extension is absent.
+    ///         implementation rather than assuming them; a zeroed struct means `Initialize` has not run,
+    ///         failed, or `Shutdown` has reset the service.
     const VkPhysicalDeviceDescriptorHeapPropertiesEXT& GetProperties() const { return m_properties; }
     /// Reports the size of the allocated resource heap.
     /// @return The allocated resource heap size in bytes; 0 before `Initialize` and after `Shutdown`.

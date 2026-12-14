@@ -1419,7 +1419,18 @@ void RenderGraphBuilder::Impl::ValidateHeapRingCapacity(const std::vector<std::s
         for (const ResolvedResourceUse& use : node.resourceUses)
         {
             if (!IsPerExecutionResource(use.handle)) continue;
-            const std::optional<HeapRegion> region = HeapRegionForUse(use, use.kind);
+            // Execute classifies a use by the kind of the resource it resolves (DescribeHeapDescriptor ->
+            // HeapRegionForUse), not by the declaration. A transient's kind is its declaration, but an
+            // imported handle may have been re-pointed since AddNode; resolving it here keeps the ledger
+            // from counting a slot Execute will skip (or vice versa) and falsely reporting ring capacity.
+            ResourceKind resolvedKind = use.kind;
+            if (IsImportedResource(use.handle))
+            {
+                const IGraphResource* pResource = ResolveResource(use.handle);
+                if (pResource == nullptr) continue;
+                resolvedKind = pResource->GetResourceKind();
+            }
+            const std::optional<HeapRegion> region = HeapRegionForUse(use, resolvedKind);
             if (!region.has_value()) continue;
             ++counts[static_cast<size_t>(*region)];
         }

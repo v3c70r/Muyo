@@ -633,6 +633,11 @@ per-execution ring acquisitions - one per use, not deduplicated - against `Confi
 larger than the configured heap fails at `Build()` naming what it needs and what is configured; the
 service's own exhaustion errors carry the same two counts for direct callers (#340).
 
+The preflight sees only the descriptors the graph itself acquires: direct host `Acquire*` calls on the
+same `DescriptorHeapService` are not part of that ledger (the service's own exhaustion error still names
+the region, needed count and configured capacity). The ring ledger classifies each use from the resolved
+resource's kind, matching `Execute()`; re-point an imported handle only to a resource of the same kind.
+
 To bind part of a buffer rather than all of it, add a `bufferRange` to the use:
 
 ```cpp

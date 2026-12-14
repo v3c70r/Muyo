@@ -519,7 +519,10 @@ caller that exhausts a region or a ring gets the same two counts from the servic
 would be needed, and the configured capacity (`Config::bufferSlots`, `Config::ringSlots`, ...) (#340).
 `IndexOf` on a default-constructed or shut-down service throws the same
 `DescriptorHeapService: not initialized` as the other entry points instead of dividing by a zero
-region stride (#351).
+region stride (#351). The graph's preflight counts only the descriptors the graph itself acquires; direct
+host `Acquire*` calls on the same service are not in that ledger, and the service's own exhaustion error
+names the region and both counts for them. A failed `Initialize` leaves the service shut down
+(`IsInitialized()` false, `GetInFlightCount()` 0, `GetConfig()` default), so it can be retried.
 
 <!-- example: heap_direct_use.cpp -->
 ```cpp

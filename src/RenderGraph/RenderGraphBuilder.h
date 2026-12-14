@@ -136,6 +136,11 @@ struct RenderGraphServices
     IGraphResourceAllocator* resourceAllocator = nullptr;
     /// The B-track heap service. Required for every GPU node since B1b; the graph rejects a missing
     /// service by name. The descriptor-set allocator is no longer a graph service.
+    ///
+    /// The graph's `Build()` capacity preflight counts only the descriptors the graph itself acquires;
+    /// direct host `Acquire*` calls on the same service are not in that ledger. When the host shares the
+    /// service, `DescriptorHeapService`'s own exhaustion errors still name the region, the count needed
+    /// and the configured capacity (#340).
     DescriptorHeapService* descriptorHeap = nullptr;
     /// Optional pipeline cache shared by every builder that is given the same instance (#17).
     ///
@@ -259,6 +264,10 @@ public:
     /// graph cannot change an imported buffer's usage, and `Build()` rejects one without the bit naming the
     /// resource and the missing usage (#337). A graph-owned buffer bound the same way is allocated with the
     /// bit added automatically.
+    ///
+    /// Re-importing a handle may re-point it between executions (#83) or before `Build()`, but the
+    /// replacement must keep the same `ResourceKind`: `Build()`'s ring-capacity ledger and `Execute()`'s
+    /// descriptor binding classify a use from the resolved resource's kind.
     ///
     /// @param handle Name the graph and the nodes use for it.
     /// @param resource The resource; the graph never frees it.

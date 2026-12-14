@@ -157,6 +157,15 @@ commit that deprecated it (#87).
 
 ### Fixed
 
+- **A failed `DescriptorHeapService::Initialize` left the service half-initialized.** The device, config and
+  in-flight count were committed before the later descriptor-size and heap-maximum checks, so a throwing
+  `Initialize` left `IsInitialized()` true and `GetConfig()` naming the rejected config. `Initialize` now
+  rolls back to the shut-down state on any throw (no heap owned, in-flight count 0, default config), and
+  `Shutdown()` resets the cached properties and strides as well (#340/#351 follow-up).
+- **The graph's ring-capacity preflight could report a false exhaustion for a re-pointed import.** It
+  classified each use from the declared `ResourceKind` while `Execute()` resolves the imported resource's
+  kind; a re-point to another kind therefore counted a slot `Execute()` would skip. The ledger now resolves
+  imported uses the same way (#340 follow-up).
 - **GLSL descriptor-heap shaders could not dynamically index a heap buffer array.** glslang emits
   `ShaderNonUniform` + `StorageBufferArrayNonUniformIndexing` for a dynamically indexed
   `layout(descriptor_heap)` array, and module creation required
@@ -175,7 +184,9 @@ commit that deprecated it (#87).
 - **Descriptor-heap exhaustion named neither the count needed nor the configured capacity.** The
   service's static-region and execution-ring errors now name the region, what is needed and the
   configured capacity; `Build()` preflights the graph's static and per-execution ring requirements first
-  and reports both counts, so a graph larger than the default is diagnosed before compilation (#340).
+  and reports both counts, so a graph larger than the default is diagnosed before compilation. That
+  preflight covers only descriptors the graph itself acquires; direct host `Acquire*` calls on the same
+  service are covered by the service's own error (#340).
 - **`DescriptorHeapService::IndexOf` divided by a zero region stride before `Initialize`.** It now
   throws the same `DescriptorHeapService: not initialized` as the other entry points; `Release` on a
   static slot does too (#351).
