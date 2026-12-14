@@ -136,6 +136,11 @@ The messenger is destroyed by [VkRenderDevice::Unintialize](RenderDevice-api.md#
 
 - `std::invalid_argument` — if `pDevice` is null; std::runtime_error if the validation layer or an instance extension is unavailable, the loader is older than Vulkan 1.4, or no physical device is found.
 
+<a id="namespacemuyo11rendergraph1a2f5d9e88059ad732444bd42d0ab80196"></a>
+### `constexpr std::uint32_t VERSION`
+
+The whole version as one comparable integer (`MUYO_RG_VERSION`), in Vulkan's layout.
+
 <a id="namespacemuyo1ae4116e5723146f329c7df513c72d39ed"></a>
 ### `bool Muyo::HasInstanceExtension(const std::vector<VkExtensionProperties> &vSupportedExtensions, const char *sName)`
 
@@ -149,11 +154,6 @@ True when one of `vSupportedExtensions` is the instance extension named `sName`.
 **Returns** — True when an entry's name equals `sName`.
 
 Free rather than a member of the private `HWInfo` so it can be exercised against a synthetic list. The inverted `strcmp` this replaced was invisible precisely because nothing could test the negative case, so the asserts guarding startup could never fire.
-
-<a id="namespacemuyo11rendergraph1a2f5d9e88059ad732444bd42d0ab80196"></a>
-### `constexpr std::uint32_t VERSION`
-
-The whole version as one comparable integer (`MUYO_RG_VERSION`), in Vulkan's layout.
 
 <a id="namespacemuyo11rendergraph1a65b8bfb4fc5d12472ae7554e31e2e687"></a>
 ### `enum class PrimitiveTopology`
@@ -208,18 +208,6 @@ Stable string name identifying a resource, node or imported object in the graph.
 
 The same name used in `AddResource` / `ImportResource` is how nodes refer to it in their [ResourceUse](#structmuyo11rendergraph11resourceuse) lists.
 
-<a id="namespacemuyo1a4daee61112fdbc920c71b9bd0eec0fa3"></a>
-### `bool Muyo::HasLayer(const std::vector<VkLayerProperties> &vSupportedLayers, const char *sName)`
-
-True when one of `vSupportedLayers` is the layer named `sName`.
-
-| Parameter | Description |
-| --- | --- |
-| `vSupportedLayers` | Layers enumerated from the instance. |
-| `sName` | Layer name to look for. |
-
-**Returns** — True when an entry's name equals `sName`.
-
 <a id="namespacemuyo11rendergraph1ad1369f2891a02e0e1bc9cbd7dd962f7b"></a>
 ### `bool Muyo::RenderGraph::FormatSupportsOptimalTilingColorAttachment(VkPhysicalDevice physicalDevice, VkFormat format)`
 
@@ -231,6 +219,18 @@ Reports whether a format can be a colour attachment with optimal tiling.
 | `format` | Image format. |
 
 **Returns** — True when the format supports an optimal-tiling colour attachment.
+
+<a id="namespacemuyo1a4daee61112fdbc920c71b9bd0eec0fa3"></a>
+### `bool Muyo::HasLayer(const std::vector<VkLayerProperties> &vSupportedLayers, const char *sName)`
+
+True when one of `vSupportedLayers` is the layer named `sName`.
+
+| Parameter | Description |
+| --- | --- |
+| `vSupportedLayers` | Layers enumerated from the instance. |
+| `sName` | Layer name to look for. |
+
+**Returns** — True when an entry's name equals `sName`.
 
 <a id="namespacemuyo11rendergraph1a052dcd6b4d94382e0c5f35b4c8ee182e"></a>
 ### `enum class ResourceIOType`

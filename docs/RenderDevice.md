@@ -534,12 +534,18 @@ What to know before the first pipeline:
 - <b>`setShaderModules` takes exactly two modules.</b> It builds the vertex and fragment stages from
   `{vertex, fragment}` and throws `std::invalid_argument` for any other count rather than indexing
   the vector. `SetShaderModule` is the general form when the stage list is built one stage at a time.
+- <b>`Build` needs at least one shader stage.</b> Calling it on a builder with no `SetShaderModule` or
+  `setShaderModules` call throws `std::runtime_error` naming the missing stage before any Vulkan call,
+  including when `setDescriptorHeap()` was called, rather than passing `stageCount = 0` to
+  `vkCreateGraphicsPipelines`. A builder with stages but neither a layout nor the heap flag throws the
+  layout error described above.
 - <b>`Build` creates a graphics pipeline.</b> A compute or ray-tracing pipeline is created from the
   builders the graph uses (`RayTracingPipelineBuilder`, `ComputePipelineBuilder`) or directly;
-  `PipelineStateBuilder` has no compute path. `RayTracingPipelineBuilder::AddShaderModule` groups
-  raygen, miss and closest-hit stages, and rejects any-hit and intersection stages with
-  `std::runtime_error` because it cannot pair them into a hit group. `ComputePipelineBuilder` rejects
-  any stage other than `VK_SHADER_STAGE_COMPUTE_BIT` with `std::invalid_argument`.
+  `PipelineStateBuilder` has no compute path. `RayTracingPipelineBuilder::AddShaderModule` gives
+  raygen, miss and callable stages a general group and closest-hit a triangles hit group, and rejects
+  every other stage (including any-hit and intersection) with `std::runtime_error` naming it, because
+  one call cannot form a multi-stage hit group. `ComputePipelineBuilder` rejects any stage other than
+  `VK_SHADER_STAGE_COMPUTE_BIT` with `std::invalid_argument`.
 
 `Build(device, cache)` takes an optional `VkPipelineCache` - `PipelineCache::GetVkPipelineCache()`
 from the render graph is the one to pass when you want the driver to reuse compiled state across

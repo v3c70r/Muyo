@@ -557,9 +557,10 @@ These input rules follow from values Vulkan does not accept as-is:
   physical device reports; on a device that did not enable one, `Build()` rejects a graphics node with
   shaders that declares it, naming the node, field and missing feature.
 
-Ray-tracing stages are narrower: `RayTracingPipelineBuilder` builds shader groups for raygen, miss and
-closest-hit stages only. An any-hit or intersection stage is rejected with `std::runtime_error` naming
-it, because a hit group needs more than one stage and the builder adds one stage per call.
+Ray-tracing stages are narrower: `RayTracingPipelineBuilder` gives raygen, miss and callable stages a
+general group and closest-hit a triangles hit group. Every other stage, including any-hit and
+intersection, is rejected with `std::runtime_error` naming it: this one-stage-per-call builder cannot
+form the multi-stage hit group any-hit or intersection stages need.
 
 ## Pipeline caching
 
@@ -845,8 +846,9 @@ queue and generate no cross-queue synchronisation.
 A `QueueType::RAY_TRACING` node is compiled into a ray tracing pipeline with a graph-managed shader
 binding table; `Execute()` issues `vkCmdTraceRaysKHR` over the extent of the node's first
 `STORAGE_IMAGE`. Provide the raygen/miss/closest-hit shaders via `rtShaderNames` and bind the TLAS
-with an explicit `DescriptorBinding`. The ray-tracing builder supports those three stages; an any-hit
-or intersection stage is rejected by name rather than silently left without a shader group.
+with an explicit `DescriptorBinding`. The ray-tracing builder accepts raygen, miss, callable and
+closest-hit stages and gives each its shader group; every other stage, including any-hit and
+intersection, is rejected by name rather than silently left without a shader group.
 
 ## Failure index
 

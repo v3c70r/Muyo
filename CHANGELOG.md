@@ -261,6 +261,17 @@ commit that deprecated it (#87).
 
 ### Fixed
 
+- **The ray-tracing pipeline builder accepted stages that no shader group referenced.**
+  `RayTracingPipelineBuilder::AddShaderModule` now gives callable stages a general group and rejects
+  every stage it cannot group (any-hit, intersection and all non-ray-tracing stages) with a
+  `std::runtime_error` naming the stage, so an accepted stage is always reachable from a group
+  (#363).
+- **`PipelineStateBuilder::Build` passed an empty stage list to Vulkan.** It now throws a named
+  `std::runtime_error` when no shader stage was set, before any Vulkan call, and keeps the
+  missing-layout/heap check for a builder that does have stages (#364).
+- **`VkRenderDevice.h` relied on a transitive `<cassert>`.** The header includes `<cassert>` itself,
+  so it compiles with `GetPhysicalDeviceProperties` instantiated without another header providing the
+  macro, and `PipelineStateBuilder.h` drops the unused include (#362).
 - **`VkRenderDevice::Free*CommandBuffer` left the freed handle unchanged.** The documentation said the
   parameter was set to a released handle on return, but `FreePrimaryCommandbuffer` passed it to
   `vkFreeCommandBuffers` without modifying it. It now leaves the handle null and ignores a null handle
