@@ -123,10 +123,14 @@ The boundary is **checkable**, not prose:
 stability yet (the C ABI is the later wrapper in §1). A consumer that needs an internal type reopens this decision
 rather than including it.
 
-**Third-party vocabulary in the surface.** The public headers need Vulkan, VMA and SPIRV-Reflect:
-`BufferResourceDesc::memoryProperties` and `IGraphResourceAllocator` speak `VmaMemoryUsage`, and `ShaderAsset`
-carries the reflection object. That is part of the stated interface until the VMA vocabulary is replaced by a
-graph-owned enum (#293); packaging those dependencies is #73.
+**Third-party vocabulary in the surface.** The public headers need Vulkan and SPIRV-Reflect: `ShaderAsset`
+carries the reflection object. The VMA vocabulary left the graph's surface in #293, which replaced
+`BufferResourceDesc::memoryProperties`, `IGraphBuffer::GetMemoryUsage`,
+`TransientMemoryClass::memoryUsage` and `IGraphResourceAllocator`'s `memoryUsage` arguments with the
+graph-owned `GraphMemoryUsage`. `VkGraphResourceAllocator` is the graph-facing code that maps it
+one-to-one to `VmaMemoryUsage`, so a consumer can implement `IGraphResourceAllocator` without including
+`vk_mem_alloc.h`. VMA stays on `muyo_device`'s surface, where `VkMemoryAllocator` and
+`VkGraphResourceAllocator` speak it; packaging those dependencies is #73.
 
 ### 2. The device is a shared library, not an inverted dependency
 
@@ -210,7 +214,9 @@ This is also what turned the stack's two bottom layers into a repo boundary, and
 `muyo-renderer`, built on the graph the way `muyo-llm` is. The render pipeline (layer (b)) remains a
 consumer of the public surface only; the resource boundary was the prerequisite that let it stop linking
 the engine. This repository now builds `muyo_rg`, `muyo_device` and the test-only `muyo_debug`, and its
-suite covers the two libraries.
+suite covers the two libraries. The interface's memory vocabulary is graph-owned as well since #293
+(`GraphMemoryUsage`, mapped one-to-one in `VkGraphResourceAllocator`), so the graph's public headers compile
+without `vk_mem_alloc.h`.
 
 ## The device layer and validation policy (landed, #58)
 
@@ -265,9 +271,10 @@ variance is header revision, raw-versus-unique counting and machine speed — no
 
 At that point the public header reached imgui, tinygltf, meshoptimizer, glm, SPIRV-Reflect and the
 engine's resource managers: "every header under `src/RenderGraph/` is public" in numbers. The stated
-surface in §1a is the answer. It still needs Vulkan, VMA and SPIRV-Reflect; since #297 the builder header no
-longer includes the internal headers its private state used to name, so what a consumer compiles is the named
-public list and the device headers it names, not the implementation.
+surface in §1a is the answer. It still needs Vulkan and SPIRV-Reflect; VMA left the graph surface in #293 and
+stays on `muyo_device`'s. Since #297 the builder header no longer includes the internal headers its private
+state used to name, so what a consumer compiles is the named public list and the device headers it names,
+not the implementation.
 
 ### Modules: feasible, and the wrong first move
 
@@ -323,7 +330,7 @@ their `PUBLIC` include directories. The installed headers are a stated set rathe
 | `include/RenderGraph/` | exactly `PUBLIC_HEADERS` (17 headers) |
 | `include/RenderDevice/` | the device target's headers, which the graph's public interface needs |
 | `include/muyo_rg/version.h` | the generated version macros (the checked-in `MuyoVersion.h` is in the public set) |
-| `include/Muyo/detail/thirdparty/` | VMA and SPIRV-Reflect, which the public headers name |
+| `include/Muyo/detail/thirdparty/` | VMA and SPIRV-Reflect: VMA is named by `muyo_device`'s public headers, SPIRV-Reflect by both modules |
 
 VMA and SPIRV-Reflect are exported targets too, not dependencies a consumer has to find. **Vulkan is the one
 external dependency**, and `muyo_rgConfig.cmake` looks it up with `find_dependency(Vulkan)`, so a
@@ -352,8 +359,9 @@ embed's configure no longer evaluates shader globs or carries a `Shaders` target
 configuring this project no longer needs `slangc` or `glslangValidator`.
 
 **The embed still requires network, for VMA.** A consumer with no network access cannot configure at all,
-not because of the tests but because `vk_mem_alloc.h` is fetched from GitHub and is on the public header
-path. Vendoring it, or accepting a system copy, is a packaging decision and belongs with #73.
+not because of the tests but because `vk_mem_alloc.h` is fetched from GitHub and is on `muyo_device`'s
+public header path (it left the graph's in #293). Vendoring it, or accepting a system copy, is a packaging
+decision and belongs with #73.
 
 **Target names are global.** `glfw`, `imgui`, `imnodes`, `stb`, `tinyobj`, `tinygltf` and `meshoptimizer`
 are declared in the consumer's namespace once this project is a subdirectory, so a consumer embedding

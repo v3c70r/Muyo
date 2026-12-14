@@ -13,6 +13,7 @@
 // prints records which one ran.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -154,7 +155,7 @@ TEST_CASE("RenderGraph standalone: a CPU node writes a graph-owned buffer", "[Re
     builder.AddResource("StandaloneOut", BufferResourceDesc{.count = 1,
                                                             .stride = sizeof(uint32_t),
                                                             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                                            .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU,
+                                                            .memoryProperties = GraphMemoryUsage::CpuToGpu,
                                                             .lifetime = ResourceLifetime::Persistent});
     builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "WriteStandaloneOut",
                                               .queueType = QueueType::CPU,
@@ -183,6 +184,9 @@ TEST_CASE("RenderGraph standalone: a CPU node writes a graph-owned buffer", "[Re
     auto* pBuffer = static_cast<IGraphBuffer*>(pResource);
     REQUIRE(pBuffer->buffer() != VK_NULL_HANDLE);
     REQUIRE(pBuffer->GetSize() == sizeof(uint32_t));
+    // The graph-owned usage survives the VMA-backed allocator's translation unchanged (#293), and the
+    // mapping behind it is what makes the host write above valid.
+    CHECK(pBuffer->GetMemoryUsage() == GraphMemoryUsage::CpuToGpu);
 
     // Readback: the CPU node's upload is visible through the resolver's mutable pointer.
     const auto* pMapped = static_cast<const uint32_t*>(pBuffer->Map());
@@ -228,6 +232,33 @@ TEST_CASE("RenderGraph standalone: a graph-owned image is an IGraphImage", "[Ren
     CHECK(pImage->GetImageFormat() == VK_FORMAT_R8G8B8A8_UNORM);
     CHECK(pImage->GetImageExtent().width == 8);
     CHECK(pImage->GetImageExtent().height == 8);
+}
+
+TEST_CASE("RenderGraph standalone: HOST_WRITE rejects a buffer that does not promise host-visible memory",
+          "[RenderGraph][Standalone]")
+{
+    StandaloneDevice standalone;
+    VkGraphResourceAllocator graphAllocator(standalone.device, standalone.allocator);
+
+    RenderGraphBuilder builder(RenderGraphServices{.device = &standalone.device, .resourceAllocator = &graphAllocator});
+    builder.AddResource("GpuOut", BufferResourceDesc{.count = 1,
+                                                     .stride = sizeof(uint32_t),
+                                                     .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                                     .memoryProperties = GraphMemoryUsage::GpuOnly,
+                                                     .lifetime = ResourceLifetime::Persistent});
+
+    // The two-value allowlist is checked before anything is allocated, so a declaration that only says
+    // GpuOnly is rejected with the values a caller has to use instead.
+    CHECK_THROWS_WITH(
+        builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "HostWriteGpuOut",
+                                                  .queueType = QueueType::CPU,
+                                                  .resourceUses = {{.handle = ResourceHandle("GpuOut"),
+                                                                    .io = ResourceIOType::HOST_WRITE,
+                                                                    .usage = ResourceUsage::STORAGE_BUFFER,
+                                                                    .kind = ResourceKind::BUFFER}},
+                                                  .execute = [](RenderGraphNodeContext&) {}}),
+        Catch::Matchers::ContainsSubstring("GraphMemoryUsage::CpuToGpu") &&
+            Catch::Matchers::ContainsSubstring("GraphMemoryUsage::CpuOnly"));
 }
 
 namespace

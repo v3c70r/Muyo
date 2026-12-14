@@ -74,6 +74,20 @@ Which vertex layout a graphics node's pipeline expects.
 
 Minor version component (`MUYO_RG_VERSION_MINOR`).
 
+<a id="namespacemuyo11rendergraph1adf19e4cfb9507cda7327fd719811e541"></a>
+### `bool Muyo::RenderGraph::FormatSupportsOptimalTilingDepthAttachment(VkPhysicalDevice physicalDevice, VkFormat format)`
+
+Reports whether a format can be a depth or stencil attachment with optimal tiling.
+
+| Parameter | Description |
+| --- | --- |
+| `physicalDevice` | Physical device to ask. |
+| `format` | Image format. |
+
+**Returns** — True when the format supports an optimal-tiling depth/stencil attachment.
+
+Device-level format facts used to be reachable only through the consumer's resource manager, which is one of the things that kept the graph on that header. They take the physical device as an argument so the graph's own image paths and the consumer's agree on one implementation.
+
 <a id="structmuyo11rendergraph11compiledrendergraphnode"></a>
 ### `struct Muyo::RenderGraph::CompiledRenderGraphNode`
 
@@ -98,20 +112,6 @@ Immutable between builds: `Execute()` only reads it. The definition carries ever
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1a9814f2d5e5254568fece4b41df51c4f7"></a> `VkPipelineBindPoint bindingPoint` | Bind point of the compiled pipeline. |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1a17e4a6b157c0c1facbc430cac7082db9"></a> `void Destroy(VkDevice device)` | Destroy this node's GPU objects and clear the handles.<br><br>Safe to call repeatedly.<br><br>Used in two places, and the second is the one that matters: destroying a built graph, and releasing a node whose compilation threw part-way through. A compile creates its pipeline while its declaration checks are interleaved around it - so a rejected declaration can throw with the pipeline already created, and a caller that never sees it is a caller that cannot destroy it.<br><br>Parameters: `device` - Device the objects were created on. |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1a9256b39e195cff59bcb0fe708c5dde90"></a> `RenderGraphNodeCallback execute` | Records the node's work. |
-
-<a id="namespacemuyo11rendergraph1adf19e4cfb9507cda7327fd719811e541"></a>
-### `bool Muyo::RenderGraph::FormatSupportsOptimalTilingDepthAttachment(VkPhysicalDevice physicalDevice, VkFormat format)`
-
-Reports whether a format can be a depth or stencil attachment with optimal tiling.
-
-| Parameter | Description |
-| --- | --- |
-| `physicalDevice` | Physical device to ask. |
-| `format` | Image format. |
-
-**Returns** — True when the format supports an optimal-tiling depth/stencil attachment.
-
-Device-level format facts used to be reachable only through the consumer's resource manager, which is one of the things that kept the graph on that header. They take the physical device as an argument so the graph's own image paths and the consumer's agree on one implementation.
 
 <a id="namespacemuyo11rendergraph1a13c37c916691fe134c0fa37b5fa5c966"></a>
 ### `constexpr std::uint32_t VERSION_PATCH`
@@ -208,18 +208,6 @@ Stable string name identifying a resource, node or imported object in the graph.
 
 The same name used in `AddResource` / `ImportResource` is how nodes refer to it in their [ResourceUse](#structmuyo11rendergraph11resourceuse) lists.
 
-<a id="namespacemuyo1a4daee61112fdbc920c71b9bd0eec0fa3"></a>
-### `bool Muyo::HasLayer(const std::vector<VkLayerProperties> &vSupportedLayers, const char *sName)`
-
-True when one of `vSupportedLayers` is the layer named `sName`.
-
-| Parameter | Description |
-| --- | --- |
-| `vSupportedLayers` | Layers enumerated from the instance. |
-| `sName` | Layer name to look for. |
-
-**Returns** — True when an entry's name equals `sName`.
-
 <a id="namespacemuyo11rendergraph1ad1369f2891a02e0e1bc9cbd7dd962f7b"></a>
 ### `bool Muyo::RenderGraph::FormatSupportsOptimalTilingColorAttachment(VkPhysicalDevice physicalDevice, VkFormat format)`
 
@@ -231,6 +219,18 @@ Reports whether a format can be a colour attachment with optimal tiling.
 | `format` | Image format. |
 
 **Returns** — True when the format supports an optimal-tiling colour attachment.
+
+<a id="namespacemuyo1a4daee61112fdbc920c71b9bd0eec0fa3"></a>
+### `bool Muyo::HasLayer(const std::vector<VkLayerProperties> &vSupportedLayers, const char *sName)`
+
+True when one of `vSupportedLayers` is the layer named `sName`.
+
+| Parameter | Description |
+| --- | --- |
+| `vSupportedLayers` | Layers enumerated from the instance. |
+| `sName` | Layer name to look for. |
+
+**Returns** — True when an entry's name equals `sName`.
 
 <a id="namespacemuyo11rendergraph1a052dcd6b4d94382e0c5f35b4c8ee182e"></a>
 ### `enum class ResourceIOType`
@@ -306,11 +306,6 @@ Returns the name of the validation layer.
 
 Requesting it is the host's decision. A package consumer passes it with [GetValidationExtensionName()](#namespacemuyo1a529d0a30c3d7fa88a67ef85b36b4b085) to `Initialize` and calls `InitializeDebugMessenger()`; `muyo_debug`'s [InitializeDeviceWithValidation](#namespacemuyo1acaae953b459e6018a94cecf3771e0321) wraps them.
 
-<a id="namespacemuyo11rendergraph1a489cee6d3fb3a56315ab44f2e601017e"></a>
-### `using ResourceDesc = std::variant<BufferResourceDesc, ImageResourceDesc>`
-
-The complete set of resource types the graph knows how to allocate.
-
 <a id="namespacemuyo1a317a697367584431d738c02131a5535f"></a>
 ### `const char * Muyo::FindUnsupportedDeviceExtension(const std::vector<const char *> &vRequestedExtensions, const std::vector<VkExtensionProperties> &vSupportedExtensions)`
 
@@ -324,6 +319,11 @@ Requested device extensions were previously enabled blindly, so asking for one t
 | `vSupportedExtensions` | Extensions the device reports. |
 
 **Returns** — The name of the first unsupported request, or nullptr when every request is supported.
+
+<a id="namespacemuyo11rendergraph1a489cee6d3fb3a56315ab44f2e601017e"></a>
+### `using ResourceDesc = std::variant<BufferResourceDesc, ImageResourceDesc>`
+
+The complete set of resource types the graph knows how to allocate.
 
 <a id="namespacemuyo11rendergraph1acb8077f5563b84a48b0b0f71b5dd9a1d"></a>
 ### `VkImageUsageFlags Muyo::RenderGraph::EffectiveImageUsageFlags(VkPhysicalDevice physicalDevice, VkFormat format, VkImageUsageFlags additionalUsageFlags)`
@@ -356,20 +356,6 @@ The device layer reads shader files because both the pipeline-state builder and 
 **Throws**
 
 - `std::runtime_error` — when the file cannot be opened, read, or is not a whole number of words.
-
-<a id="namespacemuyo11rendergraph1ad2133d99ae57cf1bda7f5e80f60a05c9"></a>
-### `VkImageCreateInfo Muyo::RenderGraph::MakeImageCreateInfo(VkPhysicalDevice physicalDevice, const ImageResourceDesc &desc)`
-
-Builds the `VkImageCreateInfo` a graph-owned image is created with.
-
-| Parameter | Description |
-| --- | --- |
-| `physicalDevice` | Physical device the format is queried against. |
-| `desc` | Image declaration. |
-
-**Returns** — The create info an image of `desc` is created with.
-
-One place builds it, so the graph's persistent and transient paths cannot disagree about usage flags, extent, mip count or layer count - a disagreement the aliasing classes key as two different images.
 
 <a id="namespacemuyo11rendergraph1a2c900990bb8eddcde6c32292a4d55e03"></a>
 ### `enum class ResourceUsage`
@@ -404,6 +390,20 @@ The bounds check is a runtime check and not an `assert`, per AGENTS section 3: t
 **Throws**
 
 - `std::invalid_argument` — when `value` is not one of the enumerators.
+
+<a id="namespacemuyo11rendergraph1ad2133d99ae57cf1bda7f5e80f60a05c9"></a>
+### `VkImageCreateInfo Muyo::RenderGraph::MakeImageCreateInfo(VkPhysicalDevice physicalDevice, const ImageResourceDesc &desc)`
+
+Builds the `VkImageCreateInfo` a graph-owned image is created with.
+
+| Parameter | Description |
+| --- | --- |
+| `physicalDevice` | Physical device the format is queried against. |
+| `desc` | Image declaration. |
+
+**Returns** — The create info an image of `desc` is created with.
+
+One place builds it, so the graph's persistent and transient paths cannot disagree about usage flags, extent, mip count or layer count - a disagreement the aliasing classes key as two different images.
 
 <a id="namespacemuyo1a00759f85ca7187a9f90d9d2ec520cf11"></a>
 ### `VkResult Muyo::setDebugUtilsObjectName(uint64_t objectHandle, VkObjectType objectType, const std::string &sName)`
@@ -522,21 +522,6 @@ Reports whether a usable capture backend is installed.
 
 **Returns** — True when a backend other than the no-op default is installed *and* reports itself available.
 
-<a id="namespacemuyo11rendergraph1ab54f763d37390d0213834068d576d7a1"></a>
-### `bool Muyo::RenderGraph::ResourceMatchesDesc(VkPhysicalDevice physicalDevice, const IGraphResource &resource, const ResourceDesc &desc)`
-
-| Parameter | Description |
-| --- | --- |
-| `physicalDevice` | Physical device the image format is queried against. |
-| `resource` | Existing resource to test. |
-| `desc` | Declaration from this Build(). |
-
-**Returns** — True when `resource` already has the characteristics `desc` declares, so Build() may reuse it.
-
-This is the descriptor-keyed half of the reuse rule (#209): a changed extent, format, usage or a size that no longer fits is a mismatch and the resource is recreated; a repeated Build() with the same declaration reuses the same object.
-
-Images compare the full create info the allocator would use, including the attachment bits [EffectiveImageUsageFlags](#namespacemuyo11rendergraph1acb8077f5563b84a48b0b0f71b5dd9a1d) derives from the format. Buffers compare usage, memory usage and **capacity**: a host write that grows a buffer's size within its capacity is not a declaration change, so it must not force a recreation.
-
 <a id="namespacemuyo1a126eb8a0bd35dfdc2c0eddf9d845996b"></a>
 ### `void Muyo::beginMarker(VkDevice device, VkQueue queue, std::string &&name, uint64_t color)`
 
@@ -552,6 +537,21 @@ The owning device is a parameter rather than a lookup: a client-constructed [VkR
 | `queue` | Queue to label. |
 | `name` | Label text; consumed by the call. |
 | `color` | Unused; the label is colourless. |
+
+<a id="namespacemuyo11rendergraph1ab54f763d37390d0213834068d576d7a1"></a>
+### `bool Muyo::RenderGraph::ResourceMatchesDesc(VkPhysicalDevice physicalDevice, const IGraphResource &resource, const ResourceDesc &desc)`
+
+| Parameter | Description |
+| --- | --- |
+| `physicalDevice` | Physical device the image format is queried against. |
+| `resource` | Existing resource to test. |
+| `desc` | Declaration from this Build(). |
+
+**Returns** — True when `resource` already has the characteristics `desc` declares, so Build() may reuse it.
+
+This is the descriptor-keyed half of the reuse rule (#209): a changed extent, format, usage or a size that no longer fits is a mismatch and the resource is recreated; a repeated Build() with the same declaration reuses the same object.
+
+Images compare the full create info the allocator would use, including the attachment bits [EffectiveImageUsageFlags](#namespacemuyo11rendergraph1acb8077f5563b84a48b0b0f71b5dd9a1d) derives from the format. Buffers compare usage, memory usage and **capacity**: a host write that grows a buffer's size within its capacity is not a declaration change, so it must not force a recreation.
 
 <a id="namespacemuyo11rendergraph1aa532a767789c61949b1da4040e242bb7"></a>
 ### `enum class TraceEdgeKind`
@@ -606,6 +606,28 @@ Maps [FillMode](#namespacemuyo11rendergraph1a31e348e4b58493fa3f394f3310da5f75) t
 **Throws**
 
 - `std::invalid_argument` — when `fillMode` is not one of its enumerators.
+
+<a id="namespacemuyo11rendergraph1af1a240c466edb65ad4ccc683a6411b64"></a>
+### `enum class GraphMemoryUsage`
+
+The kind of memory a graph resource or aliasing block is allocated from.
+
+A graph-owned vocabulary rather than VMA's memory-usage enum, so the graph's public headers can be included and [IGraphResourceAllocator](#classmuyo11rendergraph11igraphresourceallocator) implemented without `vk_mem_alloc.h` (#293). The VMA-backed [VkGraphResourceAllocator](RenderDevice-api.md#classmuyo11vkgraphresourceallocator) maps each value one-to-one to the VMA usage of the same name; the table is in `docs/RenderGraph.md` ("Memory usage"). A custom allocator decides what each value means for its own memory manager. The values are:
+
+- `Unknown`: no intended usage; the allocator chooses from the rest of the declaration.
+- `GpuOnly`: device-local memory, not intended to be mapped by the host.
+- `CpuOnly`: host-visible, host-coherent memory; one of the two usages treated as host-visible.
+- `CpuToGpu`: host-visible memory preferring device-local; the other usage treated as host-visible.
+- `GpuToCpu`: host-visible memory preferring host-cached.
+- `CpuCopy`: host-visible memory that does not prefer device-local; for copies.
+- `GpuLazilyAllocated`: lazily allocated device memory for transient attachments.
+- `Auto`: the allocator picks the best memory type for the resource.
+- `AutoPreferDevice`: like `Auto`, preferring device-local memory.
+- `AutoPreferHost`: like `Auto`, preferring host-visible memory.
+
+`Unknown` is the default when a declaration states no usage. The graph treats only `CpuToGpu` and `CpuOnly` as promising host-visible memory: a `ResourceIOType::HOST_WRITE` on a declared buffer with any other value is rejected when the node is added (throwing `std::runtime_error`), and a transient buffer with no `TRANSFER_DST` usage bit throws from `SetData()` unless its usage is one of those two. `GpuToCpu` and `CpuCopy` may be host-visible under a particular allocator but do not satisfy either check.
+
+Failure modes belong to the allocator implementation. The VMA-backed allocator aborts via [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511) when an allocation fails; `GpuLazilyAllocated` needs a lazily allocated memory type to exist on the device, and VMA's `Auto*` modes are accepted only where the allocator has the resource's create info.
 
 <a id="namespacemuyo1a2cc25571b19b7b79d9672de9a3698f75"></a>
 ### `void Muyo::endMarker(VkDevice device, VkCommandBuffer cmd)`
@@ -822,13 +844,6 @@ Maps [CompareOp](#namespacemuyo11rendergraph1ad4e464849f788f256f3187c1e54af455) 
 
 - `std::invalid_argument` — when `compareOp` is not one of its enumerators.
 
-<a id="namespacemuyo11rendergraph1ac23bc9dc39efb4a992179a2b56ef6f38"></a>
-### `enum class GraphBufferPool`
-
-Which allocation pool a buffer belongs to.
-
-A graph-owned enum rather than the device allocator's [PoolType](#namespacemuyo1aeb833fe9301b153d621a23c3929a3238), so the graph can ask for the shader-binding-table alignment without including a device header. VMA's SBT pool exists because a shader binding table's device address must meet `shaderGroupBaseAlignment`; the caller states the intent and the implementation maps it.
-
 <a id="namespacemuyo11rendergraph1a7930b62faf9c4c2dec297da668935ac4"></a>
 ### `constexpr VkStencilOp Muyo::RenderGraph::ToVkStencilOp(uint8_t stencilOp)`
 
@@ -880,6 +895,13 @@ Names a barrier kind for a serialised trace.
 | `kind` | Barrier kind to name. |
 
 **Returns** — `image`, `buffer` or `memory`.
+
+<a id="namespacemuyo11rendergraph1ac23bc9dc39efb4a992179a2b56ef6f38"></a>
+### `enum class GraphBufferPool`
+
+Which allocation pool a buffer belongs to.
+
+A graph-owned enum rather than the device allocator's [PoolType](#namespacemuyo1aeb833fe9301b153d621a23c3929a3238), so the graph can ask for the shader-binding-table alignment without including a device header. VMA's SBT pool exists because a shader binding table's device address must meet `shaderGroupBaseAlignment`; the caller states the intent and the implementation maps it.
 
 <a id="namespacemuyo11rendergraph1a4eafecabcbce83f7ce42ce02288b0c5d"></a>
 ### `const char * Muyo::RenderGraph::NameOf(VkImageLayout layout)`
@@ -996,23 +1018,6 @@ Lists the fields the serialised trace carries.
 
 **Returns** — Every field the serialised trace carries, in emission order.
 
-<a id="namespacemuyo1ac2313b0bf9409b28282cf26022cd73be"></a>
-### `std::unique_ptr<RenderGraph::IGraphResourceAllocator> Muyo::CreateVkGraphResourceAllocator(VkRenderDevice *device)`
-
-Create the device's graph resource allocator for `device`.
-
-The convenience the graph's `RenderGraphBuilder(VkRenderDevice*)` constructor and the in-tree hosts use. A consumer that keeps its own [VkMemoryAllocator](RenderDevice-api.md#classmuyo11vkmemoryallocator) should construct [VkGraphResourceAllocator](RenderDevice-api.md#classmuyo11vkgraphresourceallocator) directly instead. Its memory comes from the allocator [GetMemoryAllocator](#namespacemuyo1aa1ea3ede3e8bc38ec8980aac2d1923fc) returns.
-
-| Parameter | Description |
-| --- | --- |
-| `device` | Device to allocate on. |
-
-**Returns** — The allocator, owned by the caller.
-
-**Throws**
-
-- `std::runtime_error` — if `device` is null.
-
 <a id="namespacemuyo11rendergraph1a9068a988f82980267ac3ce5e66d6c387"></a>
 ### `std::string Muyo::RenderGraph::ToJson(const RenderGraphTrace &trace)`
 
@@ -1053,6 +1058,23 @@ This is what a person reads in a log and what the debug panel's text tab shows, 
 | `trace` | Trace to render. |
 
 **Returns** — A multi-line block.
+
+<a id="namespacemuyo1ac2313b0bf9409b28282cf26022cd73be"></a>
+### `std::unique_ptr<RenderGraph::IGraphResourceAllocator> Muyo::CreateVkGraphResourceAllocator(VkRenderDevice *device)`
+
+Create the device's graph resource allocator for `device`.
+
+The convenience the graph's `RenderGraphBuilder(VkRenderDevice*)` constructor and the in-tree hosts use. A consumer that keeps its own [VkMemoryAllocator](RenderDevice-api.md#classmuyo11vkmemoryallocator) should construct [VkGraphResourceAllocator](RenderDevice-api.md#classmuyo11vkgraphresourceallocator) directly instead. Its memory comes from the allocator [GetMemoryAllocator](#namespacemuyo1aa1ea3ede3e8bc38ec8980aac2d1923fc) returns.
+
+| Parameter | Description |
+| --- | --- |
+| `device` | Device to allocate on. |
+
+**Returns** — The allocator, owned by the caller.
+
+**Throws**
+
+- `std::runtime_error` — if `device` is null.
 
 <a id="namespacemuyo11rendergraph1ab87949e827a652da14f353f2de458c71"></a>
 ### `TraceGraph Muyo::RenderGraph::ToGraph(const RenderGraphTrace &trace)`
@@ -1734,13 +1756,15 @@ Describes the allocation of a buffer. Size = count * stride.
 | <a id="structmuyo11rendergraph11bufferresourcedesc1acb4915fc7866c3f77b46813262a45c74"></a> `uint64_t count` | Number of elements. |
 | <a id="structmuyo11rendergraph11bufferresourcedesc1a55be410bccc4257f699d13604ad3c731"></a> `uint64_t stride` | Size of one element in bytes. |
 | <a id="structmuyo11rendergraph11bufferresourcedesc1a7a7cb2e7aa70b235b9f135b74f6edf16"></a> `VkBufferUsageFlags usage` | Vulkan buffer usage flags.<br><br>A graph-owned buffer a heap node binds as `STORAGE_BUFFER`, `UNIFORM_BUFFER` or `DRAW_COMMAND_BUFFER` is allocated with `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT` added by `Build()` when the caller did not declare it (#337); an imported buffer must already carry that bit and is rejected by `Build()` without it. |
-| <a id="structmuyo11rendergraph11bufferresourcedesc1a41a7da1917b2e19bfbeb886dc0bd40b6"></a> `VmaMemoryUsage memoryProperties` | VMA memory usage. |
+| <a id="structmuyo11rendergraph11bufferresourcedesc1a703ed715695377236675f65be254f8b6"></a> `GraphMemoryUsage memoryProperties` | Graph memory usage; `Unknown` when unset. |
 | <a id="structmuyo11rendergraph11bufferresourcedesc1a4e0836fcc2e2a0e97f943618e20597f9"></a> `ResourceLifetime lifetime` | Lifetime relative to the graph. |
 
 <a id="structmuyo11rendergraph11imageresourcedesc"></a>
 ### `struct Muyo::RenderGraph::ImageResourceDesc`
 
 Describes the allocation of an image (render target / storage image / texture).
+
+Graph-owned images are always requested as device-local (`GraphMemoryUsage::GpuOnly`), so this description carries no memory-usage field.
 
 | Member | Description |
 | --- | --- |
@@ -1781,7 +1805,7 @@ The allocator interface the graph owns and the device implements: graph buffers,
 
 An opaque handle to memory the injected allocator owns.
 
-The graph plans aliasing - which resources share a block and at what offsets - but it does not own the memory. A block therefore crosses the boundary as this handle rather than as a VMA type, and the concrete allocator is the only thing that interprets [pImpl](#structmuyo11rendergraph11graphmemoryblock1a6a7b11b76ee05228754ae6cd19583f71). The rest of [IGraphResourceAllocator](#classmuyo11rendergraph11igraphresourceallocator) still speaks `VmaMemoryUsage`, so an implementation does include `vk_mem_alloc.h` today; the block handle keeps the *allocation* opaque while that VMA vocabulary remains part of the stated surface.
+The graph plans aliasing - which resources share a block and at what offsets - but it does not own the memory. A block therefore crosses the boundary as this handle rather than as an allocator type, and the concrete allocator is the only thing that interprets [pImpl](#structmuyo11rendergraph11graphmemoryblock1a6a7b11b76ee05228754ae6cd19583f71). Together with [GraphMemoryUsage](#namespacemuyo11rendergraph1af1a240c466edb65ad4ccc683a6411b64), this keeps [IGraphResourceAllocator](#classmuyo11rendergraph11igraphresourceallocator) implementable without including an allocator header such as `vk_mem_alloc.h` (#293).
 
 | Member | Description |
 | --- | --- |
@@ -1815,7 +1839,7 @@ Implemented by the graph's own transients, by the device's VMA-backed resources 
 | <a id="classmuyo11rendergraph11igraphbuffer1a481e477446748b4362ec13be1ee085cc"></a> `virtual size_t GetSize() const =0` | The size the buffer was declared with, in bytes.<br><br>Returns: The declared size in bytes. |
 | <a id="classmuyo11rendergraph11igraphbuffer1a24ed9001fb448f72a451c3cbcbf0f512"></a> `virtual size_t GetCapacity() const =0` | The allocated capacity in bytes, which is at least [GetSize()](#classmuyo11rendergraph11igraphbuffer1a481e477446748b4362ec13be1ee085cc).<br><br>Returns: The allocated capacity in bytes, which is at least [GetSize()](#classmuyo11rendergraph11igraphbuffer1a481e477446748b4362ec13be1ee085cc). |
 | <a id="classmuyo11rendergraph11igraphbuffer1a43d6836bf435b5c779220720e23d5576"></a> `virtual VkBufferUsageFlags GetBufferUsage() const =0` | The Vulkan usage flags the buffer was created with.<br><br>Returns: The Vulkan usage flags the buffer was created with. |
-| <a id="classmuyo11rendergraph11igraphbuffer1ad86e2ae479acc4d5aa63df12a652d191"></a> `virtual VmaMemoryUsage GetMemoryUsage() const =0` | The memory usage the buffer was created with.<br><br>Returns: The memory usage the buffer was created with. |
+| <a id="classmuyo11rendergraph11igraphbuffer1ae9aa82136ba65698ebccc6e02a5ec727"></a> `virtual GraphMemoryUsage GetMemoryUsage() const =0` | The memory usage the buffer was created with.<br><br>Returns: The memory usage the buffer was created with. |
 | <a id="classmuyo11rendergraph11igraphbuffer1ae316457b32be3c738266e72c07533526"></a> `virtual void * Map()=0` | Map this resource's memory on the host.<br><br>Returns: A host pointer to the start of its storage, or nullptr when it has none. |
 | <a id="classmuyo11rendergraph11igraphbuffer1afc01ad6007daf57a745de69d7a0cd6c4"></a> `virtual void Unmap()=0` | Release a mapping [Map](#classmuyo11rendergraph11igraphbuffer1ae316457b32be3c738266e72c07533526) took. |
 | <a id="classmuyo11rendergraph11igraphbuffer1aefc6743eef24fac185a27397a97f1844"></a> `virtual void SetData(const void *pData, size_t size)=0` | Upload content into this buffer.<br><br>Parameters: `pData` - Source bytes, or `nullptr` to size the buffer without uploading.; `size` - Byte count, at most the storage the resource has. |
@@ -1863,19 +1887,19 @@ Every method is on the allocator rather than on the resource because the graph's
 | Member | Description |
 | --- | --- |
 | <a id="classmuyo11rendergraph11igraphresourceallocator1a46348f1b8b49597b09bfdb560a80974b"></a> `virtual ~IGraphResourceAllocator()=default` | Destroy the allocator. Resources it created must already be destroyed. |
-| <a id="classmuyo11rendergraph11igraphresourceallocator1ad3dfb739fd15ddeea20ec1a0261f822a"></a> `virtual std::unique_ptr<IGraphBuffer> CreateBuffer(size_t size, VkBufferUsageFlags usage, VmaMemoryUsage memoryUsage, const std::string &debugName, GraphBufferPool pool=GraphBufferPool::Default)=0` | Create a buffer and the memory it owns.<br><br>Parameters: `size` - Buffer size in bytes.; `usage` - Vulkan buffer usage flags.; `memoryUsage` - Intended memory usage.; `debugName` - Name used for the Vulkan debug label; may be empty.; `pool` - Allocation pool the buffer needs.<br><br>Returns: The buffer, owned by the caller. |
-| <a id="classmuyo11rendergraph11igraphresourceallocator1a9b41a72c1b5e0fe1efdaab7a205f28d4"></a> `virtual std::unique_ptr<IGraphImage> CreateImage(const VkImageCreateInfo &imageInfo, VmaMemoryUsage memoryUsage, const std::string &debugName)=0` | Create an image and the memory it owns.<br><br>Parameters: `imageInfo` - Image create info, without a memory binding.; `memoryUsage` - Intended memory usage.; `debugName` - Name used for the Vulkan debug label; may be empty.<br><br>Returns: The image, owned by the caller. |
+| <a id="classmuyo11rendergraph11igraphresourceallocator1a861b330a51a6204eddfbff36dd4075ca"></a> `virtual std::unique_ptr<IGraphBuffer> CreateBuffer(size_t size, VkBufferUsageFlags usage, GraphMemoryUsage memoryUsage, const std::string &debugName, GraphBufferPool pool=GraphBufferPool::Default)=0` | Create a buffer and the memory it owns.<br><br>Parameters: `size` - Buffer size in bytes.; `usage` - Vulkan buffer usage flags.; `memoryUsage` - Intended memory usage ([GraphMemoryUsage](#namespacemuyo11rendergraph1af1a240c466edb65ad4ccc683a6411b64)).; `debugName` - Name used for the Vulkan debug label; may be empty.; `pool` - Allocation pool the buffer needs.<br><br>Returns: The buffer, owned by the caller. |
+| <a id="classmuyo11rendergraph11igraphresourceallocator1a6185accefd6dedea25674289dd7caec7"></a> `virtual std::unique_ptr<IGraphImage> CreateImage(const VkImageCreateInfo &imageInfo, GraphMemoryUsage memoryUsage, const std::string &debugName)=0` | Create an image and the memory it owns.<br><br>Parameters: `imageInfo` - Image create info, without a memory binding.; `memoryUsage` - Intended memory usage ([GraphMemoryUsage](#namespacemuyo11rendergraph1af1a240c466edb65ad4ccc683a6411b64)).; `debugName` - Name used for the Vulkan debug label; may be empty.<br><br>Returns: The image, owned by the caller. |
 | <a id="classmuyo11rendergraph11igraphresourceallocator1ad920b23bd83ff50048d114591143d009"></a> `virtual VkBuffer CreateUnboundBuffer(VkDeviceSize size, VkBufferUsageFlags usage)=0` | Create a buffer with no memory bound to it.<br><br>Parameters: `size` - Buffer size in bytes.; `usage` - Vulkan buffer usage flags.<br><br>Returns: The unbound buffer. Destroy it with [DestroyUnboundBuffer](#classmuyo11rendergraph11igraphresourceallocator1ae775b912fc97d13cc5011183379e9bcb). |
 | <a id="classmuyo11rendergraph11igraphresourceallocator1ae775b912fc97d13cc5011183379e9bcb"></a> `virtual void DestroyUnboundBuffer(VkBuffer buffer)=0` | Destroy a buffer created by [CreateUnboundBuffer](#classmuyo11rendergraph11igraphresourceallocator1ad920b23bd83ff50048d114591143d009); its memory belongs to a block.<br><br>Parameters: `buffer` - Buffer to destroy. |
 | <a id="classmuyo11rendergraph11igraphresourceallocator1a8bdd8106e2d772503deec57a9fd817a3"></a> `virtual VkMemoryRequirements QueryBufferRequirements(VkBuffer buffer) const =0` | Queries the memory requirements of an unbound buffer.<br><br>Parameters: `buffer` - A buffer created by [CreateUnboundBuffer](#classmuyo11rendergraph11igraphresourceallocator1ad920b23bd83ff50048d114591143d009).<br><br>Returns: Its memory requirements. |
 | <a id="classmuyo11rendergraph11igraphresourceallocator1abfd46271fa3fbf990744f90b254ee924"></a> `virtual VkImage CreateUnboundImage(const VkImageCreateInfo &imageInfo)=0` | Create an image with no memory bound to it.<br><br>Parameters: `imageInfo` - Image create info.<br><br>Returns: The unbound image. Destroy it with [DestroyUnboundImage](#classmuyo11rendergraph11igraphresourceallocator1af64a1db021db750f5ddff2a7ab1e4a64). |
 | <a id="classmuyo11rendergraph11igraphresourceallocator1af64a1db021db750f5ddff2a7ab1e4a64"></a> `virtual void DestroyUnboundImage(VkImage image)=0` | Destroy an image created by [CreateUnboundImage](#classmuyo11rendergraph11igraphresourceallocator1abfd46271fa3fbf990744f90b254ee924); its memory belongs to a block.<br><br>Parameters: `image` - Image to destroy. |
 | <a id="classmuyo11rendergraph11igraphresourceallocator1aeedd889444554a6a2a3bb9815424d0ae"></a> `virtual VkMemoryRequirements QueryImageRequirements(VkImage image) const =0` | Queries the memory requirements of an unbound image.<br><br>Parameters: `image` - An image created by [CreateUnboundImage](#classmuyo11rendergraph11igraphresourceallocator1abfd46271fa3fbf990744f90b254ee924).<br><br>Returns: Its memory requirements. |
-| <a id="classmuyo11rendergraph11igraphresourceallocator1acf9569e7139ff789a360401aadf844a2"></a> `virtual GraphMemoryBlock AllocateAliasingBlock(const VkMemoryRequirements &requirements, VmaMemoryUsage memoryUsage)=0` | Allocate memory with no resource bound to it.<br><br>Parameters: `requirements` - Combined requirements of everything that will alias this block.; `memoryUsage` - Intended usage of the block.<br><br>Returns: The block. Free it with [FreeAliasingBlock](#classmuyo11rendergraph11igraphresourceallocator1ad4b380a4d1f5d4c43a0fdbc16fc00d02) once everything bound to it is destroyed. |
+| <a id="classmuyo11rendergraph11igraphresourceallocator1ac0668fae72e67797441e0b85cfa35111"></a> `virtual GraphMemoryBlock AllocateAliasingBlock(const VkMemoryRequirements &requirements, GraphMemoryUsage memoryUsage)=0` | Allocate memory with no resource bound to it.<br><br>Parameters: `requirements` - Combined requirements of everything that will alias this block.; `memoryUsage` - Intended usage of the block ([GraphMemoryUsage](#namespacemuyo11rendergraph1af1a240c466edb65ad4ccc683a6411b64)).<br><br>Returns: The block. Free it with [FreeAliasingBlock](#classmuyo11rendergraph11igraphresourceallocator1ad4b380a4d1f5d4c43a0fdbc16fc00d02) once everything bound to it is destroyed. |
 | <a id="classmuyo11rendergraph11igraphresourceallocator1acfd0cdb48842f6130c43f4611c355e8b"></a> `virtual void BindBufferToBlock(VkBuffer buffer, GraphMemoryBlock block, VkDeviceSize offset)=0` | Bind an already-created buffer to a byte offset of an aliasing block.<br><br>Parameters: `buffer` - Buffer to bind.; `block` - The block.; `offset` - Byte offset inside the block. |
 | <a id="classmuyo11rendergraph11igraphresourceallocator1a68a2802c00535ab627374ecbb100dd91"></a> `virtual void BindImageToBlock(VkImage image, GraphMemoryBlock block, VkDeviceSize offset)=0` | Bind an already-created image to a byte offset of an aliasing block.<br><br>Parameters: `image` - Image to bind.; `block` - The block.; `offset` - Byte offset inside the block. |
 | <a id="classmuyo11rendergraph11igraphresourceallocator1ad4b380a4d1f5d4c43a0fdbc16fc00d02"></a> `virtual void FreeAliasingBlock(GraphMemoryBlock block)=0` | Free an aliasing block.<br><br>Every resource bound to it must already be destroyed.<br><br>Parameters: `block` - The block to free. |
-| <a id="classmuyo11rendergraph11igraphresourceallocator1adaa74f3c4f602308b3a93f0e92d3fd43"></a> `virtual void AllocateBuffer(size_t size, VkBufferUsageFlags usage, VmaMemoryUsage memoryUsage, VkBuffer &buffer, GraphMemoryBlock &memory)=0` | Allocate a buffer and the memory it owns, through out-parameters.<br><br>Parameters: `size` - Size in bytes.; `usage` - Vulkan buffer usage flags.; `memoryUsage` - Intended memory usage.; `buffer` - Receives the buffer.; `memory` - Receives the block owning its memory. |
+| <a id="classmuyo11rendergraph11igraphresourceallocator1a3cbd6340eb8eaf4ea960920f98e7190b"></a> `virtual void AllocateBuffer(size_t size, VkBufferUsageFlags usage, GraphMemoryUsage memoryUsage, VkBuffer &buffer, GraphMemoryBlock &memory)=0` | Allocate a buffer and the memory it owns, through out-parameters.<br><br>Parameters: `size` - Size in bytes.; `usage` - Vulkan buffer usage flags.; `memoryUsage` - Intended memory usage ([GraphMemoryUsage](#namespacemuyo11rendergraph1af1a240c466edb65ad4ccc683a6411b64)).; `buffer` - Receives the buffer.; `memory` - Receives the block owning its memory. |
 | <a id="classmuyo11rendergraph11igraphresourceallocator1abb4ad80ba7a3e61b6f03f63d5fb155a0"></a> `virtual void FreeBuffer(VkBuffer &buffer, GraphMemoryBlock &memory)=0` | Free a buffer and its memory.<br><br>Parameters: `buffer` - Buffer to destroy; left as a destroyed handle on return.; `memory` - Memory to free; left null on return. |
 | <a id="classmuyo11rendergraph11igraphresourceallocator1aaaf27f44fd124726c164bc0f081d0d57"></a> `virtual void * MapMemory(GraphMemoryBlock block, VkDeviceSize offset=0)=0` | Maps a block on the host.<br><br>Parameters: `block` - Block to map.; `offset` - Byte offset inside the block; zero maps its start.<br><br>Returns: A host pointer to the requested bytes. |
 | <a id="classmuyo11rendergraph11igraphresourceallocator1abb8140c2ec2773030affdaf695472732"></a> `virtual void UnmapMemory(GraphMemoryBlock block)=0` | Release a mapping taken by [MapMemory](#classmuyo11rendergraph11igraphresourceallocator1aaaf27f44fd124726c164bc0f081d0d57).<br><br>Parameters: `block` - The mapped block. |
@@ -2279,7 +2303,7 @@ Identical create info is deliberately stricter than Vulkan requires. Aliasing tw
 
 A buffer's class carries no shape fields, because every buffer may share memory with every other buffer: the constraints that exist for images come from format compatibility and from tiling, and a buffer has neither.
 
-One field is not shape and belongs here anyway: [memoryTypeBits](#structmuyo11rendergraph11transientmemoryclass1ac255575cd7ac181462263b76ea46c9ea). Two resources whose allowed memory types are disjoint cannot share memory whatever their shape, and the case is reachable rather than theoretical - a buffer created `CPU_ONLY` and one created `GPU_ONLY` have disjoint type sets on a discrete device, and both are ordinary. Carrying the bits in the class keeps the planner total: such a pair lands in two blocks instead of producing a plan the allocator cannot satisfy, and the intersection check inside the planner becomes the safety net for a caller that built the class by hand rather than the mechanism for telling them apart.
+One field is not shape and belongs here anyway: [memoryTypeBits](#structmuyo11rendergraph11transientmemoryclass1ac255575cd7ac181462263b76ea46c9ea). Two resources whose allowed memory types are disjoint cannot share memory whatever their shape, and the case is reachable rather than theoretical - a buffer created `GraphMemoryUsage::CpuOnly` and one created `GraphMemoryUsage::GpuOnly` have disjoint type sets on a discrete device, and both are ordinary. Carrying the bits in the class keeps the planner total: such a pair lands in two blocks instead of producing a plan the allocator cannot satisfy, and the intersection check inside the planner becomes the safety net for a caller that built the class by hand rather than the mechanism for telling them apart.
 
 | Member | Description |
 | --- | --- |
@@ -2289,7 +2313,7 @@ One field is not shape and belongs here anyway: [memoryTypeBits](#structmuyo11re
 | <a id="structmuyo11rendergraph11transientmemoryclass1afedab6db74a1b25151dee62f6e68b7c7"></a> `uint32_t layers` | Array layer count, for images. Unused for buffers. |
 | <a id="structmuyo11rendergraph11transientmemoryclass1a18be50babc7455106faf34d43617ebab"></a> `VkImageUsageFlags usage` | Image usage flags, for images. Unused for buffers. |
 | <a id="structmuyo11rendergraph11transientmemoryclass1ac255575cd7ac181462263b76ea46c9ea"></a> `uint32_t memoryTypeBits` | Memory type bits the device allows for this resource, from its memory requirements. |
-| <a id="structmuyo11rendergraph11transientmemoryclass1a1d291d4ec3dfeea2beddcf51cd00d855"></a> `VmaMemoryUsage memoryUsage` | The memory usage its block will be allocated with.<br><br>A block is one allocation, so everything in it is created with one usage - and two resources asking for different usages are asking for different contracts even when the device offers them the same memory types. |
+| <a id="structmuyo11rendergraph11transientmemoryclass1af6dc29910be68f1e2d6922ca194caea2"></a> `GraphMemoryUsage memoryUsage` | The memory usage its block will be allocated with.<br><br>A block is one allocation, so everything in it is created with one usage - and two resources asking for different usages are asking for different contracts even when the device offers them the same memory types. |
 | <a id="structmuyo11rendergraph11transientmemoryclass1a9f49fcf0abc5e975f082bd901e125b8b"></a> `bool isImage` | True for images, false for buffers. The discriminator: a buffer's other fields are all defaults. |
 | <a id="structmuyo11rendergraph11transientmemoryclass1a57d86e9e2244757cd4e560d06c87face"></a> `bool operator==(const TransientMemoryClass &other) const` | Parameters: `other` - Class to compare against.<br><br>Returns: True when two transients may share a block. |
 | <a id="structmuyo11rendergraph11transientmemoryclass1a87caadc76055e38651ebe51c7acb0466"></a> `bool operator<(const TransientMemoryClass &other) const` | Parameters: `other` - Class to compare against.<br><br>Returns: A strict weak ordering, so classes can key a map. It orders blocks in the plan deterministically; it carries no meaning about memory. |

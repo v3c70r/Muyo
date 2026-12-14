@@ -24,18 +24,21 @@ enum class ResourceLifetime : uint8_t
 /// Describes the allocation of a buffer. Size = count * stride.
 struct BufferResourceDesc
 {
-    uint64_t count = 0;                                          ///< Number of elements.
-    uint64_t stride = 0;                                         ///< Size of one element in bytes.
+    uint64_t count = 0;   ///< Number of elements.
+    uint64_t stride = 0;  ///< Size of one element in bytes.
     /// Vulkan buffer usage flags. A graph-owned buffer a heap node binds as `STORAGE_BUFFER`,
     /// `UNIFORM_BUFFER` or `DRAW_COMMAND_BUFFER` is allocated with
     /// `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT` added by `Build()` when the caller did not declare it
     /// (#337); an imported buffer must already carry that bit and is rejected by `Build()` without it.
     VkBufferUsageFlags usage = 0;
-    VmaMemoryUsage memoryProperties = VMA_MEMORY_USAGE_UNKNOWN;  ///< VMA memory usage.
-    ResourceLifetime lifetime = ResourceLifetime::Transient;     ///< Lifetime relative to the graph.
+    GraphMemoryUsage memoryProperties = GraphMemoryUsage::Unknown;  ///< Graph memory usage; `Unknown` when unset.
+    ResourceLifetime lifetime = ResourceLifetime::Transient;        ///< Lifetime relative to the graph.
 };
 
 /// Describes the allocation of an image (render target / storage image / texture).
+///
+/// Graph-owned images are always requested as device-local (`GraphMemoryUsage::GpuOnly`), so this
+/// description carries no memory-usage field.
 struct ImageResourceDesc
 {
     VkFormat format = VK_FORMAT_UNDEFINED;                    ///< Pixel format.
@@ -146,7 +149,7 @@ inline std::unique_ptr<IGraphResource> AllocateResource(const ResourceDesc& desc
                 // Persistent graph-owned images are addressable through a sampled descriptor as well as
                 // their declared roles, matching what the engine resource manager used to create.
                 imageInfo.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
-                return allocator.CreateImage(imageInfo, VMA_MEMORY_USAGE_GPU_ONLY, handle);
+                return allocator.CreateImage(imageInfo, GraphMemoryUsage::GpuOnly, handle);
             }
         },
         desc);

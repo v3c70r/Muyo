@@ -115,7 +115,7 @@ int main()
     buffer.count = 256;
     buffer.stride = 4;
     buffer.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    buffer.memoryProperties = VMA_MEMORY_USAGE_AUTO;
+    buffer.memoryProperties = rg::GraphMemoryUsage::Auto;
 
     std::printf("muyo_rg %s (VERSION=%u): node=%s, buffer=%llu bytes\n", rg::VERSION_STRING, rg::VERSION,
                 node.nodeName.c_str(), static_cast<unsigned long long>(buffer.count * buffer.stride));
@@ -129,7 +129,7 @@ int main()
         return 1;
     }
     if (node.queueType != rg::QueueType::COMPUTE || buffer.usage != VK_BUFFER_USAGE_STORAGE_BUFFER_BIT ||
-        buffer.count * buffer.stride != 1024)
+        buffer.count * buffer.stride != 1024 || buffer.memoryProperties != rg::GraphMemoryUsage::Auto)
     {
         std::fprintf(stderr, "package-probe: a public graph value did not round-trip\n");
         return 1;

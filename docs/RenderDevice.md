@@ -637,8 +637,10 @@ std::unique_ptr<Muyo::RenderGraph::IGraphResourceAllocator> MakeGraphAllocator(M
 
 `CreateVkGraphResourceAllocator(device)` uses the process-wide `VkMemoryAllocator()`; a host that
 owns its allocator constructs `VkGraphResourceAllocator(device, allocator)` instead. The allocator
-is device-scoped and must outlive every builder that uses it. A consumer with its own memory manager
-implements the interface and never links this header.
+is device-scoped and must outlive every builder that uses it. Memory usage crosses the boundary as the
+graph-owned `GraphMemoryUsage`; `VkGraphResourceAllocator` maps each value one-to-one to VMA's
+`VmaMemoryUsage` (`RenderGraph.md`, "Memory usage", has the table). A consumer with its own memory manager
+implements the interface and never includes this header or `vk_mem_alloc.h`.
 
 ## Extension entry points
 
@@ -744,8 +746,10 @@ reproduced in the checked block below.
 **Internal headers:** none. Every header under `src/RenderDevice/` is public.
 <!-- public-surface:end -->
 
-A consumer of these headers needs Vulkan, VMA and SPIRV-Reflect: the allocator speaks `VmaMemoryUsage`
-and `VmaAllocation`, and `ShaderAsset` carries the reflection object. The package makes them reachable by
-shipping VMA and SPIRV-Reflect with it, and `muyo_rgConfig.cmake` finds Vulkan and exports its include
-directory as a PUBLIC requirement of `Muyo::muyo_device` - so a consumer names no Vulkan include path,
-but the SDK headers must define `VK_EXT_descriptor_heap` (the pinned SDK 1.4.363 does) (#73, #338).
+A consumer of these headers needs Vulkan, VMA and SPIRV-Reflect: `VkMemoryAllocator` and
+`VkGraphResourceAllocator` speak `VmaMemoryUsage` and `VmaAllocation`, and `ShaderReflectionFetcher` uses
+SPIRV-Reflect. The package makes them reachable by shipping VMA and SPIRV-Reflect with it, and
+`muyo_rgConfig.cmake` finds Vulkan and exports its include directory as a PUBLIC requirement of
+`Muyo::muyo_device` - so a consumer names no Vulkan include path, but the SDK headers must define
+`VK_EXT_descriptor_heap` (the pinned SDK 1.4.363 does) (#73, #338). The graph's own public headers no
+longer name VMA (#293).

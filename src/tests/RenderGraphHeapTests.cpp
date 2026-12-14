@@ -287,7 +287,7 @@ public:
     size_t GetSize() const override { return m_size; }
     size_t GetCapacity() const override { return m_size; }
     VkBufferUsageFlags GetBufferUsage() const override { return m_usage; }
-    VmaMemoryUsage GetMemoryUsage() const override { return VMA_MEMORY_USAGE_GPU_ONLY; }
+    GraphMemoryUsage GetMemoryUsage() const override { return GraphMemoryUsage::GpuOnly; }
     ResourceKind GetResourceKind() const override { return ResourceKind::BUFFER; }
     VkObjectType GetVkObjectType() const override { return VK_OBJECT_TYPE_BUFFER; }
     void SetDebugName(const std::string&) const override {}
@@ -306,7 +306,7 @@ BufferResourceDesc PersistentStorageBuffer(uint64_t count = 1, uint64_t stride =
     return BufferResourceDesc{.count = count,
                               .stride = stride,
                               .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                              .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU,
+                              .memoryProperties = GraphMemoryUsage::CpuToGpu,
                               .lifetime = ResourceLifetime::Persistent};
 }
 }  // namespace
@@ -340,7 +340,7 @@ TEST_CASE("Descriptor heap: a dynamically indexed GLSL heap buffer array creates
     // declare it, so the same run proves the graph adds it (#337) and the GLSL dynamic index works (#336).
     std::unique_ptr<IGraphBuffer> pInput = graphAllocator.CreateBuffer(
         sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-        VMA_MEMORY_USAGE_CPU_TO_GPU, "HeapDynInput", GraphBufferPool::Default);
+        GraphMemoryUsage::CpuToGpu, "HeapDynInput", GraphBufferPool::Default);
     const uint32_t inputValue = 41;
     pInput->SetData(&inputValue, sizeof(inputValue));
     builder.ImportResource("HeapDynInput", pInput.get());
@@ -407,7 +407,7 @@ TEST_CASE("Descriptor heap: graph-owned heap buffers gain the device-address bit
     {
         std::unique_ptr<IGraphBuffer> pNoAddress =
             graphAllocator.CreateBuffer(sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                        VMA_MEMORY_USAGE_CPU_TO_GPU, "ImportedNoAddress", GraphBufferPool::Default);
+                                        GraphMemoryUsage::CpuToGpu, "ImportedNoAddress", GraphBufferPool::Default);
         RenderGraphBuilder builder(services);
         builder.ImportResource("ImportedNoAddress", pNoAddress.get());
         builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "ImportedNoAddressNode",
@@ -427,7 +427,7 @@ TEST_CASE("Descriptor heap: graph-owned heap buffers gain the device-address bit
     {
         std::unique_ptr<IGraphBuffer> pWithAddress = graphAllocator.CreateBuffer(
             sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-            VMA_MEMORY_USAGE_CPU_TO_GPU, "ImportedWithAddress", GraphBufferPool::Default);
+            GraphMemoryUsage::CpuToGpu, "ImportedWithAddress", GraphBufferPool::Default);
         RenderGraphBuilder builder(services);
         builder.ImportResource("ImportedWithAddress", pWithAddress.get());
         builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "ImportedWithAddressNode",
@@ -448,7 +448,7 @@ TEST_CASE("Descriptor heap: graph-owned heap buffers gain the device-address bit
         builder.AddResource("TransientHeapBuffer", BufferResourceDesc{.count = 1,
                                                                       .stride = sizeof(uint32_t),
                                                                       .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                                                      .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU,
+                                                                      .memoryProperties = GraphMemoryUsage::CpuToGpu,
                                                                       .lifetime = ResourceLifetime::Transient});
         builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "TransientHeapNode",
                                                   .queueType = QueueType::COMPUTE,
@@ -617,7 +617,7 @@ TEST_CASE("Descriptor heap: an over-capacity graph reports needed and configured
         builder.AddResource("Scratch", BufferResourceDesc{.count = 1,
                                                           .stride = sizeof(uint32_t),
                                                           .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                                          .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU,
+                                                          .memoryProperties = GraphMemoryUsage::CpuToGpu,
                                                           .lifetime = ResourceLifetime::Transient});
         builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "WriteScratch",
                                                   .queueType = QueueType::COMPUTE,
@@ -651,7 +651,7 @@ TEST_CASE("DescriptorHeapService: static and ring exhaustion report needed and c
     VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
     std::unique_ptr<IGraphBuffer> pBuffer =
         graphAllocator.CreateBuffer(16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                    VMA_MEMORY_USAGE_CPU_TO_GPU, "HeapCapacityBuffer", GraphBufferPool::Default);
+                                    GraphMemoryUsage::CpuToGpu, "HeapCapacityBuffer", GraphBufferPool::Default);
     const VkDeviceAddress address = fixture.device.GetBufferDeviceAddress(pBuffer->buffer());
 
     DescriptorHeapService::Config config;
@@ -744,7 +744,7 @@ TEST_CASE("Descriptor heap: a graph above the default Config reports both counts
         builder.AddResource("DefaultRingScratch", BufferResourceDesc{.count = 1,
                                                                      .stride = sizeof(uint32_t),
                                                                      .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                                                     .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU,
+                                                                     .memoryProperties = GraphMemoryUsage::CpuToGpu,
                                                                      .lifetime = ResourceLifetime::Transient});
         constexpr uint32_t kRingUseCount = 33;
         for (uint32_t i = 0; i < kRingUseCount; ++i)
@@ -840,7 +840,7 @@ TEST_CASE("Descriptor heap: the ring ledger resolves an imported use's current k
 
     std::unique_ptr<IGraphBuffer> pBuffer = graphAllocator.CreateBuffer(
         sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-        VMA_MEMORY_USAGE_CPU_TO_GPU, "RingLedgerBuffer", GraphBufferPool::Default);
+        GraphMemoryUsage::CpuToGpu, "RingLedgerBuffer", GraphBufferPool::Default);
     VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
     imageInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
@@ -853,7 +853,7 @@ TEST_CASE("Descriptor heap: the ring ledger resolves an imported use's current k
     imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     std::unique_ptr<IGraphImage> pImage =
-        graphAllocator.CreateImage(imageInfo, VMA_MEMORY_USAGE_GPU_ONLY, "RingLedgerImage");
+        graphAllocator.CreateImage(imageInfo, GraphMemoryUsage::GpuOnly, "RingLedgerImage");
 
     RenderGraphBuilder builder(RenderGraphServices{.device = &fixture.device,
                                                    .resourceAllocator = &graphAllocator,

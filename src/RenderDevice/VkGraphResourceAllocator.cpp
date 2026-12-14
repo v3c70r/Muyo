@@ -22,6 +22,43 @@ RenderGraph::GraphMemoryBlock ToBlock(VmaAllocation allocation)
 /// @return The VMA allocation it names.
 VmaAllocation ToAllocation(RenderGraph::GraphMemoryBlock block) { return reinterpret_cast<VmaAllocation>(block.pImpl); }
 
+/// Translate the graph-owned memory usage to VMA's.
+///
+/// The mapping is one-to-one and deliberately mechanical (#293): the graph's public surface states
+/// intent, and this file is the only place that knows which VMA mode expresses it. The table is mirrored
+/// in `docs/RenderGraph.md` ("Memory usage").
+/// @param usage Graph memory usage.
+/// @return The VMA memory usage with the same name.
+VmaMemoryUsage ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage usage)
+{
+    switch (usage)
+    {
+        case RenderGraph::GraphMemoryUsage::Unknown:
+            return VMA_MEMORY_USAGE_UNKNOWN;
+        case RenderGraph::GraphMemoryUsage::GpuOnly:
+            return VMA_MEMORY_USAGE_GPU_ONLY;
+        case RenderGraph::GraphMemoryUsage::CpuOnly:
+            return VMA_MEMORY_USAGE_CPU_ONLY;
+        case RenderGraph::GraphMemoryUsage::CpuToGpu:
+            return VMA_MEMORY_USAGE_CPU_TO_GPU;
+        case RenderGraph::GraphMemoryUsage::GpuToCpu:
+            return VMA_MEMORY_USAGE_GPU_TO_CPU;
+        case RenderGraph::GraphMemoryUsage::CpuCopy:
+            return VMA_MEMORY_USAGE_CPU_COPY;
+        case RenderGraph::GraphMemoryUsage::GpuLazilyAllocated:
+            return VMA_MEMORY_USAGE_GPU_LAZILY_ALLOCATED;
+        case RenderGraph::GraphMemoryUsage::Auto:
+            return VMA_MEMORY_USAGE_AUTO;
+        case RenderGraph::GraphMemoryUsage::AutoPreferDevice:
+            return VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        case RenderGraph::GraphMemoryUsage::AutoPreferHost:
+            return VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+    }
+    // Unreachable for any value of the enumeration; a value cast from outside it has no VMA counterpart, so
+    // report "no intended usage" rather than an indeterminate value.
+    return VMA_MEMORY_USAGE_UNKNOWN;
+}
+
 /// @param size Requested capacity in bytes.
 /// @return The same size rounded up to 256 bytes, so consecutive uploads of the same order reuse an
 ///         allocation instead of recreating the buffer a descriptor or device address already names.
@@ -33,8 +70,8 @@ size_t RoundUpCapacity(size_t size)
 }  // namespace
 
 VkGraphBuffer::VkGraphBuffer(VkRenderDevice& device, VkMemoryAllocator& allocator, size_t size,
-                             VkBufferUsageFlags usage, VmaMemoryUsage memoryUsage, const std::string& name,
-                             PoolType pool)
+                             VkBufferUsageFlags usage, RenderGraph::GraphMemoryUsage memoryUsage,
+                             const std::string& name, PoolType pool)
     : m_device(device), m_allocator(allocator), m_usage(usage), m_memoryUsage(memoryUsage), m_pool(pool), m_name(name)
 {
     Allocate(size);
@@ -57,7 +94,7 @@ void VkGraphBuffer::Allocate(size_t size)
     {
         m_allocator.FreeBuffer(m_buffer, m_allocation);
     }
-    m_allocator.AllocateBuffer(size, m_usage, m_memoryUsage, m_buffer, m_allocation, m_name, m_pool);
+    m_allocator.AllocateBuffer(size, m_usage, ToVmaMemoryUsage(m_memoryUsage), m_buffer, m_allocation, m_name, m_pool);
     m_nCapacity = size;
 }
 
@@ -145,10 +182,10 @@ void VkGraphBuffer::SetData(const void* pData, size_t size)
 }
 
 VkGraphImage::VkGraphImage(VkRenderDevice& device, VkMemoryAllocator& allocator, const VkImageCreateInfo& imageInfo,
-                           VmaMemoryUsage memoryUsage, const std::string& name)
+                           RenderGraph::GraphMemoryUsage memoryUsage, const std::string& name)
     : m_device(device), m_allocator(allocator), m_imageInfo(imageInfo), m_name(name)
 {
-    m_allocator.AllocateImage(&m_imageInfo, memoryUsage, m_image, m_allocation);
+    m_allocator.AllocateImage(&m_imageInfo, ToVmaMemoryUsage(memoryUsage), m_image, m_allocation);
 
     m_imageViewInfo.image = m_image;
     m_imageViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -191,19 +228,17 @@ VkGraphResourceAllocator::VkGraphResourceAllocator(VkRenderDevice& device, VkMem
 {
 }
 
-std::unique_ptr<RenderGraph::IGraphBuffer> VkGraphResourceAllocator::CreateBuffer(size_t size, VkBufferUsageFlags usage,
-                                                                                  VmaMemoryUsage memoryUsage,
-                                                                                  const std::string& debugName,
-                                                                                  RenderGraph::GraphBufferPool pool)
+std::unique_ptr<RenderGraph::IGraphBuffer> VkGraphResourceAllocator::CreateBuffer(
+    size_t size, VkBufferUsageFlags usage, RenderGraph::GraphMemoryUsage memoryUsage, const std::string& debugName,
+    RenderGraph::GraphBufferPool pool)
 {
     const PoolType devicePool =
         pool == RenderGraph::GraphBufferPool::ShaderBindingTable ? PoolType::SBT : PoolType::Default;
     return std::make_unique<VkGraphBuffer>(m_device, m_allocator, size, usage, memoryUsage, debugName, devicePool);
 }
 
-std::unique_ptr<RenderGraph::IGraphImage> VkGraphResourceAllocator::CreateImage(const VkImageCreateInfo& imageInfo,
-                                                                                VmaMemoryUsage memoryUsage,
-                                                                                const std::string& debugName)
+std::unique_ptr<RenderGraph::IGraphImage> VkGraphResourceAllocator::CreateImage(
+    const VkImageCreateInfo& imageInfo, RenderGraph::GraphMemoryUsage memoryUsage, const std::string& debugName)
 {
     return std::make_unique<VkGraphImage>(m_device, m_allocator, imageInfo, memoryUsage, debugName);
 }
@@ -247,9 +282,9 @@ VkMemoryRequirements VkGraphResourceAllocator::QueryImageRequirements(VkImage im
 }
 
 RenderGraph::GraphMemoryBlock VkGraphResourceAllocator::AllocateAliasingBlock(const VkMemoryRequirements& requirements,
-                                                                              VmaMemoryUsage memoryUsage)
+                                                                              RenderGraph::GraphMemoryUsage memoryUsage)
 {
-    return ToBlock(m_allocator.AllocateAliasingBlock(requirements, memoryUsage));
+    return ToBlock(m_allocator.AllocateAliasingBlock(requirements, ToVmaMemoryUsage(memoryUsage)));
 }
 
 void VkGraphResourceAllocator::BindBufferToBlock(VkBuffer buffer, RenderGraph::GraphMemoryBlock block,
@@ -269,11 +304,12 @@ void VkGraphResourceAllocator::FreeAliasingBlock(RenderGraph::GraphMemoryBlock b
     m_allocator.FreeAliasingBlock(allocation);
 }
 
-void VkGraphResourceAllocator::AllocateBuffer(size_t size, VkBufferUsageFlags usage, VmaMemoryUsage memoryUsage,
-                                              VkBuffer& buffer, RenderGraph::GraphMemoryBlock& memory)
+void VkGraphResourceAllocator::AllocateBuffer(size_t size, VkBufferUsageFlags usage,
+                                              RenderGraph::GraphMemoryUsage memoryUsage, VkBuffer& buffer,
+                                              RenderGraph::GraphMemoryBlock& memory)
 {
     VmaAllocation allocation = VK_NULL_HANDLE;
-    m_allocator.AllocateBuffer(size, usage, memoryUsage, buffer, allocation);
+    m_allocator.AllocateBuffer(size, usage, ToVmaMemoryUsage(memoryUsage), buffer, allocation);
     memory = ToBlock(allocation);
 }
 
