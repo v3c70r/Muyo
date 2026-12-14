@@ -511,6 +511,7 @@ add_executable(tests
     src/tests/DescriptorHeapServiceTest.cpp
     src/tests/ErrorReportingTests.cpp
     src/tests/PSODescTest.cpp
+    src/tests/RenderGraphBarrierTest.cpp
     src/tests/RenderGraphLaneLayoutTest.cpp
     src/tests/RenderGraphTraceTest.cpp
     src/tests/TransientMemoryPlannerTest.cpp
