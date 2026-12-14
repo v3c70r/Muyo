@@ -863,6 +863,89 @@ TEST_CASE("RenderGraphBarrier: a release barrier covers every access in its hand
     CHECK((imageRelease.images[0].srcAccessMask & kColorWrite) != 0);
 }
 
+TEST_CASE("RenderGraphBarrier: a queue-family release barrier never names the host stage", "[RenderGraphBarrier]")
+{
+    // Self-review finding on #367. A GPU node's HOST_WRITE use was accumulated into performedStages and
+    // performedAccess and copied straight into a queue-family release barrier. With distinct families,
+    // HOST_BIT in srcStageMask violates VUID-VkBufferMemoryBarrier2-srcStageMask-03851, and HOST_WRITE_BIT in
+    // srcAccessMask without HOST stage violates VUID-VkBufferMemoryBarrier2-srcAccessMask-03917. The host write
+    // is ordered by its in-family barrier and queue submission; the release carries only queue-family accesses.
+    const auto kFakeBuffer = FakeBuffer();
+    const auto hostWrite =
+        MakeBufferUse("Shared", ResourceIOType::HOST_WRITE, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_WRITE_BIT);
+    const auto deviceWrite = MakeBufferUse("Shared", ResourceIOType::WRITE, kComputeStage, kShaderWrite);
+    const auto deviceRead = MakeBufferUse("Shared", ResourceIOType::READ, kComputeStage, kShaderRead);
+
+    const auto appendRelease = [kFakeBuffer](const BarrierPriorState& state)
+    {
+        QueueTransferBarriers release;
+        AppendReleaseTransfer(release, "Shared", ResourceKind::BUFFER, VK_NULL_HANDLE, kFakeBuffer,
+                              VK_IMAGE_ASPECT_COLOR_BIT, state, 1, 0);
+        REQUIRE(release.buffers.size() == 1);
+        return release.buffers[0];
+    };
+    const auto checkNoHostScope = [](const VkBufferMemoryBarrier2& barrier)
+    {
+        CHECK((barrier.srcStageMask & VK_PIPELINE_STAGE_2_HOST_BIT) == 0);
+        CHECK((barrier.srcAccessMask & VK_ACCESS_2_HOST_WRITE_BIT) == 0);
+        CHECK((barrier.srcAccessMask & VK_ACCESS_2_HOST_READ_BIT) == 0);
+    };
+
+    SECTION("A host write followed by a device write hands over the device write")
+    {
+        std::unordered_map<ResourceHandle, BarrierPriorState> states;
+        RecordNode(states, {hostWrite});
+        RecordNode(states, {deviceWrite});
+        const VkBufferMemoryBarrier2 barrier = appendRelease(states["Shared"]);
+        checkNoHostScope(barrier);
+        // The in-family barrier ordered the host write; the device write is what crosses the family boundary.
+        CHECK((barrier.srcStageMask & kComputeStage) != 0);
+        CHECK((barrier.srcAccessMask & kShaderWrite) != 0);
+        CHECK(barrier.srcQueueFamilyIndex == 1);
+        CHECK(barrier.dstQueueFamilyIndex == 0);
+    }
+
+    SECTION("A host write followed by a device read hands over the read scope")
+    {
+        std::unordered_map<ResourceHandle, BarrierPriorState> states;
+        RecordNode(states, {hostWrite});
+        RecordNode(states, {deviceRead});
+        const VkBufferMemoryBarrier2 barrier = appendRelease(states["Shared"]);
+        checkNoHostScope(barrier);
+        CHECK((barrier.srcStageMask & kComputeStage) != 0);
+        CHECK((barrier.srcAccessMask & kShaderRead) != 0);
+    }
+
+    SECTION("A host-only producer releases with an empty source scope")
+    {
+        // No device command touched the bytes in this family, so there is no queue access to release. The
+        // host write is ordered by queue submission and the acquire transfers ownership; the release cannot
+        // name HOST, and an empty source scope is valid for that transfer.
+        std::unordered_map<ResourceHandle, BarrierPriorState> states;
+        RecordNode(states, {hostWrite});
+        const VkBufferMemoryBarrier2 barrier = appendRelease(states["Shared"]);
+        checkNoHostScope(barrier);
+        CHECK(barrier.srcStageMask == VK_PIPELINE_STAGE_2_NONE);
+        CHECK(barrier.srcAccessMask == 0);
+        CHECK(barrier.dstStageMask == VK_PIPELINE_STAGE_2_NONE);
+        CHECK(barrier.dstAccessMask == 0);
+    }
+}
+
+TEST_CASE("RenderGraphBarrier: a cross-family acquire rejects a host-side first use", "[RenderGraphBarrier]")
+{
+    // A HOST_WRITE as the first use in the consumer family has no valid acquire barrier: a cross-family
+    // barrier cannot name the HOST stage or host access (VUID-VkBufferMemoryBarrier2-srcStageMask-03851,
+    // VUID-VkImageMemoryBarrier2-srcStageMask-03854, VUID-VkBufferMemoryBarrier2-srcAccessMask-03917). It is
+    // reported by name instead of emitting a barrier validation rejects.
+    BarrierPriorState pending;
+    pending.pendingAcquireFamily = 1;
+    const auto hostWrite =
+        MakeBufferUse("Shared", ResourceIOType::HOST_WRITE, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_WRITE_BIT);
+    CHECK_THROWS_WITH(DeriveBarrierMasks(pending, hostWrite, 0), Catch::Matchers::ContainsSubstring("'Shared'") &&
+                                                                     Catch::Matchers::ContainsSubstring("host-side"));
+}
+
 TEST_CASE("RenderGraphBarrier: a host write followed by readers keeps the host source in each reader barrier",
           "[RenderGraphBarrier]")
 {

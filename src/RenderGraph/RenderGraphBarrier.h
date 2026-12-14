@@ -12,6 +12,14 @@
 
 namespace Muyo::RenderGraph
 {
+/// Stage and access bits that describe host operations. They may appear in an in-family barrier, which orders
+/// the host write against device work, but never in a queue-family transfer barrier: a barrier with distinct
+/// families must not name HOST_BIT (VUID-VkBufferMemoryBarrier2-srcStageMask-03851, and
+/// VUID-VkImageMemoryBarrier2-srcStageMask-03854 for images), and HOST_* access without that stage violates
+/// VUID-VkBufferMemoryBarrier2-srcAccessMask-03917.
+inline constexpr VkPipelineStageFlags2 kHostStageBits = VK_PIPELINE_STAGE_2_HOST_BIT;
+inline constexpr VkAccessFlags2 kHostAccessBits = VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_HOST_WRITE_BIT;
+
 /// What the graph has recorded about a resource's accesses in the current execution.
 ///
 /// One of these is kept per resource for the duration of one `Execute`. It is a plain struct, and the
@@ -23,8 +31,9 @@ namespace Muyo::RenderGraph
 /// derived from: the most recent write and the union of every reader since it. Keeping only the last use left
 /// two holes (#359): a reader at a different stage from the previous reader was not ordered against the
 /// write, and a write after several readers did not wait for the earlier ones. A write replaces the history;
-/// a read joins the reader union. `performed*` is the union of every access in the current queue-family
-/// domain, which is what a release barrier's first scope must cover.
+/// a read joins the reader union. `performed*` is the union of every queue-family access in the current
+/// domain, which is what a release barrier's first scope must cover; host accesses are excluded because a
+/// cross-family release barrier cannot name HOST.
 struct BarrierPriorState
 {
     bool bSeen = false;             ///< A GPU use of this resource has been recorded in this execution.
@@ -48,8 +57,10 @@ struct BarrierPriorState
     VkAccessFlags2 readerAccess = 0;                                ///< Union of those readers' access masks.
     /// @}
 
-    /// Union of every GPU access recorded in the current queue-family domain. A release barrier's first
-    /// scope has to cover all of it, not only the final use.
+    /// Union of every queue-family access recorded in the current queue-family domain, with host stage/access
+    /// bits excluded: a release barrier with distinct families must not name HOST, and host writes are ordered
+    /// by queue submission and the in-family barrier before the next device use. A release barrier's first
+    /// scope covers this union, not only the final use.
     VkPipelineStageFlags2 performedStages = VK_PIPELINE_STAGE_2_NONE;
     VkAccessFlags2 performedAccess = 0;
 };
@@ -86,7 +97,9 @@ struct BarrierMasks
 ///   access is `HOST_WRITE` - which is also what the destination-stage VUIDs require of a mask that
 ///   includes `HOST_WRITE`.
 /// - **Ownership handover pending.** The producing queue's stages are not recorded in this execution
-///   (the release barrier carried them), so the acquire waits on `ALL_COMMANDS`.
+///   (the release barrier carried them), so the acquire waits on `ALL_COMMANDS`. A host-side first use in
+///   the consumer family has no valid acquire barrier - HOST cannot appear in a cross-family barrier - and is
+///   reported instead of emitted.
 ///
 /// A barrier is recorded when any of the following is true, and skipped otherwise: the first use, a
 /// pending acquire, a host write to flush, a pending write for a reader, a change of stage mask, a change of
@@ -115,7 +128,8 @@ struct BarrierMasks
 ///                        destination.
 /// @param supportedStages Stage bits this device enables; see `RenderGraphBuilder::SupportedStages()`.
 /// @return The masks and layouts of the barrier, and whether one is needed.
-/// @throws std::runtime_error if every stage the use needs is one this device does not enable.
+/// @throws std::runtime_error if every stage the use needs is one this device does not enable, or if a
+///         pending handover's first use in the consumer family is host-side.
 inline BarrierMasks DeriveBarrierMasks(const BarrierPriorState& prior, const ResolvedResourceUse& use,
                                        uint32_t queueFamily,
                                        VkPipelineStageFlags2 supportedStages = ~VkPipelineStageFlags2{0})
@@ -123,6 +137,16 @@ inline BarrierMasks DeriveBarrierMasks(const BarrierPriorState& prior, const Res
     BarrierMasks masks{};
 
     const bool bAcquire = prior.pendingAcquireFamily >= 0;
+    const bool bCrossFamilyAcquire = bAcquire && prior.pendingAcquireFamily != static_cast<int32_t>(queueFamily);
+    if (bCrossFamilyAcquire && ((use.stages & kHostStageBits) != 0 || (use.access & kHostAccessBits) != 0))
+    {
+        throw std::runtime_error(
+            "Queue handover of '" + use.handle +
+            "' starts with a host-side use in the consumer family. A cross-family barrier cannot name the HOST "
+            "stage or host access (VUID-VkBufferMemoryBarrier2-srcStageMask-03851, "
+            "VUID-VkImageMemoryBarrier2-srcStageMask-03854, and the access-mask VUIDs); order a device use "
+            "first or keep the resource in one family.");
+    }
     // A state recorded by the execution carries the history; a state built by hand with only the legacy
     // `last*` fields carries none and derives from those instead.
     const bool bHasHistory = prior.writerStages != VK_PIPELINE_STAGE_2_NONE ||
@@ -215,7 +239,11 @@ struct QueueTransferBarriers
 /// The source scope covers every access recorded in the producer's queue-family domain (`performed*`), not
 /// only the most recent use: the release operation is what makes the source queue's writes available to the
 /// destination family, so an earlier write or reader dropped from that scope would not be ordered by the
-/// handover (#359). A state built by hand without the history falls back to its last use.
+/// handover (#359). It names only queue-family ("device") accesses: HOST stage/access are stripped because a
+/// release barrier with distinct families must not name them (VUID-VkBufferMemoryBarrier2-srcStageMask-03851 /
+/// -srcAccessMask-03917). Host writes are ordered by queue submission and by the in-family barrier before the
+/// next device use, so a host-only producer releases with an empty source scope. A state built by hand
+/// without the history falls back to its last use, filtered the same way.
 ///
 /// Free and device-free so the recorded barrier can be asserted without a device - the same reason
 /// `DeriveBarrierMasks` is. Nothing here reads the handle: a test may pass `VK_NULL_HANDLE` and check the
@@ -235,9 +263,11 @@ inline void AppendReleaseTransfer(QueueTransferBarriers& out, const std::string&
                                   VkImage image, VkBuffer buffer, VkImageAspectFlags aspect,
                                   const BarrierPriorState& prior, uint32_t srcFamily, uint32_t dstFamily)
 {
-    const bool bHasHistory = prior.performedStages != VK_PIPELINE_STAGE_2_NONE;
-    const VkPipelineStageFlags2 srcStage = bHasHistory ? prior.performedStages : prior.lastStages;
-    const VkAccessFlags2 srcAccess = bHasHistory ? prior.performedAccess : prior.lastAccess;
+    const bool bHasHistory = prior.performedStages != VK_PIPELINE_STAGE_2_NONE || prior.performedAccess != 0;
+    // `performed*` already excludes host accesses; masking the fallback as well covers a hand-built state whose
+    // `last*` fields carried them, and keeps this function's output valid regardless of how the state was made.
+    const VkPipelineStageFlags2 srcStage = (bHasHistory ? prior.performedStages : prior.lastStages) & ~kHostStageBits;
+    const VkAccessFlags2 srcAccess = (bHasHistory ? prior.performedAccess : prior.lastAccess) & ~kHostAccessBits;
 
     switch (kind)
     {
@@ -546,8 +576,11 @@ inline BarrierPriorState RecordAccess(BarrierPriorState prior, const ResolvedRes
     prior.bWrittenByHost = false;
     prior.pendingAcquireFamily = -1;
 
-    prior.performedStages |= stages;
-    prior.performedAccess |= use.access;
+    // A release barrier's source scope is the queue-family accesses only: a cross-family barrier must not name
+    // the HOST stage or HOST access (VUID-VkBufferMemoryBarrier2-srcStageMask-03851 / -srcAccessMask-03917).
+    // A host write is ordered by queue submission and by the in-family barrier before the next device use.
+    prior.performedStages |= stages & ~kHostStageBits;
+    prior.performedAccess |= use.access & ~kHostAccessBits;
 
     if (IsWrite(use.io))
     {
