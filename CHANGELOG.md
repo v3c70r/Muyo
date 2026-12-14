@@ -18,6 +18,13 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **Device-free pipeline-state conversion and state-builder setters.**
+  `BuildPSODescVulkanState` fills a `PSODescVulkanState` without a device, so the `PSODesc` to Vulkan
+  state mapping is testable and shared by `CreatePipelineFromPSODesc` and graph `Build()`;
+  `ToVkSampleCount` and `ToVkStencilOp` map those values with checked tables.
+  `RasterizationStateCIBuilder` gains depth-bias setters, `MultisampleStateCIBuilder` sample-count and
+  sample-shading setters, `DepthStencilCIBuilder` stencil setters, and `PipelineStateBuilder` gains
+  `setVertexInput` for an already-built vertex-input create info (#350, #356).
 - **Windows CI with Visual Studio 2026 and lavapipe.** The Windows workflow builds both test targets
   with C4996 treated as an error, verifies lavapipe selection, and runs the test suite.
 - **A published API reference.** Every push to `master` regenerates the reference's HTML with the pinned
@@ -182,6 +189,25 @@ commit that deprecated it (#87).
 
 ### Fixed
 
+- **`PSODesc` fields were keyed but never applied to the pipeline.** Multisample state (`sampleCount`,
+  `sampleShadingEnable`, `minSampleShading`), depth bias (`depthBias`, `depthBiasConstant`,
+  `depthBiasSlope`) and stencil state (`stencilEnable`, front/back operations and compare) now reach
+  the created pipeline. `StencilOpState` also gains `compareMask`, `writeMask` and `reference`, which
+  are keyed and applied; a sample count that is not a Vulkan sample-count bit and a stencil operation
+  that is not a `VkStencilOp` enumerator throw `std::invalid_argument`. `BuildPSODescVulkanState` is
+  the device-free conversion the tests assert against (#350, #356).
+- **`PSODesc::blendState.attachmentCount` could read past `attachments`.** A count above
+  `MAX_COLOR_ATTACHMENTS` is now rejected at `Build()` with a `std::runtime_error` naming the node,
+  the field and the limit, and a count that differs from the node's declared colour attachments is
+  rejected at `Build()` naming both counts (#357).
+- **Device pipeline builders enforced caller contracts with `assert` or not at all.**
+  `PipelineStateBuilder::setShaderModules` now throws `std::invalid_argument` unless exactly two
+  modules are passed; `ComputePipelineBuilder::AddShaderModule` rejects a non-compute stage;
+  `PipelineStateBuilder::Build` default-initializes its layout to `VK_NULL_HANDLE` and throws
+  `std::runtime_error` when neither a layout nor the heap flag was set;
+  `RayTracingPipelineBuilder::AddShaderModule` rejects any-hit and intersection stages by name, drops
+  its unreachable throw, and computes each group's shader index from the stage list rather than the
+  group count (#348, #349, #358).
 - **A resource's barrier state remembered only its last reader, so a reader at another stage could
   see stale data and a later writer could overtake an earlier reader.** The state now keeps the pending
   write and the union of readers since it, and derives a reader's barrier source from both; a write after

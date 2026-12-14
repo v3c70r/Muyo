@@ -10,6 +10,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include "PipelineStateBuilder.h"
 
@@ -191,11 +192,44 @@ constexpr VkCompareOp ToVkCompareOp(CompareOp compareOp)
 /// Stencil operations for one face.
 struct StencilOpState
 {
-    uint8_t failOp;       ///< Operation when the stencil test fails.
-    uint8_t passOp;       ///< Operation when the stencil test passes.
-    uint8_t depthFailOp;  ///< Operation when the stencil passes but depth fails.
-    CompareOp compareOp;  ///< Stencil comparison operation.
+    uint8_t failOp = 0;       ///< Operation when the stencil test fails; a `VkStencilOp` value.
+    uint8_t passOp = 0;       ///< Operation when the stencil test passes; a `VkStencilOp` value.
+    uint8_t depthFailOp = 0;  ///< Operation when the stencil passes but depth fails; a `VkStencilOp` value.
+    CompareOp compareOp = CompareOp::NEVER;  ///< Stencil comparison operation.
+    uint32_t compareMask = 0xFF;             ///< Bits of the stencil value and `reference` compared.
+    uint32_t writeMask = 0xFF;               ///< Bits of the stencil value the stencil operations write.
+    uint32_t reference = 0;                  ///< Reference value the stencil test compares against.
 };
+
+/// Maps a `VkStencilOp` value stored in `StencilOpState` to the Vulkan enumerator.
+/// @param stencilOp Stencil operation value.
+/// @return The `VkStencilOp` it names.
+/// @throws std::invalid_argument when `stencilOp` is not one of the `VkStencilOp` enumerators.
+constexpr VkStencilOp ToVkStencilOp(uint8_t stencilOp)
+{
+    constexpr std::array<uint8_t, 8> kValues{static_cast<uint8_t>(VK_STENCIL_OP_KEEP),
+                                             static_cast<uint8_t>(VK_STENCIL_OP_ZERO),
+                                             static_cast<uint8_t>(VK_STENCIL_OP_REPLACE),
+                                             static_cast<uint8_t>(VK_STENCIL_OP_INCREMENT_AND_CLAMP),
+                                             static_cast<uint8_t>(VK_STENCIL_OP_DECREMENT_AND_CLAMP),
+                                             static_cast<uint8_t>(VK_STENCIL_OP_INVERT),
+                                             static_cast<uint8_t>(VK_STENCIL_OP_INCREMENT_AND_WRAP),
+                                             static_cast<uint8_t>(VK_STENCIL_OP_DECREMENT_AND_WRAP)};
+    constexpr std::array<VkStencilOp, 8> kOps{VK_STENCIL_OP_KEEP,
+                                              VK_STENCIL_OP_ZERO,
+                                              VK_STENCIL_OP_REPLACE,
+                                              VK_STENCIL_OP_INCREMENT_AND_CLAMP,
+                                              VK_STENCIL_OP_DECREMENT_AND_CLAMP,
+                                              VK_STENCIL_OP_INVERT,
+                                              VK_STENCIL_OP_INCREMENT_AND_WRAP,
+                                              VK_STENCIL_OP_DECREMENT_AND_WRAP};
+    for (std::size_t i = 0; i < kValues.size(); ++i)
+    {
+        if (kValues[i] == stencilOp) return kOps[i];
+    }
+    throw std::invalid_argument("StencilOpState operation value " + std::to_string(static_cast<int>(stencilOp)) +
+                                " is not one of the VkStencilOp enumerators.");
+}
 
 /// Depth and stencil state.
 struct DepthStencilState
@@ -271,22 +305,45 @@ struct ColorBlendAttachment
 /// Blend state for all color attachments of a node.
 struct BlendState
 {
-    uint32_t attachmentCount = 0;                                         ///< Number of used attachments.
+    /// Number of used attachments. A graphics node with shaders must set it to the number of colour and
+    /// present attachments it declares; `Build` rejects a mismatch or a value above
+    /// `MAX_COLOR_ATTACHMENTS`.
+    uint32_t attachmentCount = 0;
     std::array<ColorBlendAttachment, MAX_COLOR_ATTACHMENTS> attachments;  ///< Per-attachment state.
 };
 
 /// Multisample state.
 struct MultisampleState
 {
-    uint8_t sampleCount = 1;           ///< Number of samples per pixel.
+    uint8_t sampleCount = 1;           ///< Number of samples per pixel; one of 1, 2, 4, 8, 16, 32 or 64.
     bool sampleShadingEnable = false;  ///< Enable sample shading.
     float minSampleShading = 0.0F;     ///< Minimum fraction of sample shading.
 };
 
+/// Maps a sample count to the Vulkan sample-count bit it names.
+/// @param sampleCount Number of samples per pixel; one of 1, 2, 4, 8, 16, 32 or 64.
+/// @return The `VkSampleCountFlagBits` for that count.
+/// @throws std::invalid_argument when `sampleCount` is not one of those values.
+constexpr VkSampleCountFlagBits ToVkSampleCount(uint8_t sampleCount)
+{
+    constexpr std::array<uint8_t, 7> kCounts{1, 2, 4, 8, 16, 32, 64};
+    constexpr std::array<VkSampleCountFlagBits, 7> kSampleCounts{
+        VK_SAMPLE_COUNT_1_BIT,  VK_SAMPLE_COUNT_2_BIT,  VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_8_BIT,
+        VK_SAMPLE_COUNT_16_BIT, VK_SAMPLE_COUNT_32_BIT, VK_SAMPLE_COUNT_64_BIT};
+    for (std::size_t i = 0; i < kCounts.size(); ++i)
+    {
+        if (kCounts[i] == sampleCount) return kSampleCounts[i];
+    }
+    throw std::invalid_argument("MultisampleState::sampleCount value " + std::to_string(static_cast<int>(sampleCount)) +
+                                " is not a supported Vulkan sample count (1, 2, 4, 8, 16, 32 or 64).");
+}
+
 /// Full pipeline state for a graphics node.
 ///
 /// The graph turns this into a `VkPipeline` (via `CreatePipelineFromPSODesc`), deriving the
-/// rendering attachment formats and vertex input from the node's declared resource uses.
+/// rendering attachment formats from the node's declared resource uses. Every field the pipeline
+/// cache key records is applied to the created pipeline; attachments at or beyond `attachmentCount`
+/// are ignored, and front/back stencil state is keyed only when `stencilEnable` is true.
 struct PSODesc
 {
     VertexType vertexType = VertexType::GENERIC;  ///< Vertex layout to use.
@@ -351,6 +408,130 @@ inline VertexInputLayout ToVertexLayout(VertexType vertexType)
     return ToVkIndexed(vertexType, kMap, "VertexType");
 }
 
+/// The Vulkan pipeline state a `PSODesc` describes, built without a device.
+///
+/// `BuildPSODescVulkanState` fills this in. The create infos point into this object's own storage
+/// (`vertexInputLayout` and `colorBlendAttachments`), so the object must outlive every use of them and
+/// must not be copied or moved while they are in use.
+struct PSODescVulkanState
+{
+    VkPipelineVertexInputStateCreateInfo vertexInput{};      ///< Vertex binding and attributes.
+    VkPipelineInputAssemblyStateCreateInfo inputAssembly{};  ///< Topology and primitive restart.
+    VkPipelineRasterizationStateCreateInfo rasterization{};  ///< Fill, cull, winding, depth clamp and depth bias.
+    VkPipelineMultisampleStateCreateInfo multisample{};      ///< Sample count and sample shading.
+    VkPipelineColorBlendStateCreateInfo colorBlending{};     ///< Per-attachment blend state.
+    VkPipelineDepthStencilStateCreateInfo depthStencil{};    ///< Depth test/write/compare and stencil state.
+    VertexInputLayout vertexInputLayout{};                   ///< Storage `vertexInput` points into.
+    std::array<VkPipelineColorBlendAttachmentState, MAX_COLOR_ATTACHMENTS>
+        colorBlendAttachments{};  ///< Storage `colorBlending.pAttachments` points into.
+};
+
+/// Fill `state` with the Vulkan pipeline state that `psoDesc` describes, without creating a pipeline.
+///
+/// The conversion validates the descriptor's caller-supplied values before any Vulkan call: the blend
+/// attachment count is bounded, and the sample count, stencil operations and enum fields are mapped
+/// through checked tables. The graph calls this with the node's name so the error names the node;
+/// callers outside a graph can leave `nodeName` empty.
+///
+/// @param psoDesc  Pipeline state to convert.
+/// @param nodeName Node whose descriptor this is, prefixed to error messages; empty when there is no node.
+/// @param state    Receives the state, and owns the arrays its create infos point into. It must outlive
+///        every use of those create infos and must not be copied or moved while they are in use.
+/// @throws std::runtime_error if `psoDesc.blendState.attachmentCount` exceeds `MAX_COLOR_ATTACHMENTS`;
+///         the message names the node when `nodeName` is not empty.
+/// @throws std::invalid_argument if a rasterization, depth/stencil or blend enumerator, a stencil
+///         operation, or `psoDesc.multisampleState.sampleCount` is not a valid value; the message is
+///         prefixed with the node name when `nodeName` is not empty.
+inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nodeName, PSODescVulkanState& state)
+{
+    if (psoDesc.blendState.attachmentCount > MAX_COLOR_ATTACHMENTS)
+    {
+        const std::string subject = nodeName.empty() ? std::string("PSODesc") : "Node '" + std::string(nodeName) + "'";
+        throw std::runtime_error(subject + " sets PSODesc::blendState.attachmentCount = " +
+                                 std::to_string(psoDesc.blendState.attachmentCount) +
+                                 ", above MAX_COLOR_ATTACHMENTS (" + std::to_string(MAX_COLOR_ATTACHMENTS) + ").");
+    }
+
+    try
+    {
+        state = PSODescVulkanState{};
+
+        state.vertexInputLayout = ToVertexLayout(psoDesc.vertexType);
+        state.vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        state.vertexInput.vertexBindingDescriptionCount = 1;
+        state.vertexInput.pVertexBindingDescriptions = &state.vertexInputLayout.binding;
+        state.vertexInput.vertexAttributeDescriptionCount =
+            static_cast<uint32_t>(state.vertexInputLayout.attributes.size());
+        state.vertexInput.pVertexAttributeDescriptions = state.vertexInputLayout.attributes.data();
+
+        InputAssemblyStateCIBuilder inputAssemblyBuilder;
+        inputAssemblyBuilder.setPrimitiveRestartEnabled(psoDesc.inputAssembly.primitiveRestart)
+            .setTopology(ToVkInputAssembly(psoDesc.inputAssembly.topology));
+        state.inputAssembly = inputAssemblyBuilder.Build();
+
+        RasterizationStateCIBuilder rasterizationBuilder;
+        rasterizationBuilder.SetCullMode(ToVkCullMode(psoDesc.rasterState.cullMode))
+            .SetPolygonMode(ToVkPolygonMode(psoDesc.rasterState.fillMode))
+            .SetFrontFace(ToVkFrontFace(psoDesc.rasterState.frontFace))
+            .SetDepthClampEnable(psoDesc.rasterState.depthClamp)
+            .SetDepthBiasEnable(psoDesc.rasterState.depthBias)
+            .SetDepthBiasConstantFactor(static_cast<float>(psoDesc.rasterState.depthBiasConstant))
+            .SetDepthBiasSlopeFactor(psoDesc.rasterState.depthBiasSlope);
+        state.rasterization = rasterizationBuilder.Build();
+
+        MultisampleStateCIBuilder multisampleBuilder;
+        multisampleBuilder.SetRasterizationSamples(ToVkSampleCount(psoDesc.multisampleState.sampleCount))
+            .SetSampleShadingEnable(psoDesc.multisampleState.sampleShadingEnable)
+            .SetMinSampleShading(psoDesc.multisampleState.minSampleShading);
+        state.multisample = multisampleBuilder.Build();
+
+        state.colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        state.colorBlending.logicOpEnable = VK_FALSE;
+        state.colorBlending.logicOp = VK_LOGIC_OP_COPY;
+        state.colorBlending.attachmentCount = psoDesc.blendState.attachmentCount;
+        state.colorBlending.pAttachments = state.colorBlendAttachments.data();
+        for (uint32_t i = 0; i < psoDesc.blendState.attachmentCount; ++i)
+        {
+            const ColorBlendAttachment& srcAttachment = psoDesc.blendState.attachments[i];
+            VkPipelineColorBlendAttachmentState& dstAttachment = state.colorBlendAttachments[i];
+            dstAttachment.blendEnable = srcAttachment.blendEnable ? VK_TRUE : VK_FALSE;
+            dstAttachment.srcColorBlendFactor = ToVkBlendFactor(srcAttachment.srcColor);
+            dstAttachment.dstColorBlendFactor = ToVkBlendFactor(srcAttachment.dstColor);
+            dstAttachment.colorBlendOp = ToVkBlendOp(srcAttachment.colorOp);
+            dstAttachment.srcAlphaBlendFactor = ToVkBlendFactor(srcAttachment.srcAlpha);
+            dstAttachment.dstAlphaBlendFactor = ToVkBlendFactor(srcAttachment.dstAlpha);
+            dstAttachment.alphaBlendOp = ToVkBlendOp(srcAttachment.alphaOp);
+            dstAttachment.colorWriteMask = srcAttachment.colorWriteMask;
+        }
+
+        const auto toVkStencilOpState = [](const StencilOpState& source)
+        {
+            return VkStencilOpState{
+                .failOp = ToVkStencilOp(source.failOp),
+                .passOp = ToVkStencilOp(source.passOp),
+                .depthFailOp = ToVkStencilOp(source.depthFailOp),
+                .compareOp = ToVkCompareOp(source.compareOp),
+                .compareMask = source.compareMask,
+                .writeMask = source.writeMask,
+                .reference = source.reference,
+            };
+        };
+        DepthStencilCIBuilder depthStencilBuilder;
+        depthStencilBuilder.setDepthTestEnabled(psoDesc.depthStencilState.depthTestEnable)
+            .setDepthWriteEnabled(psoDesc.depthStencilState.depthWriteEnable)
+            .setDepthCompareOp(ToVkCompareOp(psoDesc.depthStencilState.depthCompare))
+            .setStencilTestEnabled(psoDesc.depthStencilState.stencilEnable)
+            .setFrontStencil(toVkStencilOpState(psoDesc.depthStencilState.front))
+            .setBackStencil(toVkStencilOpState(psoDesc.depthStencilState.back));
+        state.depthStencil = depthStencilBuilder.Build();
+    }
+    catch (const std::invalid_argument& error)
+    {
+        if (nodeName.empty()) throw;
+        throw std::invalid_argument("Node '" + std::string(nodeName) + "': " + error.what());
+    }
+}
+
 /// Build a graphics pipeline from a PSODesc using dynamic rendering.
 ///
 /// @param psoDesc        Pipeline state.
@@ -364,67 +545,44 @@ inline VertexInputLayout ToVertexLayout(VertexType vertexType)
 ///        It is the caller's cache; this function neither keeps nor destroys it.
 /// @return The created pipeline (caller owns it). Always created with
 ///         VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT and `layout = VK_NULL_HANDLE` (B1b).
+/// @throws std::runtime_error if `psoDesc.blendState.attachmentCount` exceeds `MAX_COLOR_ATTACHMENTS`, or
+///         differs from `renderingInfo.colorAttachmentCount` when `renderingInfo` is a
+///         `VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO` (the dynamic-rendering pipeline requires the
+///         two to match).
+/// @throws std::invalid_argument if `psoDesc` has a value outside a conversion table, `sampleCount` is not
+///         1, 2, 4, 8, 16, 32 or 64, or `shaderModuels` does not hold exactly two modules.
+/// @note Aborts via `VK_ASSERT` if `vkCreateGraphicsPipelines` returns a result other than `VK_SUCCESS`.
 inline VkPipeline CreatePipelineFromPSODesc(const PSODesc& psoDesc, VkDevice vkDevice,
                                             const std::vector<VkShaderModule>& shaderModuels,
                                             VkPipelineRenderingCreateInfo renderingInfo,
                                             const VkSpecializationInfo* pSpecializationInfo = nullptr,
                                             VkPipelineCache pipelineCache = VK_NULL_HANDLE)
 {
+    PSODescVulkanState state{};
+    BuildPSODescVulkanState(psoDesc, {}, state);
+
+    if (renderingInfo.sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO &&
+        psoDesc.blendState.attachmentCount != renderingInfo.colorAttachmentCount)
+    {
+        throw std::runtime_error("PSODesc::blendState.attachmentCount (" +
+                                 std::to_string(psoDesc.blendState.attachmentCount) +
+                                 ") does not match VkPipelineRenderingCreateInfo::colorAttachmentCount (" +
+                                 std::to_string(renderingInfo.colorAttachmentCount) + ").");
+    }
+
     // Create pipeline
     PipelineStateBuilder psoBuilder;
-
-    InputAssemblyStateCIBuilder iaBuilder;
-    iaBuilder.setPrimitiveRestartEnabled(psoDesc.inputAssembly.primitiveRestart)
-        .setTopology(ToVkInputAssembly(psoDesc.inputAssembly.topology));
-
-    RasterizationStateCIBuilder rsBuilder;
-    rsBuilder.SetCullMode(ToVkCullMode(psoDesc.rasterState.cullMode))
-        .SetPolygonMode(ToVkPolygonMode(psoDesc.rasterState.fillMode))
-        .SetFrontFace(ToVkFrontFace(psoDesc.rasterState.frontFace))
-        .SetDepthClampEnable(psoDesc.rasterState.depthClamp);
-    //.SetDepthBiasEnable(psoDesc.rasterState.depthBias)
-    //.SetDepthBiasConstantFactor(static_cast<float>(psoDesc.rasterState.depthBiasConstant))
-    //.SetDepthBiasSlopeFactor(psoDesc.rasterState.depthBiasSlope);
-
-    MultisampleStateCIBuilder msBuilder;
-
-    BlendStateCIBuilder blendBuilder;
-    for (uint32_t i = 0; i < psoDesc.blendState.attachmentCount; ++i)
-    {
-        const ColorBlendAttachment& srcAttachment = psoDesc.blendState.attachments[i];
-        VkPipelineColorBlendAttachmentState dstAttachment{};
-        dstAttachment.blendEnable = srcAttachment.blendEnable ? VK_TRUE : VK_FALSE;
-        dstAttachment.srcColorBlendFactor = ToVkBlendFactor(srcAttachment.srcColor);
-        dstAttachment.dstColorBlendFactor = ToVkBlendFactor(srcAttachment.dstColor);
-        dstAttachment.colorBlendOp = ToVkBlendOp(srcAttachment.colorOp);
-        dstAttachment.srcAlphaBlendFactor = ToVkBlendFactor(srcAttachment.srcAlpha);
-        dstAttachment.dstAlphaBlendFactor = ToVkBlendFactor(srcAttachment.dstAlpha);
-        dstAttachment.alphaBlendOp = ToVkBlendOp(srcAttachment.alphaOp);
-        dstAttachment.colorWriteMask = srcAttachment.colorWriteMask;
-        blendBuilder.AddAttachment(dstAttachment);
-    }
-    DepthStencilCIBuilder depthStencilBuilder;
-    depthStencilBuilder.setDepthTestEnabled(psoDesc.depthStencilState.depthTestEnable)
-        .setDepthWriteEnabled(psoDesc.depthStencilState.depthWriteEnable)
-        .setDepthCompareOp(ToVkCompareOp(psoDesc.depthStencilState.depthCompare));
-
     std::vector<VkDynamicState> dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-
-    // Total by construction: an out-of-range value throws here, naming the type and the value, instead of leaving
-    // both vectors empty and building a pipeline with no vertex input (#178).
-    const VertexInputLayout layout = ToVertexLayout(psoDesc.vertexType);
-    const std::vector<VkVertexInputBindingDescription> indexDescs{layout.binding};
-    const std::vector<VkVertexInputAttributeDescription> attributeDescs = layout.attributes;
-    psoBuilder.setVertextInfo(indexDescs, attributeDescs);
 
     psoBuilder.setDescriptorHeap();
     VkPipeline pipeline = psoBuilder.setShaderModules(shaderModuels, pSpecializationInfo)
-                              .setAssembly(iaBuilder.Build())
+                              .setVertexInput(state.vertexInput)
+                              .setAssembly(state.inputAssembly)
                               .setDynamicStates(dynamicStates)
-                              .setRasterizer(rsBuilder.Build())
-                              .setMSAA(msBuilder.Build())
-                              .setColorBlending(blendBuilder.Build())
-                              .setDepthStencil(depthStencilBuilder.Build())
+                              .setRasterizer(state.rasterization)
+                              .setMSAA(state.multisample)
+                              .setColorBlending(state.colorBlending)
+                              .setDepthStencil(state.depthStencil)
                               .setRenderingCreateInfo(renderingInfo)
                               .Build(vkDevice, pipelineCache);
     return pipeline;
