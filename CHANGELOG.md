@@ -219,6 +219,12 @@ commit that deprecated it (#87).
 
 ### Removed
 
+- **Breaking: the unused pipeline builders from `PipelineStateBuilder.h`.** `ComputePipelineBuilder`,
+  `ViewportBuilder` and `RenderPassBeginInfoBuilder` had no in-tree or first-party caller, and the
+  `VertexBuffer` forward declaration named no declared type; all four leave the installed header.
+  `IBuilder<T>` and `InfoBuilder<T>` stay because the active state builders derive from them, as do
+  `PipelineStateBuilder`, `RayTracingPipelineBuilder` and the `*CIBuilder` state builders. No call
+  site in `muyo-renderer` or `muyo-llm` named the removed types (#353).
 - **Breaking: the process-wide device and allocator globals, and the convenience APIs built on them.**
   `muyo_device` no longer has a process-wide `VkRenderDevice` or `VkMemoryAllocator`: `GetRenderDevice()`
   and `GetMemoryAllocator()` are removed, along with the singleton-only
@@ -309,9 +315,8 @@ commit that deprecated it (#87).
   pipeline, so its PSODesc is a no-op and is not checked (#357).
 - **Device pipeline builders enforced caller contracts with `assert` or not at all.**
   `PipelineStateBuilder::setShaderModules` now throws `std::invalid_argument` unless exactly two
-  modules are passed; `ComputePipelineBuilder::AddShaderModule` rejects a non-compute stage;
-  `PipelineStateBuilder::Build` default-initializes its layout to `VK_NULL_HANDLE` and throws
-  `std::runtime_error` when neither a layout nor the heap flag was set;
+  modules are passed; `PipelineStateBuilder::Build` default-initializes its layout to
+  `VK_NULL_HANDLE` and throws `std::runtime_error` when neither a layout nor the heap flag was set;
   `RayTracingPipelineBuilder::AddShaderModule` rejects any-hit and intersection stages by name, drops
   its unreachable throw, and computes each group's shader index from the stage list rather than the
   group count (#348, #349, #358).

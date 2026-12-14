@@ -1136,30 +1136,6 @@ The conversion validates the descriptor's caller-supplied values and its optiona
 - `std::runtime_error` — if `psoDesc.blendState.attachmentCount` exceeds [MAX_COLOR_ATTACHMENTS](#namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea), or if the descriptor declares an optional feature that `featureSupport` reports disabled; the message names the node, field and feature when applicable.
 - `std::invalid_argument` — if a rasterization, depth/stencil or blend enumerator, a stencil operation, `psoDesc.multisampleState.sampleCount` or `psoDesc.multisampleState.minSampleShading` is not valid (the last must be finite and in [0, 1]); the message is prefixed with the node name when `nodeName` is not empty.
 
-<a id="namespacemuyo11rendergraph1adc4fe08ac1014de98a925fc8c95ae06a"></a>
-### `VkPipeline Muyo::RenderGraph::CreatePipelineFromPSODesc(const PSODesc &psoDesc, VkDevice vkDevice, const std::vector<VkShaderModule> &shaderModuels, VkPipelineRenderingCreateInfo renderingInfo, const VkSpecializationInfo *pSpecializationInfo=nullptr, VkPipelineCache pipelineCache=VK_NULL_HANDLE, const PSODescFeatureSupport &featureSupport={})`
-
-Build a graphics pipeline from a [PSODesc](#structmuyo11rendergraph11psodesc) using dynamic rendering.
-
-| Parameter | Description |
-| --- | --- |
-| `psoDesc` | Pipeline state. |
-| `vkDevice` | Logical device. |
-| `shaderModuels` | Vertex shader module followed by the fragment shader module. |
-| `renderingInfo` | Dynamic-rendering attachment formats. |
-| `pSpecializationInfo` | Values for the shaders' specialization constants, applied to both stages, or nullptr. Entries naming a constant a stage does not declare are ignored by Vulkan, so one map can serve both. |
-| `pipelineCache` | Optional driver pipeline cache to record this pipeline in, or `VK_NULL_HANDLE`. It is the caller's cache; this function neither keeps nor destroys it. |
-| `featureSupport` | Optional device features available for this pipeline; see [PSODescFeatureSupport](#structmuyo11rendergraph11psodescfeaturesupport). Defaults to none enabled, so a descriptor that needs an optional feature is rejected unless the caller reports it; the graph fills this from [VkRenderDevice](RenderDevice-api.md#classmuyo11vkrenderdevice). |
-
-**Returns** — The created pipeline (caller owns it). Always created with VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT and `layout = VK_NULL_HANDLE` (B1b).
-
-**Throws**
-
-- `std::runtime_error` — if `psoDesc.blendState.attachmentCount` exceeds [MAX_COLOR_ATTACHMENTS](#namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea), or differs from `renderingInfo.colorAttachmentCount` when `renderingInfo` is a `VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO` (the dynamic-rendering pipeline requires the two to match), or if the descriptor declares an optional feature `featureSupport` reports disabled.
-- `std::invalid_argument` — if `psoDesc` has a value outside a conversion table, `sampleCount` is not 1, 2, 4, 8, 16, 32 or 64, `minSampleShading` is not finite or outside [0, 1], or `shaderModuels` does not hold exactly two modules.
-
-**Note** — Aborts via [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511) if `vkCreateGraphicsPipelines` returns a result other than `VK_SUCCESS`.
-
 <a id="namespacemuyo1a8645ad062527c1de7560040baff898f0"></a>
 ### `VkShaderModule Muyo::CreateShaderModule(VkDevice device, const std::vector<char> &code)`
 
@@ -1194,6 +1170,30 @@ Opens the file in binary mode and returns its whole content as `char`s. The size
 - `std::runtime_error` — if the file cannot be opened; the message names the path.
 
 See also: [ReadSpirvFile](#namespacemuyo1a98615242afb7dc1685e77028f6144dc4)
+
+<a id="namespacemuyo11rendergraph1adc4fe08ac1014de98a925fc8c95ae06a"></a>
+### `VkPipeline Muyo::RenderGraph::CreatePipelineFromPSODesc(const PSODesc &psoDesc, VkDevice vkDevice, const std::vector<VkShaderModule> &shaderModuels, VkPipelineRenderingCreateInfo renderingInfo, const VkSpecializationInfo *pSpecializationInfo=nullptr, VkPipelineCache pipelineCache=VK_NULL_HANDLE, const PSODescFeatureSupport &featureSupport={})`
+
+Build a graphics pipeline from a [PSODesc](#structmuyo11rendergraph11psodesc) using dynamic rendering.
+
+| Parameter | Description |
+| --- | --- |
+| `psoDesc` | Pipeline state. |
+| `vkDevice` | Logical device. |
+| `shaderModuels` | Vertex shader module followed by the fragment shader module. |
+| `renderingInfo` | Dynamic-rendering attachment formats. |
+| `pSpecializationInfo` | Values for the shaders' specialization constants, applied to both stages, or nullptr. Entries naming a constant a stage does not declare are ignored by Vulkan, so one map can serve both. |
+| `pipelineCache` | Optional driver pipeline cache to record this pipeline in, or `VK_NULL_HANDLE`. It is the caller's cache; this function neither keeps nor destroys it. |
+| `featureSupport` | Optional device features available for this pipeline; see [PSODescFeatureSupport](#structmuyo11rendergraph11psodescfeaturesupport). Defaults to none enabled, so a descriptor that needs an optional feature is rejected unless the caller reports it; the graph fills this from [VkRenderDevice](RenderDevice-api.md#classmuyo11vkrenderdevice). |
+
+**Returns** — The created pipeline (caller owns it). Always created with VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT and `layout = VK_NULL_HANDLE` (B1b).
+
+**Throws**
+
+- `std::runtime_error` — if `psoDesc.blendState.attachmentCount` exceeds [MAX_COLOR_ATTACHMENTS](#namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea), or differs from `renderingInfo.colorAttachmentCount` when `renderingInfo` is a `VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO` (the dynamic-rendering pipeline requires the two to match), or if the descriptor declares an optional feature `featureSupport` reports disabled.
+- `std::invalid_argument` — if `psoDesc` has a value outside a conversion table, `sampleCount` is not 1, 2, 4, 8, 16, 32 or 64, `minSampleShading` is not finite or outside [0, 1], or `shaderModuels` does not hold exactly two modules.
+
+**Note** — Aborts via [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511) if `vkCreateGraphicsPipelines` returns a result other than `VK_SUCCESS`.
 
 
 <a id="muyoversion8h"></a>

@@ -218,27 +218,6 @@ VkPipeline PipelineStateBuilder::Build(VkDevice device, VkPipelineCache pipeline
     VK_ASSERT(vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineInfo, nullptr, &res));
     return res;
 }
-// Helper function
-ComputePipelineBuilder& ComputePipelineBuilder::AddShaderModule(const VkShaderModule& shaderModule,
-                                                                VkShaderStageFlagBits shaderStage)
-{
-    // only a single stage for compute pipeline
-    if (shaderStage != VK_SHADER_STAGE_COMPUTE_BIT)
-    {
-        throw std::invalid_argument(
-            "ComputePipelineBuilder::AddShaderModule expects VK_SHADER_STAGE_COMPUTE_BIT, "
-            "but got stage value " +
-            std::to_string(static_cast<int>(shaderStage)) + ".");
-    }
-
-    m_shaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    m_shaderStageInfo.stage = shaderStage;
-    m_shaderStageInfo.module = shaderModule;
-    m_shaderStageInfo.pName = "main";
-    m_info.stage = m_shaderStageInfo;
-
-    return *this;
-}
 RayTracingPipelineBuilder& RayTracingPipelineBuilder::AddShaderModule(const VkShaderModule& shaderModule,
                                                                       VkShaderStageFlagBits shaderStage)
 {

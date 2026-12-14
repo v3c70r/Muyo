@@ -12,7 +12,7 @@ Coverage is enforced: `docs/check_api_coverage.py` fails the build when a public
 | --- | --- |
 | [`Debug.h`](#debug8h) | Error reporting for the device layer (`VK_ASSERT`, `FatalError`, `FatalAbort`), the `VK_EXT_debug_utils` messenger, object naming and labels, and the validation layer and extension names (device layer). |
 | [`DescriptorHeapService.h`](#descriptorheapservice8h) | `DescriptorSlot` and `DescriptorHeapService`: descriptor heap allocation, writes and lifetime (device layer). |
-| [`PipelineStateBuilder.h`](#pipelinestatebuilder8h) | Fluent builders for graphics, compute and ray-tracing pipelines and their state, plus shader module helpers (device layer). |
+| [`PipelineStateBuilder.h`](#pipelinestatebuilder8h) | Fluent builders for graphics and ray-tracing pipeline state, plus shader module helpers (device layer). |
 | [`ResourceBarrier.h`](#resourcebarrier8h) | The `IResourceBarrier` interface and its `ImageResourceBarrier` image layout transition (device layer). |
 | [`ShaderReflection.h`](#shaderreflection8h) | The result of SPIR-V reflection: descriptor bindings, push constants, IO variables, entry points and specialization constants (device layer). |
 | [`ShaderReflectionFetcher.h`](#shaderreflectionfetcher8h) | Reflection of one SPIR-V module and the merge of several stages' reflections, plus the SPIR-V file reader (device layer). |
@@ -116,7 +116,7 @@ Holds the region capacities and the number of in-flight executions a [Descriptor
 <a id="pipelinestatebuilder8h"></a>
 ## `PipelineStateBuilder.h`
 
-Fluent builders for graphics, compute and ray-tracing pipelines and their state, plus shader module helpers (device layer).
+Fluent builders for graphics and ray-tracing pipeline state, plus shader module helpers (device layer).
 
 <a id="classmuyo11pipelinestatebuilder"></a>
 ### `class Muyo::PipelineStateBuilder`
@@ -177,19 +177,6 @@ Holds the struct in `m_info`, value-initialised, for the concrete builder's cons
 | --- | --- |
 | <a id="classmuyo11infobuilder1af261974ba0b77bd79c4242e7436405a8"></a> `T Muyo::InfoBuilder<T>::Build() const override` | Returns the accumulated info.<br><br>Returns: The accumulated info, by value. |
 
-<a id="classmuyo11computepipelinebuilder"></a>
-### `class Muyo::ComputePipelineBuilder`
-
-Builder for a `VkComputePipelineCreateInfo`: one compute stage and a pipeline layout.
-
-The constructor sets `sType` and clears `pNext`; every other field starts zeroed, so the layout is `VK_NULL_HANDLE` until [SetPipelineLayout](#classmuyo11computepipelinebuilder1aea27cf9c734f44b807b6b7f782f83e07) sets it. No in-tree caller: the graph builds its pipelines from `PSODesc` through [PipelineStateBuilder](#classmuyo11pipelinestatebuilder) and the state builders it names.
-
-| Member | Description |
-| --- | --- |
-| <a id="classmuyo11computepipelinebuilder1acaf75bf0d4e4e5ff04d01f1b314458ad"></a> `ComputePipelineBuilder()` | Zeroes the create info, then sets its `sType` and clears `pNext`. |
-| <a id="classmuyo11computepipelinebuilder1aea27cf9c734f44b807b6b7f782f83e07"></a> `ComputePipelineBuilder & SetPipelineLayout(VkPipelineLayout layout)` | Sets the pipeline layout the compute pipeline is created with.<br><br>Parameters: `layout` - Layout the pipeline is created with; the caller owns it.<br><br>Returns: `*this`, for chaining. |
-| <a id="classmuyo11computepipelinebuilder1ac1b491bc4da227d04c67d473483fdcc0"></a> `ComputePipelineBuilder & AddShaderModule(const VkShaderModule &shaderModule, VkShaderStageFlagBits shaderStage=VK_SHADER_STAGE_COMPUTE_BIT)` | Sets the compute stage from a shader module, replacing any stage set before.<br><br>The entry point is `main`.<br><br>Parameters: `shaderModule` - Module for the stage; the caller owns it.; `shaderStage` - Stage the module implements. Defaults to `VK_SHADER_STAGE_COMPUTE_BIT`.<br><br>Returns: `*this`, for chaining.<br><br>Throws: `std::invalid_argument` - if `shaderStage` is not `VK_SHADER_STAGE_COMPUTE_BIT`. |
-
 <a id="classmuyo11raytracingpipelinebuilder"></a>
 ### `class Muyo::RayTracingPipelineBuilder`
 
@@ -205,21 +192,6 @@ The constructor sets `sType` and clears `pNext` and the base pipeline fields; th
 | <a id="classmuyo11raytracingpipelinebuilder1a8c132bfaf2049134350a920d509c0bc9"></a> `RayTracingPipelineBuilder & SetPipelineLayout(VkPipelineLayout layout)` | Sets the pipeline layout the ray-tracing pipeline is created with.<br><br>Parameters: `layout` - Layout the pipeline is created with; the caller owns it.<br><br>Returns: `*this`, for chaining. |
 | <a id="classmuyo11raytracingpipelinebuilder1ab44321695ebf654bd663bf0f167f3898"></a> `std::vector<VkPipelineShaderStageCreateInfo> GetShaderStageInfos() const` | Returns a copy of the shader stages added so far.<br><br>Returns: The stage descriptions, in the order they were added. |
 | <a id="classmuyo11raytracingpipelinebuilder1afc263bb9abf842f3634767ccab81a764"></a> `std::vector<VkRayTracingShaderGroupCreateInfoKHR> GetShaderGroupInfos() const` | Returns a copy of the shader groups added so far.<br><br>Returns: The group descriptions, in the order they were added. |
-
-<a id="classmuyo11viewportbuilder"></a>
-### `class Muyo::ViewportBuilder`
-
-Builder for a `VkViewport`: position, size and depth range.
-
-The viewport starts at the origin, with zero width and height and a depth range of 0 to 1. No in-tree caller: the graph builds its pipelines from `PSODesc` through [PipelineStateBuilder](#classmuyo11pipelinestatebuilder) and the state builders it names.
-
-| Member | Description |
-| --- | --- |
-| <a id="classmuyo11viewportbuilder1a09bb42777bfcf475483903ef0208566b"></a> `ViewportBuilder()` | Sets the viewport to the origin, zero size and a depth range of 0 to 1. |
-| <a id="classmuyo11viewportbuilder1a2de1a18c4cfeb3a12f8c0f093684c757"></a> `ViewportBuilder & setXY(float x, float y)` | Sets the viewport's position.<br><br>Parameters: `x` - Horizontal offset of the viewport.; `y` - Vertical offset of the viewport.<br><br>Returns: `*this`, for chaining. |
-| <a id="classmuyo11viewportbuilder1a4c8a2565e327204ef7257cf133c60cd4"></a> `ViewportBuilder & setWH(float w, float h)` | Sets the viewport's width and height.<br><br>Parameters: `w` - Width.; `h` - Height.<br><br>Returns: `*this`, for chaining. |
-| <a id="classmuyo11viewportbuilder1a2c86ed158e5b93dc269b149c940087e4"></a> `ViewportBuilder & setWH(VkExtent2D wh)` | Sets the viewport's width and height from an extent.<br><br>Parameters: `wh` - Extent whose `width` and `height` become the viewport's, converted to `float`.<br><br>Returns: `*this`, for chaining. |
-| <a id="classmuyo11viewportbuilder1afe7372e6cd5cfb48acb493b793647558"></a> `ViewportBuilder & setMinMaxDepth(float minDepth, float maxDepth)` | Sets the viewport's depth range.<br><br>Parameters: `minDepth` - Smallest depth value the viewport maps to.; `maxDepth` - Largest depth value the viewport maps to.<br><br>Returns: `*this`, for chaining. |
 
 <a id="classmuyo11rasterizationstatecibuilder"></a>
 ### `class Muyo::RasterizationStateCIBuilder`
@@ -295,22 +267,6 @@ Defaults: depth test and depth writes on with `VK_COMPARE_OP_LESS_OR_EQUAL`, dep
 | <a id="classmuyo11depthstencilcibuilder1abb39c1b4434db7820648dcfbeb8cfd87"></a> `DepthStencilCIBuilder & setStencilTestEnabled(bool isEnabled)` | Enables or disables the stencil test.<br><br>Parameters: `isEnabled` - True to set `stencilTestEnable`; false to clear it.<br><br>Returns: `*this`, for chaining. |
 | <a id="classmuyo11depthstencilcibuilder1acdd1614bcb2f42f969f008068075ac34"></a> `DepthStencilCIBuilder & setFrontStencil(const VkStencilOpState &stencil)` | Sets the front-face stencil operations, compare operation and masks.<br><br>Parameters: `stencil` - Front-face stencil state.<br><br>Returns: `*this`, for chaining. |
 | <a id="classmuyo11depthstencilcibuilder1a84675093a881dc22323a8008060b466c"></a> `DepthStencilCIBuilder & setBackStencil(const VkStencilOpState &stencil)` | Sets the back-face stencil operations, compare operation and masks.<br><br>Parameters: `stencil` - Back-face stencil state.<br><br>Returns: `*this`, for chaining. |
-
-<a id="classmuyo11renderpassbegininfobuilder"></a>
-### `class Muyo::RenderPassBeginInfoBuilder`
-
-Builder for a `VkRenderPassBeginInfo`: render pass, framebuffer, render area and clear values.
-
-The constructor sets `sType`; every other field starts zeroed, so the render pass and the framebuffer are null handles and there are no clear values. No in-tree caller: the graph builds its pipelines from `PSODesc` through [PipelineStateBuilder](#classmuyo11pipelinestatebuilder) and the state builders it names.
-
-| Member | Description |
-| --- | --- |
-| <a id="classmuyo11renderpassbegininfobuilder1a4992f5f29751a23f29285b6108528879"></a> `RenderPassBeginInfoBuilder()` | Sets the create info's `sType` and leaves every other field zeroed. |
-| <a id="classmuyo11renderpassbegininfobuilder1a996826e8ee5cf6b0ba8b5dc59f7c8f3c"></a> `RenderPassBeginInfoBuilder & setRenderPass(VkRenderPass renderPass)` | Sets the render pass to begin.<br><br>Parameters: `renderPass` - Render pass to begin.<br><br>Returns: `*this`, for chaining. |
-| <a id="classmuyo11renderpassbegininfobuilder1a44e3e4df7e02ea382ca1e53ffd374507"></a> `RenderPassBeginInfoBuilder & setRenderArea(VkRect2D renderArea)` | Sets the render area.<br><br>Parameters: `renderArea` - Render area, as offset and extent.<br><br>Returns: `*this`, for chaining. |
-| <a id="classmuyo11renderpassbegininfobuilder1a29f4e7f92d3105ecf9a5df5e889a6c5e"></a> `RenderPassBeginInfoBuilder & setRenderArea(VkExtent2D WH)` | Sets the render area from an extent, at offset (0, 0).<br><br>Parameters: `WH` - Extent of the render area; the offset becomes (0, 0).<br><br>Returns: `*this`, for chaining. |
-| <a id="classmuyo11renderpassbegininfobuilder1ae1971af936f619be20937c968ac18a14"></a> `RenderPassBeginInfoBuilder & setClearValues(const std::vector<VkClearValue> &values)` | Sets the clear values from the caller's vector without copying it.<br><br>Parameters: `values` - Clear values, in attachment order. The info keeps a pointer to the vector's data, so the vector must outlive every use of the info [Build](#classmuyo11infobuilder1af261974ba0b77bd79c4242e7436405a8) returns.<br><br>Returns: `*this`, for chaining. |
-| <a id="classmuyo11renderpassbegininfobuilder1a15c91c10032c605ce20ee86b0b5f87d9"></a> `RenderPassBeginInfoBuilder & setFramebuffer(VkFramebuffer fb)` | Sets the framebuffer to render into.<br><br>Parameters: `fb` - Framebuffer to begin the render pass in.<br><br>Returns: `*this`, for chaining. |
 
 
 <a id="resourcebarrier8h"></a>

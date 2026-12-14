@@ -1,6 +1,6 @@
 /// @file
-/// @brief Fluent builders for graphics, compute and ray-tracing pipelines and their state, plus shader
-///        module helpers (device layer).
+/// @brief Fluent builders for graphics and ray-tracing pipeline state, plus shader module helpers
+///        (device layer).
 #pragma once
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_core.h>
@@ -14,12 +14,6 @@
 
 namespace Muyo
 {
-// Fluent builder
-/// \cond INTERNAL
-template <typename T>
-class VertexBuffer;
-/// \endcond
-
 /// Fluent builder that accumulates the state of a graphics pipeline and creates it as a `VkPipeline`.
 ///
 /// Each setter stores one piece of state and returns the builder, so calls chain. `Build` assembles a
@@ -244,42 +238,6 @@ protected:
     T m_info = {};
 };
 
-/// Builder for a `VkComputePipelineCreateInfo`: one compute stage and a pipeline layout.
-///
-/// The constructor sets `sType` and clears `pNext`; every other field starts zeroed, so the layout is
-/// `VK_NULL_HANDLE` until `SetPipelineLayout` sets it. No in-tree caller: the graph builds its
-/// pipelines from `PSODesc` through `PipelineStateBuilder` and the state builders it names.
-class ComputePipelineBuilder : public InfoBuilder<VkComputePipelineCreateInfo>
-{
-public:
-    /// Zeroes the create info, then sets its `sType` and clears `pNext`.
-    ComputePipelineBuilder()
-    {
-        m_info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-        m_info.pNext = nullptr;
-    }
-    /// Sets the pipeline layout the compute pipeline is created with.
-    /// @param layout Layout the pipeline is created with; the caller owns it.
-    /// @return `*this`, for chaining.
-    ComputePipelineBuilder& SetPipelineLayout(VkPipelineLayout layout)
-    {
-        m_info.layout = layout;
-        return *this;
-    }
-    /// Sets the compute stage from a shader module, replacing any stage set before.
-    ///
-    /// The entry point is `main`.
-    /// @param shaderModule Module for the stage; the caller owns it.
-    /// @param shaderStage Stage the module implements. Defaults to `VK_SHADER_STAGE_COMPUTE_BIT`.
-    /// @return `*this`, for chaining.
-    /// @throws std::invalid_argument if `shaderStage` is not `VK_SHADER_STAGE_COMPUTE_BIT`.
-    ComputePipelineBuilder& AddShaderModule(const VkShaderModule& shaderModule,
-                                            VkShaderStageFlagBits shaderStage = VK_SHADER_STAGE_COMPUTE_BIT);
-
-private:
-    VkPipelineShaderStageCreateInfo m_shaderStageInfo = {};
-};
-
 /// Builder for a `VkRayTracingPipelineCreateInfoKHR`: shader stages with their shader groups, the
 /// recursion depth and the pipeline layout.
 ///
@@ -342,67 +300,6 @@ public:
 private:
     std::vector<VkPipelineShaderStageCreateInfo> m_vShaderStageInfos;
     std::vector<VkRayTracingShaderGroupCreateInfoKHR> m_vRTShaderGroupInfos;
-};
-
-/// Builder for a `VkViewport`: position, size and depth range.
-///
-/// The viewport starts at the origin, with zero width and height and a depth range of 0 to 1. No
-/// in-tree caller: the graph builds its pipelines from `PSODesc` through `PipelineStateBuilder` and
-/// the state builders it names.
-class ViewportBuilder : public InfoBuilder<VkViewport>
-{
-public:
-    /// Sets the viewport to the origin, zero size and a depth range of 0 to 1.
-    ViewportBuilder()
-    {
-        m_info.x = 0.0;
-        m_info.y = 0.0;
-        m_info.width = 0.0;
-        m_info.height = 0.0;
-        m_info.minDepth = 0.0;
-        m_info.maxDepth = 1.0;
-    }
-    /// Sets the viewport's position.
-    /// @param x Horizontal offset of the viewport.
-    /// @param y Vertical offset of the viewport.
-    /// @return `*this`, for chaining.
-    ViewportBuilder& setXY(float x, float y)
-    {
-        m_info.x = x;
-        m_info.y = y;
-        return *this;
-    }
-    /// Sets the viewport's width and height.
-    /// @param w Width.
-    /// @param h Height.
-    /// @return `*this`, for chaining.
-    ViewportBuilder& setWH(float w, float h)
-    {
-        m_info.width = w;
-        m_info.height = h;
-        return *this;
-    }
-
-    /// Sets the viewport's width and height from an extent.
-    /// @param wh Extent whose `width` and `height` become the viewport's, converted to `float`.
-    /// @return `*this`, for chaining.
-    ViewportBuilder& setWH(VkExtent2D wh)
-    {
-        m_info.width = (float)wh.width;
-        m_info.height = (float)wh.height;
-        return *this;
-    }
-
-    /// Sets the viewport's depth range.
-    /// @param minDepth Smallest depth value the viewport maps to.
-    /// @param maxDepth Largest depth value the viewport maps to.
-    /// @return `*this`, for chaining.
-    ViewportBuilder& setMinMaxDepth(float minDepth, float maxDepth)
-    {
-        m_info.minDepth = minDepth;
-        m_info.maxDepth = maxDepth;
-        return *this;
-    }
 };
 
 /// Builder for a `VkPipelineRasterizationStateCreateInfo` with fixed defaults and seven setters.
@@ -703,62 +600,6 @@ public:
     DepthStencilCIBuilder& setBackStencil(const VkStencilOpState& stencil)
     {
         m_info.back = stencil;
-        return *this;
-    }
-};
-
-/// Builder for a `VkRenderPassBeginInfo`: render pass, framebuffer, render area and clear values.
-///
-/// The constructor sets `sType`; every other field starts zeroed, so the render pass and the
-/// framebuffer are null handles and there are no clear values. No in-tree caller: the graph builds
-/// its pipelines from `PSODesc` through `PipelineStateBuilder` and the state builders it names.
-class RenderPassBeginInfoBuilder : public InfoBuilder<VkRenderPassBeginInfo>
-{
-public:
-    /// Sets the create info's `sType` and leaves every other field zeroed.
-    RenderPassBeginInfoBuilder() { m_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO; }
-    /// Sets the render pass to begin.
-    /// @param renderPass Render pass to begin.
-    /// @return `*this`, for chaining.
-    RenderPassBeginInfoBuilder& setRenderPass(VkRenderPass renderPass)
-    {
-        m_info.renderPass = renderPass;
-        return *this;
-    }
-    /// Sets the render area.
-    /// @param renderArea Render area, as offset and extent.
-    /// @return `*this`, for chaining.
-    RenderPassBeginInfoBuilder& setRenderArea(VkRect2D renderArea)
-    {
-        m_info.renderArea = renderArea;
-        return *this;
-    }
-    /// Sets the render area from an extent, at offset (0, 0).
-    /// @param WH Extent of the render area; the offset becomes (0, 0).
-    /// @return `*this`, for chaining.
-    RenderPassBeginInfoBuilder& setRenderArea(VkExtent2D WH)
-    {
-        m_info.renderArea.offset.x = 0;
-        m_info.renderArea.offset.y = 0;
-        m_info.renderArea.extent = WH;
-        return *this;
-    }
-    /// Sets the clear values from the caller's vector without copying it.
-    /// @param values Clear values, in attachment order. The info keeps a pointer to the vector's data,
-    ///        so the vector must outlive every use of the info `Build` returns.
-    /// @return `*this`, for chaining.
-    RenderPassBeginInfoBuilder& setClearValues(const std::vector<VkClearValue>& values)
-    {
-        m_info.clearValueCount = static_cast<uint32_t>(values.size());
-        m_info.pClearValues = values.data();
-        return *this;
-    }
-    /// Sets the framebuffer to render into.
-    /// @param fb Framebuffer to begin the render pass in.
-    /// @return `*this`, for chaining.
-    RenderPassBeginInfoBuilder& setFramebuffer(VkFramebuffer fb)
-    {
-        m_info.framebuffer = fb;
         return *this;
     }
 };
