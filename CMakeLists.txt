@@ -508,6 +508,7 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(Catch2)
 add_executable(tests
     src/tests/CaptureToolTest.cpp
+    src/tests/DescriptorHeapServiceTest.cpp
     src/tests/ErrorReportingTests.cpp
     src/tests/PSODescTest.cpp
     src/tests/RenderGraphLaneLayoutTest.cpp
@@ -528,6 +529,7 @@ include(Catch)
 # issue #272's "`muyo_rg` builds and its tests run without linking the engine" as an executable rather than
 # a claim: a reintroduced engine dependency fails this link.
 add_executable(rg_tests
+    src/tests/RenderGraphHeapTests.cpp
     src/tests/RenderGraphStandaloneTests.cpp
     src/tests/MuyoVersionTest.cpp)
 target_include_directories(rg_tests PRIVATE ${catch2_SOURCE_DIR}/src)

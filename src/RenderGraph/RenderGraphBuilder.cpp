@@ -66,6 +66,16 @@ std::string HeapIndexKey(const Muyo::RenderGraph::ResourceHandle& handle, Muyo::
 {
     return handle + "#" + std::to_string(static_cast<uint32_t>(usage));
 }
+
+/// @param usage A resource use's semantic role.
+/// @return True when the role is bound through a descriptor-heap buffer descriptor.
+bool IsHeapBufferUsage(Muyo::RenderGraph::ResourceUsage usage)
+{
+    return usage == Muyo::RenderGraph::ResourceUsage::STORAGE_BUFFER ||
+           usage == Muyo::RenderGraph::ResourceUsage::UNIFORM_BUFFER ||
+           usage == Muyo::RenderGraph::ResourceUsage::DRAW_COMMAND_BUFFER;
+}
+
 bool IsDepthFormat(VkFormat format)
 {
     switch (format)
@@ -270,8 +280,10 @@ struct RenderGraphBuilder::Impl
     /// arenas it already has still match before it destroys anything.
     struct TransientPlanInput
     {
-        ResourceHandle handle;                ///< Declaration handle.
-        const ResourceDesc* pDesc = nullptr;  ///< Its declaration; points into the registry.
+        ResourceHandle handle;  ///< Declaration handle.
+        /// Effective declaration: a graph-owned buffer the heap binds carries
+        /// `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT` here even when the caller did not declare it (#337).
+        ResourceDesc desc;
         TransientLiveRange liveRange;         ///< First/last execution-order use.
         uint64_t sharingDomain = 0;           ///< Queue family, one-based; 0 means no GPU use.
         bool canShareSlot = true;             ///< False when its uses span queue families.
@@ -300,6 +312,24 @@ struct RenderGraphBuilder::Impl
         /// @param key Key to hash.
         /// @return Hash over the descriptor's content.
         std::size_t operator()(const DescriptorKey& key) const;
+    };
+
+    /// Typed descriptor-heap regions the graph binds a resource into. Samplers are not graph-bound.
+    enum class HeapRegion : uint8_t
+    {
+        Image,
+        Buffer,
+        Acceleration,
+        Count,
+    };
+
+    /// One resource use's descriptor identity. Built by one function so `Build()`'s capacity ledger,
+    /// static acquisition and per-execution acquisition agree on what is bound, its key and its region.
+    struct HeapDescriptorSpec
+    {
+        VkDescriptorType type = VK_DESCRIPTOR_TYPE_MAX_ENUM;  ///< Descriptor type to write.
+        DescriptorKey key;                                    ///< Content key for the static cache.
+        HeapRegion region = HeapRegion::Buffer;               ///< Heap region the descriptor lives in.
     };
 
     /// One in-flight slot's complete copy of the graph's transients.
@@ -436,17 +466,6 @@ struct RenderGraphBuilder::Impl
                                      bool bAcquire, const std::vector<ResourceHandle>& handles,
                                      BarrierObserver* pObserver = nullptr);
 
-    // The offset/range to write into VkDescriptorBufferInfo for a buffer binding, validated against
-    // the buffer and this device's alignment limit. Whole buffer when the use declares no range.
-    /// @param nodeName       Node name used in the error.
-    /// @param use            Buffer use to resolve.
-    /// @param buffer         Buffer being bound.
-    /// @param descriptorType Descriptor type, which decides the alignment.
-    /// @return The offset and range to write.
-    std::pair<VkDeviceSize, VkDeviceSize> ResolveBufferRange(const ResourceHandle& nodeName,
-                                                             const ResolvedResourceUse& use, const IGraphBuffer& buffer,
-                                                             VkDescriptorType descriptorType) const;
-
     // Queue routing. `GetQueueKey` (which node runs where) lives with the execution plan in
     // RenderGraphExecutionPlan.h; these resolve a queue key against this device. Submission itself
     // - queues, handover semaphores, waiting - belongs to RenderGraphExecutor.
@@ -518,6 +537,78 @@ struct RenderGraphBuilder::Impl
     /// @return True when the handle is bound per execution (an import, or a graph-owned transient) and
     ///         therefore cannot use a build-time static descriptor.
     bool IsPerExecutionResource(const ResourceHandle& handle) const;
+    /// @param handle Resource handle.
+    /// @return True when the handle names a resource imported through `ImportResource`.
+    bool IsImportedResource(const ResourceHandle& handle) const;
+    /// @param node A declared node.
+    /// @return True when compiling the node loads a shader reflection and therefore binds the heap
+    ///         descriptors its uses declare. A node with no shader gets no pipeline and no descriptors.
+    static bool NodeUsesHeap(const RenderGraphNode& node);
+    /// @param region Heap region.
+    /// @return Lower-case region name used in Build and runtime diagnostics.
+    static const char* HeapRegionName(HeapRegion region);
+    /// @param region Heap region.
+    /// @return `DescriptorHeapService::Config` field naming that region's static capacity.
+    static const char* HeapRegionStaticCapacityField(HeapRegion region);
+    /// @param config  Heap service configuration.
+    /// @param region  Heap region.
+    /// @return Configured static slot capacity for that region.
+    static uint32_t HeapRegionStaticCapacity(const DescriptorHeapService::Config& config, HeapRegion region);
+    /// @param type Descriptor type.
+    /// @return Heap region a descriptor of that type is written to, or nothing for types the graph does
+    ///         not acquire.
+    static std::optional<HeapRegion> HeapRegionOfDescriptorType(VkDescriptorType type);
+    /// @param use  A resource use.
+    /// @param kind The resource's kind.
+    /// @return The region Execute acquires a ring slot in for this use, or nothing when the use binds no
+    ///         heap descriptor (or the kind disagrees).
+    static std::optional<HeapRegion> HeapRegionForUse(const ResolvedResourceUse& use, ResourceKind kind);
+    /// Build the descriptor identity for one use and resource, or nothing when the use binds no heap
+    /// descriptor (or the resource kind disagrees). Shared by Build's capacity ledger, static acquisition
+    /// and per-execution acquisition.
+    /// @param use      A resolved use of a resource.
+    /// @param pResource Resolved resource, or nullptr.
+    /// @return The descriptor type, content key and region, or nothing.
+    std::optional<HeapDescriptorSpec> DescribeHeapDescriptor(const ResolvedResourceUse& use,
+                                                             const IGraphResource* pResource) const;
+    /// Write a descriptor described by `spec` to the heap service.
+    /// @param spec   Descriptor identity from `DescribeHeapDescriptor`.
+    /// @param bRing  True to allocate from the current execution's ring, false for a static slot.
+    /// @return The acquired slot.
+    DescriptorSlot AcquireHeapDescriptor(const HeapDescriptorSpec& spec, bool bRing = false) const;
+    /// Validate one heap-bound buffer use and return its effective range.
+    ///
+    /// Checks the imported-buffer device-address requirement, the declared range against the buffer's size
+    /// and this device's offset alignment, and the range against the device's descriptor range limit. The
+    /// graph neither clamps nor splits a range (#339); the failure names the node, resource, size and limit.
+    /// @param nodeName         Node declaring the use, named in messages.
+    /// @param handle           Resource handle, named in messages.
+    /// @param use              The buffer use.
+    /// @param bufferSize       Size of the buffer the range is checked against.
+    /// @param bufferUsage      Creation usage flags of the buffer when known.
+    /// @param bRequireAddressBit True when the buffer's usage cannot be augmented and must already carry
+    ///                         `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT` (an imported buffer).
+    /// @return Effective offset and size in bytes.
+    std::pair<VkDeviceSize, VkDeviceSize> ValidateHeapBufferUse(const std::string& nodeName,
+                                                                const ResourceHandle& handle,
+                                                                const ResolvedResourceUse& use, uint64_t bufferSize,
+                                                                VkBufferUsageFlags bufferUsage,
+                                                                bool bRequireAddressBit) const;
+    /// Preflight the graph's heap requirements before anything is allocated: graph-owned buffers the heap
+    /// binds are recorded so their allocation gains the device-address bit, imported buffers are required
+    /// to carry it, and every heap-bound buffer range is validated against its buffer and the device's
+    /// descriptor range limits. Fills `m_heapBoundBufferHandles`.
+    /// @param executionOrder Node order, for deterministic first-error reporting.
+    void ValidateHeapBufferRequirements(const std::vector<std::string>& executionOrder);
+    /// Check the per-execution ring requirement against the configured `Config::ringSlots`, naming the
+    /// region, the number needed and the configured capacity. Runs before anything is allocated.
+    /// @param executionOrder Node order.
+    void ValidateHeapRingCapacity(const std::vector<std::string>& executionOrder) const;
+    /// Check the static descriptor requirement (slots already cached plus new descriptors the graph needs)
+    /// against the configured region capacities, naming both counts. Runs after resources are allocated
+    /// and before any static descriptor is acquired.
+    /// @param executionOrder Node order.
+    void ValidateHeapStaticCapacity(const std::vector<std::string>& executionOrder) const;
 
     /// Throw when a node callback returned with a graph-owned transient still host-mapped.
     ///
@@ -585,6 +676,12 @@ struct RenderGraphBuilder::Impl
     VkDevice m_vkDevice = VK_NULL_HANDLE;
     VkDeviceSize m_minUniformBufferOffsetAlignment = 1;
     VkDeviceSize m_minStorageBufferOffsetAlignment = 1;
+    /// Device descriptor-range limits, read once at construction and checked at Build() (#339).
+    VkDeviceSize m_maxUniformBufferRange = 0;
+    VkDeviceSize m_maxStorageBufferRange = 0;
+    /// Graph-owned buffers this build binds through the heap. Their allocation gains
+    /// `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`; the registry keeps the caller's declaration.
+    std::unordered_set<ResourceHandle> m_heapBoundBufferHandles;
     // Owns submission, cross-queue synchronization and waiting. The graph only records.
     RenderGraphExecutor m_executor;
     uint64_t m_nextExecution = 0;                       ///< Execution counter a trace is labelled with.
@@ -676,6 +773,8 @@ void RenderGraphBuilder::Impl::Initialise()
     vkGetPhysicalDeviceProperties(m_services.device->GetPhysicalDevice(), &deviceProperties);
     m_minUniformBufferOffsetAlignment = deviceProperties.limits.minUniformBufferOffsetAlignment;
     m_minStorageBufferOffsetAlignment = deviceProperties.limits.minStorageBufferOffsetAlignment;
+    m_maxUniformBufferRange = deviceProperties.limits.maxUniformBufferRange;
+    m_maxStorageBufferRange = deviceProperties.limits.maxStorageBufferRange;
 }
 
 RenderGraphBuilder::Impl::~Impl()
@@ -775,22 +874,6 @@ const RenderGraphExecutionPlan& RenderGraphBuilder::GetExecutionPlan() const
 std::string RenderGraphBuilder::ToMermaid() const { return m_impl->ToMermaid(); }
 
 std::string RenderGraphBuilder::ToDot() const { return m_impl->ToDot(); }
-
-std::pair<VkDeviceSize, VkDeviceSize> RenderGraphBuilder::Impl::ResolveBufferRange(
-    const ResourceHandle& nodeName, const ResolvedResourceUse& use, const IGraphBuffer& buffer,
-    VkDescriptorType descriptorType) const
-{
-    if (!use.bufferRange.has_value())
-    {
-        return {0, buffer.GetSize()};
-    }
-
-    const bool bUniform = descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
-                          descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-    const VkDeviceSize nAlignment = bUniform ? m_minUniformBufferOffsetAlignment : m_minStorageBufferOffsetAlignment;
-    ValidateBufferRange(nodeName, use.handle, *use.bufferRange, buffer.GetSize(), nAlignment);
-    return {static_cast<VkDeviceSize>(use.bufferRange->offset), static_cast<VkDeviceSize>(use.bufferRange->size)};
-}
 
 namespace
 {
@@ -1077,6 +1160,328 @@ bool RenderGraphBuilder::Impl::IsPerExecutionResource(const ResourceHandle& hand
     return desc != m_resourceDescRegistry.end() && IsAliasedTransient(desc->second);
 }
 
+bool RenderGraphBuilder::Impl::IsImportedResource(const ResourceHandle& handle) const
+{
+    return m_importedResources.find(handle) != m_importedResources.end();
+}
+
+bool RenderGraphBuilder::Impl::NodeUsesHeap(const RenderGraphNode& node)
+{
+    // CompileRenderGraphNode only loads a reflection, creates a pipeline and binds descriptors when at
+    // least one valid shader key resolves. A node with no shader is a no-op and binds nothing.
+    for (const ShaderAssetKey& key : node.shaders)
+    {
+        if (key.IsValid()) return true;
+    }
+    for (const ShaderAssetKey& key : node.rtShaders)
+    {
+        if (key.IsValid()) return true;
+    }
+    return false;
+}
+
+const char* RenderGraphBuilder::Impl::HeapRegionName(HeapRegion region)
+{
+    switch (region)
+    {
+        case HeapRegion::Image:
+            return "image";
+        case HeapRegion::Buffer:
+            return "buffer";
+        case HeapRegion::Acceleration:
+            return "acceleration-structure";
+        case HeapRegion::Count:
+            break;
+    }
+    return "unknown";
+}
+
+const char* RenderGraphBuilder::Impl::HeapRegionStaticCapacityField(HeapRegion region)
+{
+    switch (region)
+    {
+        case HeapRegion::Image:
+            return "imageSlots";
+        case HeapRegion::Buffer:
+            return "bufferSlots";
+        case HeapRegion::Acceleration:
+            return "accelerationSlots";
+        case HeapRegion::Count:
+            break;
+    }
+    return "slots";
+}
+
+uint32_t RenderGraphBuilder::Impl::HeapRegionStaticCapacity(const DescriptorHeapService::Config& config,
+                                                            HeapRegion region)
+{
+    switch (region)
+    {
+        case HeapRegion::Image:
+            return config.imageSlots;
+        case HeapRegion::Buffer:
+            return config.bufferSlots;
+        case HeapRegion::Acceleration:
+            return config.accelerationSlots;
+        case HeapRegion::Count:
+            break;
+    }
+    return 0;
+}
+
+std::optional<RenderGraphBuilder::Impl::HeapRegion> RenderGraphBuilder::Impl::HeapRegionOfDescriptorType(
+    VkDescriptorType type)
+{
+    switch (type)
+    {
+        case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+        case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+            return HeapRegion::Image;
+        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+            return HeapRegion::Buffer;
+        case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
+            return HeapRegion::Acceleration;
+        default:
+            return std::nullopt;
+    }
+}
+
+std::optional<RenderGraphBuilder::Impl::HeapRegion> RenderGraphBuilder::Impl::HeapRegionForUse(
+    const ResolvedResourceUse& use, ResourceKind kind)
+{
+    switch (use.usage)
+    {
+        case ResourceUsage::SAMPLED:
+        case ResourceUsage::STORAGE_IMAGE:
+            if (kind == ResourceKind::IMAGE) return HeapRegion::Image;
+            return std::nullopt;
+        case ResourceUsage::STORAGE_BUFFER:
+        case ResourceUsage::UNIFORM_BUFFER:
+        case ResourceUsage::DRAW_COMMAND_BUFFER:
+            if (kind == ResourceKind::BUFFER) return HeapRegion::Buffer;
+            return std::nullopt;
+        case ResourceUsage::ACCEL_STRUCTURE:
+            if (kind == ResourceKind::ACCELERATION_STRUCTURE) return HeapRegion::Acceleration;
+            return std::nullopt;
+        default:
+            return std::nullopt;
+    }
+}
+
+std::optional<RenderGraphBuilder::Impl::HeapDescriptorSpec> RenderGraphBuilder::Impl::DescribeHeapDescriptor(
+    const ResolvedResourceUse& use, const IGraphResource* pResource) const
+{
+    if (pResource == nullptr) return std::nullopt;
+    const std::optional<HeapRegion> region = HeapRegionForUse(use, pResource->GetResourceKind());
+    if (!region.has_value()) return std::nullopt;
+
+    HeapDescriptorSpec spec;
+    spec.region = *region;
+    switch (*region)
+    {
+        case HeapRegion::Image:
+        {
+            const auto* pImage = static_cast<const IGraphImage*>(pResource);
+            spec.type = use.usage == ResourceUsage::SAMPLED ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
+                                                            : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            spec.key.type = spec.type;
+            spec.key.layout = use.usage == ResourceUsage::SAMPLED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                                                  : VK_IMAGE_LAYOUT_GENERAL;
+            spec.key.view = pImage->GetImageViewCreateInfo();
+            break;
+        }
+        case HeapRegion::Buffer:
+        {
+            const auto* pBuffer = static_cast<const IGraphBuffer*>(pResource);
+            VkDeviceSize offset = 0;
+            VkDeviceSize size = pBuffer->GetSize();
+            if (use.bufferRange.has_value())
+            {
+                offset = use.bufferRange->offset;
+                size = use.bufferRange->size;
+            }
+            spec.type = use.usage == ResourceUsage::UNIFORM_BUFFER ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                                                   : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            spec.key.type = spec.type;
+            spec.key.address = m_services.device->GetBufferDeviceAddress(pBuffer->buffer()) + offset;
+            spec.key.size = size;
+            break;
+        }
+        case HeapRegion::Acceleration:
+        {
+            const auto* pAccelerationStructure = static_cast<const IGraphAccelerationStructure*>(pResource);
+            spec.type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+            spec.key.type = spec.type;
+            spec.key.address = pAccelerationStructure->GetDeviceAddress();
+            break;
+        }
+        case HeapRegion::Count:
+            return std::nullopt;
+    }
+    return spec;
+}
+
+DescriptorSlot RenderGraphBuilder::Impl::AcquireHeapDescriptor(const HeapDescriptorSpec& spec, bool bRing) const
+{
+    switch (spec.type)
+    {
+        case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+        case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+            return m_services.descriptorHeap->AcquireImage(spec.key.view, spec.key.layout, spec.type, bRing);
+        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+            return m_services.descriptorHeap->AcquireBuffer(spec.key.address, spec.key.size, spec.type, bRing);
+        case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
+            return m_services.descriptorHeap->AcquireAccelerationStructure(spec.key.address, bRing);
+        default:
+            throw std::runtime_error("RenderGraphBuilder: unsupported heap descriptor type");
+    }
+}
+
+std::pair<VkDeviceSize, VkDeviceSize> RenderGraphBuilder::Impl::ValidateHeapBufferUse(
+    const std::string& nodeName, const ResourceHandle& handle, const ResolvedResourceUse& use, uint64_t bufferSize,
+    VkBufferUsageFlags bufferUsage, bool bRequireAddressBit) const
+{
+    const bool bUniform = use.usage == ResourceUsage::UNIFORM_BUFFER;
+    if (bRequireAddressBit && (bufferUsage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) == 0)
+    {
+        throw std::runtime_error("Node '" + nodeName + "' binds buffer '" + handle +
+                                 "' to the descriptor heap, but it was created without "
+                                 "VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT. The graph cannot change an imported "
+                                 "buffer's usage; add the bit where the buffer is created (#337).");
+    }
+
+    VkDeviceSize offset = 0;
+    VkDeviceSize size = bufferSize;
+    if (use.bufferRange.has_value())
+    {
+        const uint64_t nAlignment = bUniform ? m_minUniformBufferOffsetAlignment : m_minStorageBufferOffsetAlignment;
+        // The range is a binding claim: validate it against the buffer and this device's offset alignment
+        // at Build, as the descriptor-set path's ResolveBufferRange used to, rather than handing a bad
+        // range to the heap write.
+        ValidateBufferRange(nodeName, handle, *use.bufferRange, bufferSize, nAlignment);
+        offset = use.bufferRange->offset;
+        size = use.bufferRange->size;
+    }
+
+    const VkDeviceSize nLimit = bUniform ? m_maxUniformBufferRange : m_maxStorageBufferRange;
+    if (size > nLimit)
+    {
+        throw std::runtime_error(
+            "Node '" + nodeName + "' binds buffer '" + handle + "' to the descriptor heap with a range of " +
+            std::to_string(size) + " bytes, which exceeds this device's " +
+            (bUniform ? "maxUniformBufferRange" : "maxStorageBufferRange") + " of " + std::to_string(nLimit) +
+            " bytes; the graph neither clamps nor splits a descriptor range (#339).");
+    }
+    return {offset, size};
+}
+
+void RenderGraphBuilder::Impl::ValidateHeapBufferRequirements(const std::vector<std::string>& executionOrder)
+{
+    m_heapBoundBufferHandles.clear();
+    if (m_services.descriptorHeap == nullptr) return;
+    for (const std::string& nodeName : executionOrder)
+    {
+        const RenderGraphNode& node = m_renderGraphNodes.at(nodeName);
+        if (!NodeUsesHeap(node)) continue;
+        for (const ResolvedResourceUse& use : node.resourceUses)
+        {
+            if (!IsHeapBufferUsage(use.usage)) continue;
+            if (IsImportedResource(use.handle))
+            {
+                const IGraphResource* pResource = m_importedResources.at(use.handle);
+                if (pResource == nullptr || pResource->GetResourceKind() != ResourceKind::BUFFER) continue;
+                const auto* pBuffer = static_cast<const IGraphBuffer*>(pResource);
+                ValidateHeapBufferUse(nodeName, use.handle, use, pBuffer->GetSize(), pBuffer->GetBufferUsage(), true);
+                continue;
+            }
+            const auto descIt = m_resourceDescRegistry.find(use.handle);
+            if (descIt == m_resourceDescRegistry.end()) continue;
+            const auto* pBufferDesc = std::get_if<BufferResourceDesc>(&descIt->second);
+            if (pBufferDesc == nullptr) continue;
+            const uint64_t nDeclaredSize = pBufferDesc->count * pBufferDesc->stride;
+            ValidateHeapBufferUse(nodeName, use.handle, use, nDeclaredSize, pBufferDesc->usage, false);
+            m_heapBoundBufferHandles.insert(use.handle);
+        }
+    }
+}
+
+void RenderGraphBuilder::Impl::ValidateHeapRingCapacity(const std::vector<std::string>& executionOrder) const
+{
+    if (m_services.descriptorHeap == nullptr) return;
+    std::array<uint32_t, static_cast<size_t>(HeapRegion::Count)> counts{};
+    for (const std::string& nodeName : executionOrder)
+    {
+        const RenderGraphNode& node = m_renderGraphNodes.at(nodeName);
+        // Mirror Execute: only a node that compiles a pipeline acquires per-execution ring descriptors.
+        if (node.queueType == QueueType::CPU || node.queueType == QueueType::COPY || !NodeUsesHeap(node)) continue;
+        for (const ResolvedResourceUse& use : node.resourceUses)
+        {
+            if (!IsPerExecutionResource(use.handle)) continue;
+            const std::optional<HeapRegion> region = HeapRegionForUse(use, use.kind);
+            if (!region.has_value()) continue;
+            ++counts[static_cast<size_t>(*region)];
+        }
+    }
+
+    const DescriptorHeapService::Config& config = m_services.descriptorHeap->GetConfig();
+    for (size_t i = 0; i < counts.size(); ++i)
+    {
+        if (counts[i] <= config.ringSlots) continue;
+        const auto region = static_cast<HeapRegion>(i);
+        throw std::runtime_error("RenderGraphBuilder: this graph needs " + std::to_string(counts[i]) +
+                                 " ring descriptor slot(s) per execution in the " + HeapRegionName(region) +
+                                 " region, but DescriptorHeapService::Config::ringSlots is " +
+                                 std::to_string(config.ringSlots) + ". Raise Config::ringSlots to at least " +
+                                 std::to_string(counts[i]) +
+                                 "; the ring is consumed per use, not deduplicated (#340).");
+    }
+}
+
+void RenderGraphBuilder::Impl::ValidateHeapStaticCapacity(const std::vector<std::string>& executionOrder) const
+{
+    if (m_services.descriptorHeap == nullptr) return;
+    std::array<uint32_t, static_cast<size_t>(HeapRegion::Count)> nExisting{};
+    for (const auto& entry : m_descriptorCache)
+    {
+        const std::optional<HeapRegion> region = HeapRegionOfDescriptorType(entry.first.type);
+        if (region.has_value()) ++nExisting[static_cast<size_t>(*region)];
+    }
+
+    std::array<std::unordered_set<DescriptorKey, DescriptorKeyHash>, static_cast<size_t>(HeapRegion::Count)> newKeys;
+    for (const std::string& nodeName : executionOrder)
+    {
+        const RenderGraphNode& node = m_renderGraphNodes.at(nodeName);
+        if (!NodeUsesHeap(node)) continue;
+        for (const ResolvedResourceUse& use : node.resourceUses)
+        {
+            if (IsPerExecutionResource(use.handle)) continue;
+            const IGraphResource* pResource = ResolveResource(use.handle);
+            const std::optional<HeapDescriptorSpec> spec = DescribeHeapDescriptor(use, pResource);
+            if (!spec.has_value()) continue;
+            if (m_descriptorCache.find(spec->key) != m_descriptorCache.end()) continue;
+            newKeys[static_cast<size_t>(spec->region)].insert(spec->key);
+        }
+    }
+
+    const DescriptorHeapService::Config& config = m_services.descriptorHeap->GetConfig();
+    for (size_t i = 0; i < nExisting.size(); ++i)
+    {
+        const auto region = static_cast<HeapRegion>(i);
+        const uint32_t nNew = static_cast<uint32_t>(newKeys[i].size());
+        const uint32_t nNeeded = nExisting[i] + nNew;
+        const uint32_t nCapacity = HeapRegionStaticCapacity(config, region);
+        if (nNeeded <= nCapacity) continue;
+        throw std::runtime_error(
+            "RenderGraphBuilder: this graph needs " + std::to_string(nNeeded) + " static " + HeapRegionName(region) +
+            " descriptor slot(s) (" + std::to_string(nExisting[i]) + " cached + " + std::to_string(nNew) +
+            " new), but DescriptorHeapService::Config::" + HeapRegionStaticCapacityField(region) + " is " +
+            std::to_string(nCapacity) + ". Raise Config::" + HeapRegionStaticCapacityField(region) + " to at least " +
+            std::to_string(nNeeded) + " (#340).");
+    }
+}
+
 namespace
 {
 /// @param desc A resource declaration.
@@ -1227,67 +1632,14 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
             // because they are genuinely shared.
             if (IsPerExecutionResource(use.handle)) continue;
             const IGraphResource* pResource = ResolveResource(use.handle);
-            if (pResource == nullptr) continue;
-            if (use.usage == ResourceUsage::SAMPLED || use.usage == ResourceUsage::STORAGE_IMAGE)
+            const std::optional<HeapDescriptorSpec> spec = DescribeHeapDescriptor(use, pResource);
+            if (!spec.has_value()) continue;
+            const auto [it, inserted] = m_descriptorCache.try_emplace(spec->key);
+            if (inserted)
             {
-                if (pResource->GetResourceKind() != ResourceKind::IMAGE) continue;
-                const auto* pImage = static_cast<const IGraphImage*>(pResource);
-                const VkImageLayout layout = use.usage == ResourceUsage::SAMPLED
-                                                 ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                                                 : VK_IMAGE_LAYOUT_GENERAL;
-                const VkDescriptorType type = use.usage == ResourceUsage::SAMPLED ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
-                                                                                  : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-                DescriptorKey key{};
-                key.type = type;
-                key.layout = layout;
-                key.view = pImage->GetImageViewCreateInfo();
-                const auto [it, inserted] = m_descriptorCache.try_emplace(key);
-                if (inserted)
-                {
-                    it->second = m_services.descriptorHeap->AcquireImage(key.view, layout, type);
-                }
-                result.heapIndices[HeapIndexKey(use.handle, use.usage)] = it->second.index;
+                it->second = AcquireHeapDescriptor(*spec);
             }
-            else if (use.usage == ResourceUsage::STORAGE_BUFFER || use.usage == ResourceUsage::UNIFORM_BUFFER ||
-                     use.usage == ResourceUsage::DRAW_COMMAND_BUFFER)
-            {
-                if (pResource->GetResourceKind() != ResourceKind::BUFFER) continue;
-                const auto* pBuffer = static_cast<const IGraphBuffer*>(pResource);
-                VkDeviceSize offset = 0;
-                VkDeviceSize size = pBuffer->GetSize();
-                if (use.bufferRange.has_value())
-                {
-                    offset = use.bufferRange->offset;
-                    size = use.bufferRange->size;
-                }
-                const VkDescriptorType type = use.usage == ResourceUsage::UNIFORM_BUFFER
-                                                  ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
-                                                  : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-                DescriptorKey key{};
-                key.type = type;
-                key.address = m_services.device->GetBufferDeviceAddress(pBuffer->buffer()) + offset;
-                key.size = size;
-                const auto [it, inserted] = m_descriptorCache.try_emplace(key);
-                if (inserted)
-                {
-                    it->second = m_services.descriptorHeap->AcquireBuffer(key.address, key.size, type);
-                }
-                result.heapIndices[HeapIndexKey(use.handle, use.usage)] = it->second.index;
-            }
-            else if (use.usage == ResourceUsage::ACCEL_STRUCTURE)
-            {
-                if (pResource->GetResourceKind() != ResourceKind::ACCELERATION_STRUCTURE) continue;
-                const auto* pAccelerationStructure = static_cast<const IGraphAccelerationStructure*>(pResource);
-                DescriptorKey key{};
-                key.type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-                key.address = pAccelerationStructure->GetDeviceAddress();
-                const auto [it, inserted] = m_descriptorCache.try_emplace(key);
-                if (inserted)
-                {
-                    it->second = m_services.descriptorHeap->AcquireAccelerationStructure(key.address);
-                }
-                result.heapIndices[HeapIndexKey(use.handle, use.usage)] = it->second.index;
-            }
+            result.heapIndices[HeapIndexKey(use.handle, use.usage)] = it->second.index;
         }
 
         std::vector<VkPushConstantRange> pushConstantRanges;
@@ -2225,7 +2577,17 @@ std::vector<RenderGraphBuilder::Impl::TransientPlanInput> RenderGraphBuilder::Im
 
         TransientPlanInput input;
         input.handle = handle;
-        input.pDesc = &desc;
+        input.desc = desc;
+        if (m_heapBoundBufferHandles.find(handle) != m_heapBoundBufferHandles.end())
+        {
+            // The heap binds this transient's device address, so its allocation carries the bit the
+            // caller did not have to declare (#337). Checked before allocation, so the plan key, the
+            // create info and the descriptor all see the same effective usage.
+            if (auto* pBufferDesc = std::get_if<BufferResourceDesc>(&input.desc))
+            {
+                pBufferDesc->usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+            }
+        }
         input.liveRange = liveRange->second;
         // Domain 0 is "no GPU use", so a single family is stored one-based to keep the two apart.
         const auto familyIt = transientFamily.find(handle);
@@ -2252,7 +2614,7 @@ std::string RenderGraphBuilder::Impl::MakeTransientPlanKey(const std::vector<Tra
     {
         AppendPipelineKey(key, static_cast<uint64_t>(input.handle.size()));
         key.append(input.handle);
-        if (const auto* pBufferDesc = std::get_if<BufferResourceDesc>(input.pDesc))
+        if (const auto* pBufferDesc = std::get_if<BufferResourceDesc>(&input.desc))
         {
             AppendPipelineKey(key, uint8_t{0});
             AppendPipelineKey(key, pBufferDesc->count);
@@ -2262,7 +2624,7 @@ std::string RenderGraphBuilder::Impl::MakeTransientPlanKey(const std::vector<Tra
         }
         else
         {
-            const auto& imageDesc = std::get<ImageResourceDesc>(*input.pDesc);
+            const auto& imageDesc = std::get<ImageResourceDesc>(input.desc);
             AppendPipelineKey(key, uint8_t{1});
             AppendPipelineKey(key, static_cast<uint32_t>(imageDesc.format));
             AppendPipelineKey(key, imageDesc.extent.width);
@@ -2288,7 +2650,7 @@ RenderGraphBuilder::Impl::TransientSlotStorage RenderGraphBuilder::Impl::CreateT
         VkMemoryRequirements requirements = {};
         TransientMemoryClass classKey;
 
-        if (const auto* pBufferDesc = std::get_if<BufferResourceDesc>(input.pDesc))
+        if (const auto* pBufferDesc = std::get_if<BufferResourceDesc>(&input.desc))
         {
             const VkDeviceSize nSize = pBufferDesc->count * pBufferDesc->stride;
             auto resource =
@@ -2297,12 +2659,12 @@ RenderGraphBuilder::Impl::TransientSlotStorage RenderGraphBuilder::Impl::CreateT
             VkBuffer buffer = m_services.resourceAllocator->CreateUnboundBuffer(nSize, pBufferDesc->usage);
             resource->Adopt(buffer);
             requirements = m_services.resourceAllocator->QueryBufferRequirements(buffer);
-            classKey = ClassOf(*input.pDesc, requirements.memoryTypeBits);
+            classKey = ClassOf(input.desc, requirements.memoryTypeBits);
             storage.buffers.emplace(input.handle, std::move(resource));
         }
         else
         {
-            const auto& imageDesc = std::get<ImageResourceDesc>(*input.pDesc);
+            const auto& imageDesc = std::get<ImageResourceDesc>(input.desc);
             // The same create-info computation the persistent path uses, from the same function: an
             // image's aliasing class is its create info, so the two paths must not be able to disagree.
             const VkImageCreateInfo imageInfo = MakeImageCreateInfo(m_services.device->GetPhysicalDevice(), imageDesc);
@@ -2311,7 +2673,7 @@ RenderGraphBuilder::Impl::TransientSlotStorage RenderGraphBuilder::Impl::CreateT
             VkImage image = m_services.resourceAllocator->CreateUnboundImage(resource->ImageInfoForCreate());
             resource->Adopt(image);
             requirements = m_services.resourceAllocator->QueryImageRequirements(image);
-            classKey = ClassOf(*input.pDesc, requirements.memoryTypeBits);
+            classKey = ClassOf(input.desc, requirements.memoryTypeBits);
             // Images have no memory usage in their declaration, and a render target's storage is
             // device-local by definition, so the block's usage is not something the caller chose here.
             classKey.memoryUsage = VMA_MEMORY_USAGE_GPU_ONLY;
@@ -2422,6 +2784,13 @@ void RenderGraphBuilder::Impl::Build()
     // Before allocating anything: a declaration error should not cost an allocation, and this needs only
     // the order and the declarations.
     ValidateTransientLifetimes(executionOrder);
+    // Heap prerequisites are declaration-level too: imported buffers must carry the device-address bit,
+    // buffer ranges are checked against their buffers and the device limits, graph-owned heap buffers are
+    // recorded so their allocation gains the bit, and the per-execution ring requirement is compared with
+    // the heap's configured capacity. All of it runs before any allocation or descriptor is made (#337,
+    // #339, #340).
+    ValidateHeapBufferRequirements(executionOrder);
+    ValidateHeapRingCapacity(executionOrder);
 
     // Decide whether the transient arenas still match this declaration *before* tearing anything down.
     // Both passes are pure: no resource is created to answer the question. An unchanged key is what lets
@@ -2485,10 +2854,21 @@ void RenderGraphBuilder::Impl::Build()
     {
         if (m_importedResources.find(handle) != m_importedResources.end()) continue;
         if (IsAliasedTransient(desc)) continue;
+        ResourceDesc effectiveDesc = desc;
+        if (m_heapBoundBufferHandles.find(handle) != m_heapBoundBufferHandles.end())
+        {
+            if (auto* pBufferDesc = std::get_if<BufferResourceDesc>(&effectiveDesc))
+            {
+                pBufferDesc->usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+            }
+        }
         auto existing = m_ownedResources.find(handle);
         if (existing != m_ownedResources.end())
         {
-            if (ResourceMatchesDesc(m_services.device->GetPhysicalDevice(), *existing->second, desc)) continue;
+            if (ResourceMatchesDesc(m_services.device->GetPhysicalDevice(), *existing->second, effectiveDesc))
+            {
+                continue;
+            }
             // The old resource may still be read by the previous execution: Build() can follow a
             // non-blocking Execute(). Wait until the GPU is done before freeing it, then drop the
             // descriptor cache so the next compile cannot hand out a slot that still names the old
@@ -2498,10 +2878,15 @@ void RenderGraphBuilder::Impl::Build()
             ReleaseCachedDescriptors();
             m_ownedResources.erase(existing);
         }
-        m_ownedResources.emplace(handle, AllocateResource(desc, *m_services.resourceAllocator,
+        m_ownedResources.emplace(handle, AllocateResource(effectiveDesc, *m_services.resourceAllocator,
                                                           m_services.device->GetPhysicalDevice(), handle));
     }
     BuildAliasedTransients(transientInputs, transientPlanKey);
+
+    // With every resource resolved, the static-descriptor ledger is exact: cached slots plus the distinct
+    // new descriptors the compiled nodes will acquire. Failing here reports the graph's requirement and
+    // the configured capacity instead of letting the first over-capacity acquisition report neither (#340).
+    ValidateHeapStaticCapacity(executionOrder);
 
     try
     {
@@ -3106,53 +3491,19 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
                 if (!IsPerExecutionResource(use.handle)) continue;
                 const IGraphResource* pResource = ResolveResource(use.handle);
                 if (pResource == nullptr) continue;
-                std::optional<uint32_t> index;
-                if (use.usage == ResourceUsage::SAMPLED || use.usage == ResourceUsage::STORAGE_IMAGE)
+                // ImportResource may re-point a handle between executions without a Build (#83). Validate the
+                // re-pointed buffer's usage and range here, before GetBufferDeviceAddress names the address
+                // of a buffer the device was not created to address.
+                if (IsImportedResource(use.handle) && IsHeapBufferUsage(use.usage) &&
+                    pResource->GetResourceKind() == ResourceKind::BUFFER)
                 {
-                    if (pResource->GetResourceKind() != ResourceKind::IMAGE) continue;
-                    const auto* pImage = static_cast<const IGraphImage*>(pResource);
-                    const VkImageLayout layout = use.usage == ResourceUsage::SAMPLED
-                                                     ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                                                     : VK_IMAGE_LAYOUT_GENERAL;
-                    const VkDescriptorType type = use.usage == ResourceUsage::SAMPLED
-                                                      ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
-                                                      : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-                    index =
-                        m_services.descriptorHeap->AcquireImage(pImage->GetImageViewCreateInfo(), layout, type, true)
-                            .index;
-                }
-                else if (use.usage == ResourceUsage::STORAGE_BUFFER || use.usage == ResourceUsage::UNIFORM_BUFFER ||
-                         use.usage == ResourceUsage::DRAW_COMMAND_BUFFER)
-                {
-                    if (pResource->GetResourceKind() != ResourceKind::BUFFER) continue;
                     const auto* pBuffer = static_cast<const IGraphBuffer*>(pResource);
-                    VkDeviceSize offset = 0;
-                    VkDeviceSize size = pBuffer->GetSize();
-                    if (use.bufferRange.has_value())
-                    {
-                        offset = use.bufferRange->offset;
-                        size = use.bufferRange->size;
-                    }
-                    const VkDescriptorType type = use.usage == ResourceUsage::UNIFORM_BUFFER
-                                                      ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
-                                                      : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-                    index = m_services.descriptorHeap
-                                ->AcquireBuffer(m_services.device->GetBufferDeviceAddress(pBuffer->buffer()) + offset,
-                                                size, type, true)
-                                .index;
+                    ValidateHeapBufferUse(nodes[i].name, use.handle, use, pBuffer->GetSize(), pBuffer->GetBufferUsage(),
+                                          true);
                 }
-                else if (use.usage == ResourceUsage::ACCEL_STRUCTURE)
-                {
-                    if (pResource->GetResourceKind() != ResourceKind::ACCELERATION_STRUCTURE) continue;
-                    const auto* pAccelerationStructure = static_cast<const IGraphAccelerationStructure*>(pResource);
-                    index = m_services.descriptorHeap
-                                ->AcquireAccelerationStructure(pAccelerationStructure->GetDeviceAddress(), true)
-                                .index;
-                }
-                if (index.has_value())
-                {
-                    executionHeapIndices[i][HeapIndexKey(use.handle, use.usage)] = *index;
-                }
+                const std::optional<HeapDescriptorSpec> spec = DescribeHeapDescriptor(use, pResource);
+                if (!spec.has_value()) continue;
+                executionHeapIndices[i][HeapIndexKey(use.handle, use.usage)] = AcquireHeapDescriptor(*spec, true).index;
             }
         }
     }

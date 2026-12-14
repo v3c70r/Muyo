@@ -586,6 +586,30 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         }
     }
 
+    // The Vulkan 1.2 array-indexing features the heap path admits. Sampled-image array indexing is already
+    // always enabled and required above; the rest are enabled here when the heap is requested and the
+    // device reports them (#336). The names stay in this table so the capability line and the verification
+    // step below read the same list.
+    struct HeapArrayIndexingFeature
+    {
+        const char* sName;
+        VkBool32 VkPhysicalDeviceVulkan12Features::*pField;
+    };
+    const HeapArrayIndexingFeature heapArrayIndexingFeatures[] = {
+        {"shaderUniformBufferArrayNonUniformIndexing",
+         &VkPhysicalDeviceVulkan12Features::shaderUniformBufferArrayNonUniformIndexing},
+        {"shaderStorageBufferArrayNonUniformIndexing",
+         &VkPhysicalDeviceVulkan12Features::shaderStorageBufferArrayNonUniformIndexing},
+        {"shaderStorageImageArrayNonUniformIndexing",
+         &VkPhysicalDeviceVulkan12Features::shaderStorageImageArrayNonUniformIndexing},
+        {"shaderUniformTexelBufferArrayNonUniformIndexing",
+         &VkPhysicalDeviceVulkan12Features::shaderUniformTexelBufferArrayNonUniformIndexing},
+        {"shaderStorageTexelBufferArrayNonUniformIndexing",
+         &VkPhysicalDeviceVulkan12Features::shaderStorageTexelBufferArrayNonUniformIndexing},
+    };
+    std::vector<const char*> vUnsupportedHeapArrayIndexingFeatures;
+    uint32_t nEnabledHeapArrayIndexingFeatures = 0;
+
     if (bDescriptorHeapRequested)
     {
         // The design's floor is a 1.4 device, not merely a 1.3 device that happens to expose the two
@@ -609,6 +633,33 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
                                      VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME +
                                      " but reports shaderUntypedPointers = VK_FALSE, so it cannot be enabled");
         }
+
+        // #336: GLSL heap clients index a layout(descriptor_heap) array dynamically. glslang emits
+        // ShaderNonUniform + StorageBufferArrayNonUniformIndexing for that, and vkCreateShaderModule then
+        // requires the matching Vulkan 1.2 feature. A consumer cannot enable it because this function owns
+        // the VkPhysicalDeviceVulkan12Features struct (the same ownership problem as #78), so the heap path
+        // enables the array-indexing features it permits. Query first and set only what the device reports
+        // (AGENTS.md section 3); the capability line below records any that are unsupported rather than
+        // letting a module be accepted now and fail inside vkCreateShaderModule later.
+        VkPhysicalDeviceVulkan12Features supportedHeapArrayIndexing{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        VkPhysicalDeviceFeatures2 heapArrayIndexingQuery{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        heapArrayIndexingQuery.pNext = &supportedHeapArrayIndexing;
+        vkGetPhysicalDeviceFeatures2(m_physicalDevice, &heapArrayIndexingQuery);
+        for (const HeapArrayIndexingFeature& feature : heapArrayIndexingFeatures)
+        {
+            if ((supportedHeapArrayIndexing.*(feature.pField)) == VK_TRUE)
+            {
+                features12.*(feature.pField) = VK_TRUE;
+                ++nEnabledHeapArrayIndexingFeatures;
+            }
+            else
+            {
+                vUnsupportedHeapArrayIndexingFeatures.push_back(feature.sName);
+            }
+        }
+        m_bShaderStorageBufferArrayNonUniformIndexingEnabled =
+            features12.shaderStorageBufferArrayNonUniformIndexing == VK_TRUE;
 
         m_descriptorHeapFeatures.descriptorHeap = VK_TRUE;
         m_descriptorHeapFeatures.descriptorHeapCaptureReplay = VK_FALSE;
@@ -707,6 +758,28 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         std::cerr << "[device] " << deviceProperties.deviceName << ": VK_KHR_cooperative_matrix not available"
                   << std::endl;
     }
+    // The heap's capability line, beside the cooperative-matrix one: which array-indexing features the heap
+    // path enabled (and any it could not) is what decides whether a GLSL heap client can dynamically index
+    // its resource arrays (#336).
+    if (m_bDescriptorHeapEnabled)
+    {
+        const size_t nHeapArrayIndexingFeatureCount =
+            sizeof(heapArrayIndexingFeatures) / sizeof(heapArrayIndexingFeatures[0]);
+        std::cerr << "[device] " << deviceProperties.deviceName << ": descriptor heap enabled; heap array-indexing "
+                  << nEnabledHeapArrayIndexingFeatures << "/" << nHeapArrayIndexingFeatureCount << " features enabled";
+        if (!vUnsupportedHeapArrayIndexingFeatures.empty())
+        {
+            std::cerr << " (unsupported:";
+            for (const char* sName : vUnsupportedHeapArrayIndexingFeatures) std::cerr << " " << sName;
+            std::cerr << ")";
+        }
+        if (!m_bShaderStorageBufferArrayNonUniformIndexingEnabled)
+        {
+            std::cerr << "; GLSL heap arrays with dynamic indices need shaderStorageBufferArrayNonUniformIndexing, "
+                         "so a GLSL heap client is limited to constant indices on this device";
+        }
+        std::cerr << std::endl;
+    }
 
     // Verify every core feature we are about to enable is actually supported. Query into a
     // dedicated chain: vkGetPhysicalDeviceFeatures2 overwrites the structs it is given with the
@@ -742,6 +815,12 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     require(supported12.separateDepthStencilLayouts, "separateDepthStencilLayouts");
     require(supported12.runtimeDescriptorArray, "runtimeDescriptorArray");
     require(supported12.shaderSampledImageArrayNonUniformIndexing, "shaderSampledImageArrayNonUniformIndexing");
+    // #336: the heap path enabled these only where the support query reported them; re-checking here
+    // verifies the chain handed to vkCreateDevice agrees with the query that gated it.
+    for (const HeapArrayIndexingFeature& feature : heapArrayIndexingFeatures)
+    {
+        if ((features12.*(feature.pField)) == VK_TRUE) require(supported12.*(feature.pField), feature.sName);
+    }
     require(supported12.drawIndirectCount, "drawIndirectCount");
     require(supported12.scalarBlockLayout, "scalarBlockLayout");
     require(supported12.timelineSemaphore, "timelineSemaphore");
@@ -950,6 +1029,7 @@ void VkRenderDevice::DestroyDevice()
     m_computeQueue = VK_NULL_HANDLE;
     m_bDescriptorHeapEnabled = false;
     m_bShaderUntypedPointersEnabled = false;
+    m_bShaderStorageBufferArrayNonUniformIndexingEnabled = false;
 }
 
 void VkRenderDevice::CreateCommandPools()

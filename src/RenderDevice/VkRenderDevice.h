@@ -107,6 +107,19 @@ public:
     /// @return True when untyped pointers were requested and enabled on the device.
     bool IsShaderUntypedPointersEnabled() const { return m_bShaderUntypedPointersEnabled; }
 
+    /// Reports whether the heap path enabled shader storage-buffer array non-uniform indexing.
+    /// @return True when the device was created with the descriptor heap and
+    ///         `VkPhysicalDeviceVulkan12Features::shaderStorageBufferArrayNonUniformIndexing` was
+    ///         enabled on it. A GLSL shader that dynamically indexes a `layout(descriptor_heap)`
+    ///         storage-buffer array needs this feature; when it is false on a heap-enabled device the
+    ///         feature is unsupported and such a module cannot be created, so the GLSL client is limited
+    ///         to constant indices (`docs/RenderDevice.md`, `docs/Consumers.md`). False before
+    ///         `CreateDevice` and on a device created without the heap.
+    bool IsShaderStorageBufferArrayNonUniformIndexingEnabled() const
+    {
+        return m_bShaderStorageBufferArrayNonUniformIndexingEnabled;
+    }
+
     /// Returns the descriptor-heap properties queried from the physical device at `CreateDevice`.
     /// @return The queried descriptor-heap properties, or a zeroed struct before `CreateDevice` or on a
     ///         device without the extension. Read sizes from `GetDescriptorSize` rather than assuming
@@ -565,6 +578,9 @@ private:  // Members
     bool m_bDescriptorHeapEnabled = false;
     bool m_bShaderUntypedPointersSupported = false;
     bool m_bShaderUntypedPointersEnabled = false;
+    /// Set when the heap path enabled `shaderStorageBufferArrayNonUniformIndexing`; queried by
+    /// `IsShaderStorageBufferArrayNonUniformIndexingEnabled` and recorded in the capacity line.
+    bool m_bShaderStorageBufferArrayNonUniformIndexingEnabled = false;
     VkPhysicalDeviceDescriptorHeapPropertiesEXT m_descriptorHeapProperties{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT};
     VkPhysicalDeviceDescriptorHeapFeaturesEXT m_descriptorHeapFeatures{

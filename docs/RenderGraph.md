@@ -49,7 +49,11 @@ following while the library and its consumers evolve:
   `timelineSemaphore` at device creation; both are verified against `vkGetPhysicalDeviceFeatures2`
   and device creation fails with a named error if either is missing. The descriptor-heap path also
   requires `VK_EXT_descriptor_heap` (`descriptorHeap`) and `VK_KHR_shader_untyped_pointers`
-  (`shaderUntypedPointers`), verified at device creation; there is no descriptor-set fallback. The executor **uses** timeline
+  (`shaderUntypedPointers`), verified at device creation; there is no descriptor-set fallback. For GLSL
+  heap clients the heap path also enables the Vulkan 1.2 array-indexing features the device reports -
+  `shaderStorageBufferArrayNonUniformIndexing` for a dynamically indexed heap buffer array - and records
+  any it cannot in the device line; on such a device a GLSL heap client is limited to constant indices
+  (`docs/RenderDevice.md`, `docs/Consumers.md`). The executor **uses** timeline
   semaphores rather than merely requiring them: completion is a value on a per-queue timeline, so
   `RenderGraphExecuteInfo` carries `waitSemaphore`/`waitValue` and
   `signalSemaphore`/`signalValue`/`signalFence`. A caller can therefore chain one execution onto
@@ -617,6 +621,18 @@ The graph imposes no set or binding convention; the root layout is the host's. T
 descriptor-set names (`PER_VIEW` / `PER_OBJ` / `MATERIAL`) live in its own
 `shaders/shared/RenderGraph/bindings.h`, not something the library knows about.
 
+A heap buffer descriptor carries the buffer's **device address**, so the buffer must have been created
+with `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`. `Build()` adds that bit to every graph-owned buffer a
+heap node binds (`STORAGE_BUFFER`, `UNIFORM_BUFFER` or `DRAW_COMMAND_BUFFER`, transient or persistent) and
+rejects an imported buffer created without it, naming the resource and the missing usage (#337). The
+graph cannot change an imported resource's usage.
+
+`Build()` also checks the descriptor capacity against the injected heap's `Config` before acquiring
+anything: distinct static descriptors (cached plus new) against the region's static slots, and
+per-execution ring acquisitions - one per use, not deduplicated - against `Config::ringSlots`. A graph
+larger than the configured heap fails at `Build()` naming what it needs and what is configured; the
+service's own exhaustion errors carry the same two counts for direct callers (#340).
+
 To bind part of a buffer rather than all of it, add a `bufferRange` to the use:
 
 ```cpp
@@ -633,6 +649,12 @@ weights buffer, or one row of a KV cache, as if it were the whole buffer. Three 
 - **It is resolved at `Build()`.** The range is written into the heap descriptor once, so changing it
   means rebuilding the graph. A base that is only known per execution is a different mechanism, not a
   different value of this one — see issue #81 for the options and their costs.
+- **It is checked against the buffer and the device limit.** A range with a zero size, or one that runs
+  past the end of its buffer, fails at `Build()`, naming the node, resource and offending value. Its size
+  is also checked against the device's
+  `maxStorageBufferRange` (storage buffers, including `DRAW_COMMAND_BUFFER`) or `maxUniformBufferRange`
+  (uniform buffers); the graph neither clamps nor splits a range, so an over-limit one fails naming the
+  resource, its size and the limit (#339).
 - **Alignment is the device's.** `offset` must be a multiple of
   `minStorageBufferOffsetAlignment` (or the uniform equivalent), which may be far larger than the four
   bytes this project's machine reports. A bad range fails at `Build()` naming the limit rather than at
@@ -694,9 +716,10 @@ The failure **contract** covers more than the table:
 That split is checkable: `[ErrorReporting]` covers the thrown and aborted paths, and the declaration
 failures are the `CHECK_THROWS_*` cases beside the messages below.
 
-`Build()` validates in this order: cycle → transient lifetimes → descriptor bindings → allocation. A test
-for a later check therefore has to satisfy the earlier ones (usually by declaring the resources
-`Persistent`).
+`Build()` validates in this order: cycle → transient lifetimes → heap buffer usage and range
+requirements → per-execution ring capacity → allocation → static descriptor capacity →
+pipeline/descriptor compilation. A test for a later check therefore has to satisfy the earlier ones
+(usually by declaring the resources `Persistent`).
 
 | Message contains | Cause | Fix |
 | --- | --- | --- |
@@ -716,6 +739,11 @@ for a later check therefore has to satisfy the earlier ones (usually by declarin
 | `` ... declares HOST_WRITE of buffer 'R', which was declared with device-only memory `` | host write | Declare the buffer `VMA_MEMORY_USAGE_CPU_TO_GPU` or `CPU_ONLY`. |
 | `` Node 'N' needs the descriptor heap, but RenderGraphServices::descriptorHeap is null `` | heap | Inject a `DescriptorHeapService`; the graph path is heap-only since B1b. |
 | `` Node 'N' declares descriptor bindings; the graph path is heap-only since B1b `` | heap | Convert the shaders to a `.heap.slang` variant. |
+| `` Node 'N' binds buffer 'R' to the descriptor heap, but it was created without VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT `` | heap buffer | Create an imported buffer with the bit; a graph-owned buffer gets it added at `Build()` (#337). |
+| `... exceeds this device's maxStorageBufferRange of L bytes` / `maxUniformBufferRange of L bytes` | heap range | Split the range or use a device whose limit fits; the graph never clamps or splits (#339). |
+| `` Node 'N' binds buffer 'R' at [...] which is outside the buffer's S bytes `` / `not a multiple of this device's` / `zero-sized range` | `bufferRange` | Fix the `BufferRange`; it is validated at `Build()`. |
+| `this graph needs N static <region> descriptor slot(s) ... but DescriptorHeapService::Config::<field> is S` | heap capacity | Raise that `Config` slot count to at least N, or reduce the number of distinct descriptors (#340). |
+| `this graph needs N ring descriptor slot(s) per execution in the <region> region, but DescriptorHeapService::Config::ringSlots is S` | heap ring | Raise `Config::ringSlots` to at least N, or reduce the per-execution uses; the ring is consumed per use (#340). |
 | `` Node 'N' declares shader 'S', which could not be loaded `` | shader source | The provider returned no words for `S`. Check the `searchPath` of the `FileShaderSourceProvider`, or the name mapping of the host's provider. |
 | `` Node 'N' reads transient resource 'R' with nothing writing it first `` | lifetime | Add the writer, or declare the resource `Persistent`. |
 | `` Node 'N' … is a GPU node with no execute callback `` | shape | Give the node an `execute` callback. |

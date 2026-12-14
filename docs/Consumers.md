@@ -58,6 +58,8 @@ tracking issue and, where it blocks a consumer, is marked.
 | Cooperative matrix property sets can be read, to pick a kernel shape | muyo-llm | **gap** | #72 |
 | A client can supply SPIR-V bytes / a shader search path, not only a file name | muyo-llm | holds | — (landed in #292) |
 | Declaration errors fail at `Build()`, naming the graph entity | muyo-llm | holds | — |
+| A heap-bound buffer is addressable without a consumer workaround: graph-owned buffers get `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`, imported ones must carry it, and an over-limit range or over-capacity graph fails at `Build()` naming the resource, size, device limit or needed/configured counts | muyo-llm | holds | — (tests in `src/tests/RenderGraphHeapTests.cpp`) |
+| A GLSL descriptor-heap shader can dynamically index its storage-buffer array on a device exposing `shaderStorageBufferArrayNonUniformIndexing`; the heap path enables the Vulkan 1.2 array-indexing features the device reports and the device line records any it cannot | muyo-llm | holds (device-conditional: a device without the feature records it, and GLSL heap arrays then need constant indices) | — |
 | Declaration and configuration errors throw a standard exception a caller can catch, and never abort; a failed Vulkan call aborts with its result and call site | muyo-llm, muyo-renderer | holds | — |
 
 ## Rules for consumers and for changes

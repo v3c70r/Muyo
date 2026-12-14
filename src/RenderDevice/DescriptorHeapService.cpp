@@ -56,6 +56,11 @@ void DescriptorHeapService::Initialize(VkRenderDevice* device, const Config& con
 {
     Shutdown();
     if (device == nullptr) throw std::invalid_argument("DescriptorHeapService: device is null");
+    if (config.inFlightCount < 1)
+    {
+        throw std::runtime_error("DescriptorHeapService: Initialize config.inFlightCount must be at least 1 (got " +
+                                 std::to_string(config.inFlightCount) + ")");
+    }
     if (!device->IsDescriptorHeapEnabled())
     {
         throw std::runtime_error("DescriptorHeapService: the device was not created with the descriptor heap");
@@ -68,7 +73,8 @@ void DescriptorHeapService::Initialize(VkRenderDevice* device, const Config& con
 
     m_device = device;
     m_properties = device->GetDescriptorHeapProperties();
-    m_inFlightCount = std::max(config.inFlightCount, 1U);
+    m_config = config;
+    m_inFlightCount = config.inFlightCount;
 
     m_imageStride = std::max(m_properties.imageDescriptorSize, m_properties.imageDescriptorAlignment);
     m_bufferStride = std::max(m_properties.bufferDescriptorSize, m_properties.bufferDescriptorAlignment);
@@ -154,6 +160,8 @@ void DescriptorHeapService::Shutdown()
     m_device = nullptr;
     m_resourceSize = 0;
     m_samplerSize = 0;
+    m_config = Config{};
+    m_inFlightCount = 0;
 }
 
 void DescriptorHeapService::CreateHeap(Heap& heap, VkDeviceSize size, VkDeviceSize alignment, VkBufferUsageFlags usage)
@@ -234,6 +242,43 @@ VkDeviceSize DescriptorHeapService::HostDescriptorSize(VkDescriptorType type) co
 
 DescriptorSlot DescriptorHeapService::AllocateSlot(RegionId regionId, bool bRing)
 {
+    // The failure names the region and both counts the caller needs to act: what was needed and what the
+    // configured capacity is. The graph preflights its whole requirement before acquiring, so this path
+    // reports a direct caller (or an unplanned acquisition) rather than the graph's Build/Execute ledger.
+    const auto sRegionName = [regionId]() -> const char*
+    {
+        switch (regionId)
+        {
+            case REGION_IMAGE:
+                return "image/texel-buffer";
+            case REGION_BUFFER:
+                return "buffer";
+            case REGION_ACCELERATION:
+                return "acceleration-structure";
+            case REGION_SAMPLER:
+                return "sampler";
+            case REGION_COUNT:
+                break;
+        }
+        return "unknown";
+    };
+    const auto sStaticCapacityField = [regionId]() -> const char*
+    {
+        switch (regionId)
+        {
+            case REGION_IMAGE:
+                return "imageSlots";
+            case REGION_BUFFER:
+                return "bufferSlots";
+            case REGION_ACCELERATION:
+                return "accelerationSlots";
+            case REGION_SAMPLER:
+                return "samplerSlots";
+            case REGION_COUNT:
+                break;
+        }
+        return "slots";
+    };
     Region& region = GetRegion(regionId);
     DescriptorSlot slot;
     slot.region = regionId;
@@ -248,7 +293,10 @@ DescriptorSlot DescriptorHeapService::AllocateSlot(RegionId regionId, bool bRing
         uint32_t& cursor = region.ringCursor[m_currentExecution];
         if (cursor >= region.ringSlots)
         {
-            throw std::runtime_error("DescriptorHeapService: execution ring exhausted");
+            throw std::runtime_error("DescriptorHeapService: descriptor ring for the " + std::string(sRegionName()) +
+                                     " region exhausted: this execution needs at least " + std::to_string(cursor + 1) +
+                                     " ring slots, configured capacity is " + std::to_string(region.ringSlots) +
+                                     " per execution (Config::ringSlots)");
         }
         slot.ring = m_currentExecution;
         offset = region.offset + (region.staticSlots + m_currentExecution * region.ringSlots + cursor) * region.stride;
@@ -269,7 +317,10 @@ DescriptorSlot DescriptorHeapService::AllocateSlot(RegionId regionId, bool bRing
         }
         else
         {
-            throw std::runtime_error("DescriptorHeapService: static descriptor region exhausted");
+            throw std::runtime_error("DescriptorHeapService: static " + std::string(sRegionName()) +
+                                     " descriptor region exhausted: needs " + std::to_string(region.staticSlots + 1) +
+                                     " slots, configured capacity is " + std::to_string(region.staticSlots) +
+                                     " (Config::" + sStaticCapacityField() + ")");
         }
         slot.generation = region.generations[local];
         offset = region.offset + local * region.stride;
@@ -472,6 +523,7 @@ DescriptorSlot DescriptorHeapService::AcquireSampler(const VkSamplerCreateInfo& 
 
 uint32_t DescriptorHeapService::IndexOf(DescriptorSlot slot) const
 {
+    if (!IsInitialized()) throw std::runtime_error("DescriptorHeapService: not initialized");
     if (slot.region >= REGION_COUNT) throw std::runtime_error("DescriptorHeapService: slot region is invalid");
     const Region& region = GetRegion(static_cast<RegionId>(slot.region));
     const VkDeviceSize baseIndex = region.offset / region.stride;
@@ -521,6 +573,7 @@ void DescriptorHeapService::ResetRing(uint32_t slot)
 
 void DescriptorHeapService::ReleaseStaticSlot(DescriptorSlot slot)
 {
+    if (!IsInitialized()) throw std::runtime_error("DescriptorHeapService: not initialized");
     Region& region = GetRegion(static_cast<RegionId>(slot.region));
     const VkDeviceSize baseIndex = region.offset / region.stride;
     const VkDeviceSize local = slot.index - baseIndex;

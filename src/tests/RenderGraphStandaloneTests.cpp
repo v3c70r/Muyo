@@ -58,6 +58,10 @@ void LogTestDevice(VkRenderDevice& device)
               << VK_VERSION_PATCH(loaderVersion)
               << ") - validation: layer=" << (device.IsValidationLayerEnabled() ? "enabled" : "NOT enabled")
               << ", messenger=" << (device.HasDebugMessenger() ? "installed" : "NOT installed")
+              << ", heap: descriptorHeap=" << (device.IsDescriptorHeapSupported() ? "supported" : "unsupported")
+              << (device.IsDescriptorHeapEnabled() ? " (enabled)" : " (not enabled)")
+              << ", shaderStorageBufferArrayNonUniformIndexing="
+              << (device.IsShaderStorageBufferArrayNonUniformIndexingEnabled() ? "enabled" : "not enabled")
               << ", families graphics=" << device.GetGraphicsQueueFamily()
               << (device.IsComputeQueueDedicated()
                       ? ", compute=" + std::to_string(device.GetComputeQueueFamily()) +

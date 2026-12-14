@@ -48,6 +48,7 @@ public:
         uint32_t samplerSlots = 64;       ///< Slots in the sampler heap.
         uint32_t ringSlots = 32;          ///< Slots reserved per execution slot for ring allocations.
         uint32_t inFlightCount = 2;       ///< Execution slots; every region keeps one ring cursor per slot.
+                                          ///< Must be at least 1; `Initialize` rejects 0 rather than clamping.
     };
 
     /// Creates a service without heaps; `Initialize` allocates them.
@@ -71,10 +72,11 @@ public:
     /// Create the heaps with explicit capacities.
     /// @param device Device with `VK_EXT_descriptor_heap` and `descriptorHeap` enabled; must outlive this
     ///        service.
-    /// @param config Region and ring sizes. `inFlightCount` must be at least 1.
+    /// @param config Region and ring sizes. `inFlightCount` must be at least 1; a 0 is rejected with the
+    ///        field named rather than clamped.
     /// @throws std::runtime_error if the device was not created with the descriptor heap feature, the
-    ///         heap entry points are not loaded, an implementation descriptor size is zero, or the
-    ///         requested sizes exceed the implementation's heap maxima.
+    ///         heap entry points are not loaded, `config.inFlightCount` is 0, an implementation descriptor
+    ///         size is zero, or the requested sizes exceed the implementation's heap maxima.
     /// @throws std::invalid_argument if `device` is null.
     /// @note Aborts via `VK_ASSERT` if a Vulkan allocation fails.
     void Initialize(VkRenderDevice* device, const Config& config);
@@ -87,8 +89,13 @@ public:
     bool IsInitialized() const { return m_device != nullptr; }
     /// Reports the number of execution slots the service was configured with.
     /// @return How many execution slots the rings and staging layout were configured for; 0 until the
-    ///         first `Initialize`.
+    ///         first `Initialize` and after `Shutdown`.
     uint32_t GetInFlightCount() const { return m_inFlightCount; }
+    /// Reports the capacities and in-flight count the service was last initialized with.
+    /// @return The `Config` passed to the last successful `Initialize`, or a default-constructed `Config`
+    ///         before the first `Initialize` and after `Shutdown` (check `IsInitialized()`: the in-flight
+    ///         count is 0 then even though the default `Config` names 2).
+    const Config& GetConfig() const { return m_config; }
 
     /// Register an image view descriptor.
     /// @param view View description; its image view must outlive the slot.
@@ -184,7 +191,8 @@ public:
     /// Checks that a slot is still current and returns the heap index a shader reads it through.
     /// @param slot Slot returned by an Acquire* call.
     /// @return The shader-visible heap index for `slot`.
-    /// @throws std::runtime_error if the slot is stale, out of range or from another region.
+    /// @throws std::runtime_error if the service is not initialized, or the slot is stale, out of range or
+    ///         from another region.
     uint32_t IndexOf(DescriptorSlot slot) const;
 
     /// Retire a static slot after `timelineValue`; the slot returns to the free-list when
@@ -198,6 +206,7 @@ public:
     /// completed; a slot whose content is still needed by in-flight work must be `Retire`d instead.
     /// Ring slots are released by the execution reset and are ignored here.
     /// @param slot Slot returned by an Acquire* call.
+    /// @throws std::runtime_error if the slot is static and the service is not initialized.
     void Release(DescriptorSlot slot)
     {
         if (!slot.bRing) ReleaseStaticSlot(slot);
@@ -325,6 +334,7 @@ private:
     VkDeviceSize m_bufferStride = 0;
     VkDeviceSize m_accelerationStride = 0;
     VkDeviceSize m_samplerStride = 0;
+    Config m_config{};
     uint32_t m_inFlightCount = 0;
     uint32_t m_currentExecution = 0;
     bool m_bHasExecution = false;

@@ -132,6 +132,7 @@ later as a validation error or a crash.
 | Vulkan 1.2 | `bufferDeviceAddress`, `timelineSemaphore`, `separateDepthStencilLayouts`, `runtimeDescriptorArray`, `shaderSampledImageArrayNonUniformIndexing`, `drawIndirectCount`, `scalarBlockLayout`, `shaderFloat16` | always |
 | Vulkan 1.3 | `synchronization2`, `dynamicRendering`, `maintenance4` | always |
 | Descriptor heap | `VK_EXT_descriptor_heap` with `descriptorHeap`, `VK_KHR_shader_untyped_pointers` with `shaderUntypedPointers` | when you request **both** extensions |
+| Heap array indexing | `shaderUniformBufferArrayNonUniformIndexing`, `shaderStorageBufferArrayNonUniformIndexing`, `shaderStorageImageArrayNonUniformIndexing`, `shaderUniformTexelBufferArrayNonUniformIndexing`, `shaderStorageTexelBufferArrayNonUniformIndexing` | each when you request the heap extensions **and** the device reports it where supported; the device line records any it cannot |
 | Cooperative matrix | `VK_KHR_cooperative_matrix` with `cooperativeMatrix` | when you request the extension |
 
 The rules a caller meets:
@@ -144,6 +145,16 @@ The rules a caller meets:
   because they have to outlive `vkCreateDevice`; a chain that duplicates them throws. Any other
   `VkPhysicalDeviceFeatures2`-style struct you pass is appended to the chain as you built it, and it
   must outlive the call.
+- **A GLSL heap client needs one array-indexing feature for a dynamic index.** glslang emits
+  `ShaderNonUniform` + `StorageBufferArrayNonUniformIndexing` for a dynamically indexed
+  `layout(descriptor_heap)` storage-buffer array, so `vkCreateShaderModule` requires
+  `VkPhysicalDeviceVulkan12Features::shaderStorageBufferArrayNonUniformIndexing`; the consumer cannot
+  enable it because the device owns the `VkPhysicalDeviceVulkan12Features` struct. `CreateDevice`
+  therefore enables the heap's array-indexing features that the device reports and prints the
+  `[device]` line with how many were enabled and which were unsupported. If a device lacks the
+  storage-buffer feature, a GLSL heap client is limited to constant indices and a dynamic-index module
+  fails in `vkCreateShaderModule`; `IsShaderStorageBufferArrayNonUniformIndexingEnabled()` answers the
+  same question to a host before it loads shaders (#336).
 - <b>`layers` is ignored</b>, with a warning when it is not empty: device layers were removed in Vulkan
   1.0, and validation is an instance layer.
 - **Queues.** A graphics family is required: a device without one cannot run Muyo. A present queue
@@ -163,6 +174,7 @@ return "unsupported" before `CreateDevice`:
 | `IsDescriptorHeapEnabled()` | the heap extensions were requested and enabled |
 | `IsDescriptorHeapSupported()` | the physical device exposes them, whether or not they were requested |
 | `IsShaderUntypedPointersEnabled()` / `…Supported()` | the same for untyped pointers |
+| `IsShaderStorageBufferArrayNonUniformIndexingEnabled()` | the heap path enabled the storage-buffer array-indexing feature GLSL dynamic heap indices need; false if the device lacks it or the heap was not requested |
 | `IsCooperativeMatrixSupported()` | the device exposes `VK_KHR_cooperative_matrix` and the feature that gates it |
 | `IsRayTracingSupported()` | this build was compiled with `FEATURE_RAY_TRACING` - a compile-time answer, not a device query |
 | `IsComputeQueueDedicated()` | a compute-capable family exists and differs from the graphics family |
@@ -485,6 +497,7 @@ has a **static** free list and a **ring** per in-flight execution.
 | Step | Call | What it does |
 | --- | --- | --- |
 | Bring up | `Initialize(device)` or `Initialize(device, config)` | Creates both heaps. The device must have the heap feature enabled; `config` sizes the regions. |
+| Inspect | `GetConfig()` | The capacities and in-flight count the last `Initialize` succeeded with. |
 | Register | `AcquireImage`, `AcquireTexelBuffer`, `AcquireBuffer`, `AcquireAccelerationStructure`, `AcquireSampler` | Writes a descriptor into host staging and returns its `DescriptorSlot`. |
 | Hand to the shader | `IndexOf(slot)` | The shader-visible index the shader indexes the heap with. Rejects a stale slot. |
 | Publish | `Upload(cmd)` | Copies staging into the device-local heaps, barriers, and binds both heaps. Once per command buffer. |
@@ -499,7 +512,14 @@ new slot. A slot whose content an in-flight execution may still read must be `Re
 The default `Config` - 256 image and 256 buffer static slots, 16 acceleration-structure slots, 64
 sampler slots, 32 ring slots per execution and two in-flight executions - is sized for a frame-sized
 graph. A workload with more distinct descriptors, such as a large compute graph, raises the counts;
-`Initialize` throws when the request exceeds the implementation's heap maxima.
+`Initialize` throws when the request exceeds the implementation's heap maxima, and rejects
+`inFlightCount` 0 with the field named rather than clamping it to 1 (#352). The graph checks its own
+requirement against `GetConfig()` at `Build()` and names the needed and configured counts; a direct
+caller that exhausts a region or a ring gets the same two counts from the service - the region, what
+would be needed, and the configured capacity (`Config::bufferSlots`, `Config::ringSlots`, ...) (#340).
+`IndexOf` on a default-constructed or shut-down service throws the same
+`DescriptorHeapService: not initialized` as the other entry points instead of dividing by a zero
+region stride (#351).
 
 <!-- example: heap_direct_use.cpp -->
 ```cpp
@@ -629,7 +649,11 @@ was wrong. Find the bracketed part in this table.
 | `no graphics queue family was found` | The device has no graphics-capable family. | Muyo cannot run on this device. |
 | `Unintialize called while a logical device exists` | Teardown out of order. | Call `DestroyDevice()` first. |
 | `DescriptorHeapService: the device was not created with the descriptor heap` | `Initialize` on a device without the heap feature. | Create the device with both heap extensions. |
-| `DescriptorHeapService: static descriptor region exhausted` / `execution ring exhausted` | More descriptors than `Config` allows. | Raise the region's slot count, or release slots you no longer need. |
+| `DescriptorHeapService: static <region> descriptor region exhausted: needs N slots, configured capacity is S` | More static descriptors than `Config` allows. | Raise the region's slot count to at least N, or release slots you no longer need. |
+| `DescriptorHeapService: descriptor ring for the <region> region exhausted: this execution needs at least N ring slots, configured capacity is S` | More per-execution descriptors than `Config::ringSlots` allows. | Raise `ringSlots` to at least N, or reduce the per-execution acquisitions. |
+| `DescriptorHeapService: not initialized` | `IndexOf` or `Release` ran before a successful `Initialize` or after `Shutdown`. | Create the heaps first; check `IsInitialized()`. |
+| `config.inFlightCount must be at least 1` | `Initialize` was given `Config::inFlightCount == 0`. | Pass at least one execution slot. |
+| `SPIR-V Capability StorageBufferArrayNonUniformIndexing was declared, but ... shaderStorageBufferArrayNonUniformIndexing` | A GLSL heap shader with a dynamic index was loaded on a device that did not enable the feature (the device line reports it unsupported). | Use a device that exposes it, or restrict the GLSL heap client to constant indices (#336). |
 | `stale descriptor slot generation` / `slot is out of region` | `IndexOf` was given a released slot, or one from another region. | Keep the `DescriptorSlot` the acquire call returned and do not reuse it after `Release`. |
 | `Failed to open file` / `SPIR-V file size is not a multiple of 4` | `ReadSpirvFile` could not read a whole module. | Check the path, and that the file is a SPIR-V module. |
 | `ShaderReflection: spvReflectCreateShaderModule failed` | The words are not a valid SPIR-V module. | Recompile the shader, or check that the bytes reached `FetchShaderReflection` intact. |
