@@ -529,6 +529,7 @@ add_executable(tests
     src/tests/RenderGraphBarrierTest.cpp
     src/tests/RenderGraphLaneLayoutTest.cpp
     src/tests/RenderGraphTraceTest.cpp
+    src/tests/ScopedMarkerMacroTest.cpp
     src/tests/TransientMemoryPlannerTest.cpp
 )
 message(STATUS "Catch2 source dir: ${catch2_SOURCE_DIR}")

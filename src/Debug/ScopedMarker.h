@@ -59,8 +59,10 @@ private:
 /// \endcond
 
 /// Opens a `ScopedMarker` on `OBJ` for the rest of the current scope.
+///
+/// The macro names `::Muyo::ScopedMarker`, so it can be used from any namespace.
 /// @param DEVICE  Device that owns `OBJ`.
 /// @param OBJ     Queue or command buffer to label.
 /// @param MESSAGE Label text.
 #define SCOPED_MARKER(DEVICE, OBJ, MESSAGE) \
-    auto TOKENPASTE2(scoped_marker_, __LINE__) = ScopedMarker(DEVICE, OBJ, MESSAGE)
+    auto TOKENPASTE2(scoped_marker_, __LINE__) = ::Muyo::ScopedMarker(DEVICE, OBJ, MESSAGE)

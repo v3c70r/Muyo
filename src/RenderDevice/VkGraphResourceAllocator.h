@@ -264,9 +264,9 @@ public:
     /// @note Aborts via `VK_ASSERT` if the allocation fails.
     void AllocateBuffer(size_t size, VkBufferUsageFlags usage, RenderGraph::GraphMemoryUsage memoryUsage,
                         VkBuffer& buffer, RenderGraph::GraphMemoryBlock& memory) override;
-    /// Free a buffer and its memory. Both arguments keep their values, which are stale once the call returns.
-    /// @param buffer The buffer to destroy.
-    /// @param memory The block that owns its memory.
+    /// Free a buffer and its memory. Both arguments are left null on return.
+    /// @param[in,out] buffer The buffer to destroy; left null on return.
+    /// @param[in,out] memory The block that owns its memory; left null on return.
     void FreeBuffer(VkBuffer& buffer, RenderGraph::GraphMemoryBlock& memory) override;
     /// Map a block.
     /// @param block  Block to map.

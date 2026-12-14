@@ -684,11 +684,16 @@ void RecordShadowPass(Muyo::VkRenderDevice& device, VkCommandBuffer cmd, VkBuffe
     Muyo::ScopedMarker marker(device.GetDevice(), cmd, "Shadow pass");  // closes when the scope ends
     // ... record the pass ...
 }
+
+void RecordMeshPass(Muyo::VkRenderDevice& device, VkCommandBuffer cmd)
+{
+    SCOPED_MARKER(device.GetDevice(), cmd, "Mesh pass");  // one-line form, usable from any namespace
+    // ... record the pass ...
+}
 ```
 
-`SCOPED_MARKER(device, obj, "text")` is the one-line form of the same declaration. It expands to an
-unqualified `ScopedMarker`, so it compiles only inside `namespace Muyo` or where `using Muyo::ScopedMarker;`
-is in scope; everywhere else, declare the class as above.
+`SCOPED_MARKER(device, obj, "text")` is the one-line form of the same declaration. It expands to
+`::Muyo::ScopedMarker(device, obj, "text")`, so it works from any namespace.
 
 ## Failure index
 

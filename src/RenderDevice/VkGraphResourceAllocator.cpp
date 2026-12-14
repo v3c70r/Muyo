@@ -332,7 +332,10 @@ void VkGraphResourceAllocator::FreeBuffer(VkBuffer& buffer, RenderGraph::GraphMe
 {
     VmaAllocation allocation = ToAllocation(memory);
     m_allocator.FreeBuffer(buffer, allocation);
-    memory = ToBlock(allocation);
+    // VkMemoryAllocator::FreeBuffer documents that its arguments keep their (now stale) values; the graph
+    // interface promises nulls, so clear both here (#346).
+    buffer = VK_NULL_HANDLE;
+    memory = {};
 }
 
 void* VkGraphResourceAllocator::MapMemory(RenderGraph::GraphMemoryBlock block, VkDeviceSize offset)
