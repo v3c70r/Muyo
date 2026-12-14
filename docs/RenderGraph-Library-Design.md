@@ -118,6 +118,9 @@ The boundary is **checkable**, not prose:
   the header includes only public and device headers. `render_graph_docs.py --check` fails when a public header
   includes an internal one. The public include directory is exactly `PUBLIC_HEADERS`, and the package has no
   `include/Muyo/detail/RenderGraph/` directory.
+- A compile-only target, `vma_free_header_probe`, is built with the test targets and compiles every public
+  graph header with a shadowing `vk_mem_alloc.h` that `#error`s, so a VMA include returning to the surface
+  fails the build (#293).
 
 **What is not promised.** The internal headers have no source compatibility guarantee, and the surface has no ABI
 stability yet (the C ABI is the later wrapper in §1). A consumer that needs an internal type reopens this decision
@@ -130,7 +133,11 @@ carries the reflection object. The VMA vocabulary left the graph's surface in #2
 graph-owned `GraphMemoryUsage`. `VkGraphResourceAllocator` is the graph-facing code that maps it
 one-to-one to `VmaMemoryUsage`, so a consumer can implement `IGraphResourceAllocator` without including
 `vk_mem_alloc.h`. VMA stays on `muyo_device`'s surface, where `VkMemoryAllocator` and
-`VkGraphResourceAllocator` speak it; packaging those dependencies is #73.
+`VkGraphResourceAllocator` speak it; packaging those dependencies is #73. The graph-owned enum also states
+the host-visibility contract explicitly: only `CpuToGpu` and `CpuOnly` are host-visible for `HOST_WRITE` and
+transient uploads, whatever an allocator maps another value to (VMA's `GPU_TO_CPU` guarantees `HOST_VISIBLE`
+but does not widen that promise). A transient buffer carrying an `Auto*` usage reaches VMA's generic
+allocation and aborts instead of failing as a named declaration error (#381).
 
 ### 2. The device is a shared library, not an inverted dependency
 

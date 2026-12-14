@@ -180,6 +180,10 @@ and SPIRV-Reflect as exported targets because `muyo_device`'s public headers (`V
 `VkGraphResourceAllocator.h`) speak VMA and `muyo_rg` links `muyo_device`, and it exports the Vulkan include
 directory so a consumer names no Vulkan include path (#73, #338).
 
+A compile-only target, `vma_free_header_probe`, is built with the test targets and includes every public
+graph header with a shadowing `vk_mem_alloc.h` that `#error`s, so a VMA include returning to the surface
+fails the build rather than being caught only by a manual check (#293).
+
 ### Memory usage
 
 A graph declaration and the allocator interface use the graph-owned `RenderGraph::GraphMemoryUsage`:
@@ -188,34 +192,39 @@ A graph declaration and the allocator interface use the graph-owned `RenderGraph
 `CreateBuffer`, `CreateImage`, `AllocateAliasingBlock` and `AllocateBuffer`. `ImageResourceDesc` has no
 memory-usage field; a graph-owned image is always requested as `GpuOnly`.
 
-Only `CpuToGpu` and `CpuOnly` are treated as promising host-visible memory. `AddNode()` rejects a
+The graph's host-visible promise is the two-value set `CpuToGpu` and `CpuOnly`. `AddNode()` rejects a
 `HOST_WRITE` on a declared buffer with any other value, and a transient buffer that declares no
-`TRANSFER_DST` usage bit throws from `SetData()` unless its usage is one of those two. `GpuToCpu` and
-`CpuCopy` may be host-visible under a particular allocator but do not satisfy either check.
+`TRANSFER_DST` usage bit throws from `SetData()` unless its usage is one of those two. No other value
+carries that promise, even where an allocator maps it to host-visible memory: the VMA-backed allocator
+maps `GpuToCpu` to VMA's `GPU_TO_CPU`, which guarantees `HOST_VISIBLE`, and `CpuCopy` to a mode that
+does not prefer device-local memory, yet the graph still does not treat either as host-visible.
 
-`muyo_device`'s `VkGraphResourceAllocator` maps each value one-to-one to VMA's usage of the same name:
+`muyo_device`'s `VkGraphResourceAllocator` maps each value one-to-one to VMA's usage of the same name,
+pinned by a compile-time `static_assert` per row in `VkGraphResourceAllocator.cpp`:
 
-| `GraphMemoryUsage` | `VmaMemoryUsage` |
-| --- | --- |
-| `Unknown` | `VMA_MEMORY_USAGE_UNKNOWN` |
-| `GpuOnly` | `VMA_MEMORY_USAGE_GPU_ONLY` |
-| `CpuOnly` | `VMA_MEMORY_USAGE_CPU_ONLY` |
-| `CpuToGpu` | `VMA_MEMORY_USAGE_CPU_TO_GPU` |
-| `GpuToCpu` | `VMA_MEMORY_USAGE_GPU_TO_CPU` |
-| `CpuCopy` | `VMA_MEMORY_USAGE_CPU_COPY` |
-| `GpuLazilyAllocated` | `VMA_MEMORY_USAGE_GPU_LAZILY_ALLOCATED` |
-| `Auto` | `VMA_MEMORY_USAGE_AUTO` |
-| `AutoPreferDevice` | `VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE` |
-| `AutoPreferHost` | `VMA_MEMORY_USAGE_AUTO_PREFER_HOST` |
+| `GraphMemoryUsage` | `VmaMemoryUsage` | Graph host-visible promise |
+| --- | --- | --- |
+| `Unknown` | `VMA_MEMORY_USAGE_UNKNOWN` | no |
+| `GpuOnly` | `VMA_MEMORY_USAGE_GPU_ONLY` | no |
+| `CpuOnly` | `VMA_MEMORY_USAGE_CPU_ONLY` | yes |
+| `CpuToGpu` | `VMA_MEMORY_USAGE_CPU_TO_GPU` | yes |
+| `GpuToCpu` | `VMA_MEMORY_USAGE_GPU_TO_CPU` | no |
+| `CpuCopy` | `VMA_MEMORY_USAGE_CPU_COPY` | no |
+| `GpuLazilyAllocated` | `VMA_MEMORY_USAGE_GPU_LAZILY_ALLOCATED` | no |
+| `Auto` | `VMA_MEMORY_USAGE_AUTO` | no |
+| `AutoPreferDevice` | `VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE` | no |
+| `AutoPreferHost` | `VMA_MEMORY_USAGE_AUTO_PREFER_HOST` | no |
 
 Failure modes of that mapping are VMA's: a failed allocation aborts through `VK_ASSERT`;
 `GpuLazilyAllocated` fails where the device has no lazily allocated memory type; and VMA's `Auto*` modes
 need the resource's create info, so `CreateBuffer`, `CreateImage` and `AllocateBuffer` accept them while
 `AllocateAliasingBlock` (no create info) does not: VMA asserts on them in a debug build, and the failed
-allocation aborts through `VK_ASSERT` in a release build. VMA also requires host-access flags to map an
-`Auto*` allocation, which `VkMemoryAllocator` does not set, so declare a buffer you intend to map as
-`CpuToGpu` or `CpuOnly`. A custom allocator decides what each value means for its own memory manager; the
-graph relies only on the host-visibility contract above.
+allocation aborts through `VK_ASSERT` in a release build. A transient buffer declared with an `Auto*`
+usage therefore reaches `AllocateAliasingBlock` and aborts inside VMA instead of failing as a named
+declaration error (#381). VMA also requires host-access flags to map an `Auto*` allocation, which
+`VkMemoryAllocator` does not set, so declare a buffer you intend to map as `CpuToGpu` or `CpuOnly`. A
+custom allocator decides what each value means for its own memory manager; the graph relies only on the
+host-visibility contract above.
 
 ## Resource lifetimes
 
@@ -502,9 +511,9 @@ Nodes with no edges are still scheduled.
 - **Barriers** — image layouts, access masks and pipeline stages are derived from each resource's
   `ResourceUsage` (see `K_USAGE_POLICIES` in `ResourceUseResolver.h`). Two details matter when
   declaring a use: `WRITE` is a **shader** store and `HOST_WRITE` is a write through a mapping — a `CPU`
-  node must use the latter, and a host write is rejected unless the buffer's memory usage promises host
-  visibility (`CpuToGpu` or `CpuOnly`) — and a stage the device does not enable is filtered out of the
-  mask rather than emitted.
+  node must use the latter, and a host write is rejected unless the buffer's memory usage is one of the
+  graph's two host-visible usages (`CpuToGpu` or `CpuOnly`) — and a stage the device does not enable is
+  filtered out of the mask rather than emitted.
 - **Dynamic rendering** — graphics nodes are wrapped in `vkCmdBeginRendering`/`vkCmdEndRendering`
   automatically; the first writer of an attachment clears it.
 - **Pipelines and descriptors** — built from the declared shaders, PSO and resource uses; every
@@ -878,7 +887,7 @@ pipeline/descriptor compilation. A test for a later check therefore has to satis
 | `` ... is a CPU node and declares WRITE of buffer 'R' `` | host write | Declare `HOST_WRITE`: a CPU node writes through the host, and `WRITE` is a shader store. |
 | `` ... is a CPU node and declares WRITE of image 'R' `` | host write | There is no host image write; stage it and copy with `TRANSFER_DEST`. |
 | `` ... declares HOST_WRITE of image 'R' `` | host write | There is no host image write; stage it and copy with `TRANSFER_DEST`. |
-| `` ... declares HOST_WRITE of buffer 'R', which was declared with a memory usage that does not promise host visibility `` | host write | Declare the buffer `GraphMemoryUsage::CpuToGpu` or `GraphMemoryUsage::CpuOnly`. |
+| `` ... declares HOST_WRITE of buffer 'R', but its declared memory usage is not one of the graph's host-visible usages `` | host write | Declare the buffer `GraphMemoryUsage::CpuToGpu` or `GraphMemoryUsage::CpuOnly`. |
 | `` Node 'N' needs the descriptor heap, but RenderGraphServices::descriptorHeap is null `` | heap | Inject a `DescriptorHeapService`; the graph path is heap-only since B1b. |
 | `` Node 'N' declares descriptor bindings; the graph path is heap-only since B1b `` | heap | Convert the shaders to a `.heap.slang` variant. |
 | `` Node 'N' binds buffer 'R' to the descriptor heap, but it was created without VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT `` | heap buffer | Create an imported buffer with the bit; a graph-owned buffer gets it added at `Build()` (#337). |

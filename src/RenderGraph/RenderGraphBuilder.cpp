@@ -2221,14 +2221,15 @@ void ValidateUseAgainstResource(const std::string& nodeName, const ResourceUse& 
             // A two-value allowlist on purpose. The `Auto*` modes resolve at allocation time, and this check
             // runs before anything is allocated - so it cannot know whether the allocator would pick host-visible
             // memory. A buffer whose host visibility the barrier will rely on should say `CpuToGpu`, which puts
-            // the property in the declaration rather than in the allocator's choice.
+            // the property in the declaration rather than in the allocator's choice. This two-value set is the
+            // graph's contract even where an allocator maps another value to host-visible memory.
             const auto& bufferDesc = std::get<BufferResourceDesc>(*desc);
             if (bufferDesc.memoryProperties != GraphMemoryUsage::CpuToGpu &&
                 bufferDesc.memoryProperties != GraphMemoryUsage::CpuOnly)
             {
                 throw std::runtime_error("Node '" + nodeName + "' declares HOST_WRITE of buffer '" + use.handle +
-                                         "', which was declared with a memory usage that does not promise host "
-                                         "visibility. A host write needs GraphMemoryUsage::CpuToGpu or "
+                                         "', but its declared memory usage is not one of the graph's host-visible "
+                                         "usages. A host write needs GraphMemoryUsage::CpuToGpu or "
                                          "GraphMemoryUsage::CpuOnly.");
             }
         }
@@ -2710,6 +2711,9 @@ RenderGraphBuilder::Impl::TransientSlotStorage RenderGraphBuilder::Impl::CreateT
             resource->Adopt(buffer);
             requirements = m_services.resourceAllocator->QueryBufferRequirements(buffer);
             classKey = ClassOf(input.desc, requirements.memoryTypeBits);
+            // TODO(#381): an Auto* memory usage on a transient buffer reaches AllocateAliasingBlock, where
+            // VMA's generic allocation path cannot resolve it and aborts; reject it at declaration or supply
+            // the resource's create info to the block allocation instead.
             storage.buffers.emplace(input.handle, std::move(resource));
         }
         else

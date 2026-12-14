@@ -639,8 +639,10 @@ std::unique_ptr<Muyo::RenderGraph::IGraphResourceAllocator> MakeGraphAllocator(M
 owns its allocator constructs `VkGraphResourceAllocator(device, allocator)` instead. The allocator
 is device-scoped and must outlive every builder that uses it. Memory usage crosses the boundary as the
 graph-owned `GraphMemoryUsage`; `VkGraphResourceAllocator` maps each value one-to-one to VMA's
-`VmaMemoryUsage` (`RenderGraph.md`, "Memory usage", has the table). A consumer with its own memory manager
-implements the interface and never includes this header or `vk_mem_alloc.h`.
+`VmaMemoryUsage`. The mapping is mechanical, not a widening of the graph's contract: VMA's `GPU_TO_CPU`
+guarantees `HOST_VISIBLE`, yet the graph still treats only `CpuToGpu` and `CpuOnly` as host-visible
+(`RenderGraph.md`, "Memory usage", has the mapping table and the `Auto*` failure modes). A consumer with
+its own memory manager implements the interface and never includes this header or `vk_mem_alloc.h`.
 
 ## Extension entry points
 

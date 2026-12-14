@@ -169,9 +169,13 @@ private:
 /// The graph speaks `RenderGraph::GraphMemoryUsage`; this class maps each value one-to-one to the
 /// `VmaMemoryUsage` of the same name (`Unknown` to `VMA_MEMORY_USAGE_UNKNOWN`, `GpuOnly` to
 /// `VMA_MEMORY_USAGE_GPU_ONLY`, and so on through `AutoPreferHost`). The table is in
-/// `docs/RenderGraph.md` ("Memory usage"). VMA's `Auto*` modes are accepted only where VMA has the
-/// resource's create info, so `CreateBuffer`, `CreateImage` and `AllocateBuffer` pass them through while
-/// `AllocateAliasingBlock` - generic memory with no create info - is rejected by VMA for an `Auto*` usage.
+/// `docs/RenderGraph.md` ("Memory usage"). The mapping is mechanical rather than a widening of the
+/// graph's contract: the graph still treats only `CpuToGpu` and `CpuOnly` as host-visible, so VMA's
+/// `GPU_TO_CPU` - which does guarantee `HOST_VISIBLE` - is not accepted for a host write or a transient
+/// upload. VMA's `Auto*` modes are accepted only where VMA has the resource's create info, so
+/// `CreateBuffer`, `CreateImage` and `AllocateBuffer` pass them through while `AllocateAliasingBlock` -
+/// generic memory with no create info - is rejected by VMA for an `Auto*` usage; a transient buffer with
+/// an `Auto*` usage therefore aborts at `Build()` rather than failing as a named declaration error (#381).
 class VkGraphResourceAllocator final : public RenderGraph::IGraphResourceAllocator
 {
 public:
@@ -231,7 +235,7 @@ public:
     /// @param memoryUsage  Graph memory usage; mapped one-to-one to `VmaMemoryUsage`. VMA's `Auto*` modes
     ///                     are not valid for a block: VMA requires the resource's create info, which a
     ///                     block does not have, so they assert in a debug build and fail the allocation
-    ///                     (aborting via `VK_ASSERT`) in a release build.
+    ///                     (aborting via `VK_ASSERT`) in a release build (#381).
     /// @return An aliasing block. Free it with `FreeAliasingBlock` once everything bound to it is destroyed.
     /// @note Aborts via `VK_ASSERT` if `vmaAllocateMemory` fails.
     RenderGraph::GraphMemoryBlock AllocateAliasingBlock(const VkMemoryRequirements& requirements,

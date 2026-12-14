@@ -51,7 +51,7 @@ tracking issue and, where it blocks a consumer, is marked.
 | Graph-managed transients have a defined lifetime and aliasing policy | muyo-llm | holds | — |
 | A graph-owned buffer can be uploaded to and read back from the host after `Build()` through the resolver, without a `const_cast` | muyo-llm | holds | — (landed in #341) |
 | Device, allocator and descriptor allocation are injected, not global | muyo-llm | holds | — |
-| The graph's resource dependency is a narrow interface it owns — no engine resource types, global lookups or VMA types in its public headers | muyo-renderer, muyo-llm | holds | — (landed in #272, #293) |
+| The graph's resource dependency is a narrow interface it owns — no engine resource types, global lookups or VMA types in its public headers | muyo-renderer, muyo-llm | holds | — (landed in #272, #293; checked by `vma_free_header_probe`) |
 | A stated public surface (what is API and what is detail) | all | holds | — (listed in each guide, `docs/RenderGraph.md` and `docs/RenderDevice.md`; checked by `scripts/api_docs.py`) |
 | Every public entity is documented with its parameters, its return value and its failure mode, and the guides' examples compile against the public targets | all | holds | — (`docs/DocumentationStandard.md`, enforced by `scripts/api_docs.py --check` and the `doc_examples` build target) |
 | Specialization constants are applied at pipeline creation | muyo-llm | holds | — |

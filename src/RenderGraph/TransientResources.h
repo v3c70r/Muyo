@@ -124,7 +124,8 @@ public:
         if (pData == nullptr || size == 0) return;
 
         // Host-visible storage is written through the block's mapping, which is the only mapping an
-        // aliased buffer has.
+        // aliased buffer has. The graph's host-visible promise is CpuToGpu/CpuOnly (GraphMemoryUsage), so
+        // no other value takes this path even when an allocator maps it to host-visible memory.
         if (m_memoryUsage == GraphMemoryUsage::CpuToGpu || m_memoryUsage == GraphMemoryUsage::CpuOnly)
         {
             std::memcpy(Map(), pData, size);

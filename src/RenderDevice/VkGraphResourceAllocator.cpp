@@ -29,7 +29,7 @@ VmaAllocation ToAllocation(RenderGraph::GraphMemoryBlock block) { return reinter
 /// in `docs/RenderGraph.md` ("Memory usage").
 /// @param usage Graph memory usage.
 /// @return The VMA memory usage with the same name.
-VmaMemoryUsage ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage usage)
+constexpr VmaMemoryUsage ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage usage)
 {
     switch (usage)
     {
@@ -58,6 +58,21 @@ VmaMemoryUsage ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage usage)
     // report "no intended usage" rather than an indeterminate value.
     return VMA_MEMORY_USAGE_UNKNOWN;
 }
+
+// Mechanical mapping check (#293): one compile-time assertion per GraphMemoryUsage value, so a changed
+// branch or a mapping that drifts from docs/RenderGraph.md ("Memory usage") fails the build as well as
+// review.
+static_assert(ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage::Unknown) == VMA_MEMORY_USAGE_UNKNOWN);
+static_assert(ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage::GpuOnly) == VMA_MEMORY_USAGE_GPU_ONLY);
+static_assert(ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage::CpuOnly) == VMA_MEMORY_USAGE_CPU_ONLY);
+static_assert(ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage::CpuToGpu) == VMA_MEMORY_USAGE_CPU_TO_GPU);
+static_assert(ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage::GpuToCpu) == VMA_MEMORY_USAGE_GPU_TO_CPU);
+static_assert(ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage::CpuCopy) == VMA_MEMORY_USAGE_CPU_COPY);
+static_assert(ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage::GpuLazilyAllocated) ==
+              VMA_MEMORY_USAGE_GPU_LAZILY_ALLOCATED);
+static_assert(ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage::Auto) == VMA_MEMORY_USAGE_AUTO);
+static_assert(ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage::AutoPreferDevice) == VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+static_assert(ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage::AutoPreferHost) == VMA_MEMORY_USAGE_AUTO_PREFER_HOST);
 
 /// @param size Requested capacity in bytes.
 /// @return The same size rounded up to 256 bytes, so consecutive uploads of the same order reuse an

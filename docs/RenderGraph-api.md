@@ -607,28 +607,6 @@ Maps [FillMode](#namespacemuyo11rendergraph1a31e348e4b58493fa3f394f3310da5f75) t
 
 - `std::invalid_argument` — when `fillMode` is not one of its enumerators.
 
-<a id="namespacemuyo11rendergraph1af1a240c466edb65ad4ccc683a6411b64"></a>
-### `enum class GraphMemoryUsage`
-
-The kind of memory a graph resource or aliasing block is allocated from.
-
-A graph-owned vocabulary rather than VMA's memory-usage enum, so the graph's public headers can be included and [IGraphResourceAllocator](#classmuyo11rendergraph11igraphresourceallocator) implemented without `vk_mem_alloc.h` (#293). The VMA-backed [VkGraphResourceAllocator](RenderDevice-api.md#classmuyo11vkgraphresourceallocator) maps each value one-to-one to the VMA usage of the same name; the table is in `docs/RenderGraph.md` ("Memory usage"). A custom allocator decides what each value means for its own memory manager. The values are:
-
-- `Unknown`: no intended usage; the allocator chooses from the rest of the declaration.
-- `GpuOnly`: device-local memory, not intended to be mapped by the host.
-- `CpuOnly`: host-visible, host-coherent memory; one of the two usages treated as host-visible.
-- `CpuToGpu`: host-visible memory preferring device-local; the other usage treated as host-visible.
-- `GpuToCpu`: host-visible memory preferring host-cached.
-- `CpuCopy`: host-visible memory that does not prefer device-local; for copies.
-- `GpuLazilyAllocated`: lazily allocated device memory for transient attachments.
-- `Auto`: the allocator picks the best memory type for the resource.
-- `AutoPreferDevice`: like `Auto`, preferring device-local memory.
-- `AutoPreferHost`: like `Auto`, preferring host-visible memory.
-
-`Unknown` is the default when a declaration states no usage. The graph treats only `CpuToGpu` and `CpuOnly` as promising host-visible memory: a `ResourceIOType::HOST_WRITE` on a declared buffer with any other value is rejected when the node is added (throwing `std::runtime_error`), and a transient buffer with no `TRANSFER_DST` usage bit throws from `SetData()` unless its usage is one of those two. `GpuToCpu` and `CpuCopy` may be host-visible under a particular allocator but do not satisfy either check.
-
-Failure modes belong to the allocator implementation. The VMA-backed allocator aborts via [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511) when an allocation fails; `GpuLazilyAllocated` needs a lazily allocated memory type to exist on the device, and VMA's `Auto*` modes are accepted only where the allocator has the resource's create info.
-
 <a id="namespacemuyo1a2cc25571b19b7b79d9672de9a3698f75"></a>
 ### `void Muyo::endMarker(VkDevice device, VkCommandBuffer cmd)`
 
@@ -654,6 +632,28 @@ One place instead of five: every check that asks "is this a write" has to answer
 ### `enum class CullMode`
 
 Face culling mode.
+
+<a id="namespacemuyo11rendergraph1af1a240c466edb65ad4ccc683a6411b64"></a>
+### `enum class GraphMemoryUsage`
+
+The kind of memory a graph resource or aliasing block is allocated from.
+
+A graph-owned vocabulary rather than VMA's memory-usage enum, so the graph's public headers can be included and [IGraphResourceAllocator](#classmuyo11rendergraph11igraphresourceallocator) implemented without `vk_mem_alloc.h` (#293). The VMA-backed [VkGraphResourceAllocator](RenderDevice-api.md#classmuyo11vkgraphresourceallocator) maps each value one-to-one to the VMA usage of the same name; the table is in `docs/RenderGraph.md` ("Memory usage"). A custom allocator decides what each value means for its own memory manager. The values are:
+
+- `Unknown`: no intended usage; the allocator chooses from the rest of the declaration.
+- `GpuOnly`: device-local memory, not intended to be mapped by the host.
+- `CpuOnly`: host-visible, host-coherent memory; one of the graph's two host-visible usages.
+- `CpuToGpu`: host-visible memory preferring device-local; the graph's other host-visible usage.
+- `GpuToCpu`: memory intended for host reads, preferring host-cached; not one of the graph's host-visible usages.
+- `CpuCopy`: memory intended for copies, not preferring device-local; not one of the graph's host-visible usages.
+- `GpuLazilyAllocated`: lazily allocated device memory for transient attachments.
+- `Auto`: the allocator picks the best memory type for the resource.
+- `AutoPreferDevice`: like `Auto`, preferring device-local memory.
+- `AutoPreferHost`: like `Auto`, preferring host-visible memory; not a host-visibility promise.
+
+`Unknown` is the default when a declaration states no usage. The graph's host-visible promise is the two-value set `CpuToGpu` and `CpuOnly`: a `ResourceIOType::HOST_WRITE` on a declared buffer with any other value is rejected when the node is added (throwing `std::runtime_error`), and a transient buffer with no `TRANSFER_DST` usage bit throws from `SetData()` unless its usage is one of those two. No other value carries that promise regardless of what an allocator maps it to: the VMA-backed allocator maps `GpuToCpu` to a mode that guarantees `HOST_VISIBLE` memory and `CpuCopy` to one that does not prefer device-local memory, yet the graph still does not treat either as host-visible.
+
+Failure modes belong to the allocator implementation. The VMA-backed allocator aborts via [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511) when an allocation fails; `GpuLazilyAllocated` needs a lazily allocated memory type to exist on the device, and VMA's `Auto*` modes are accepted only where the allocator has the resource's create info - a transient buffer reaches `AllocateAliasingBlock` and aborts inside VMA instead of failing as a named declaration error (#381).
 
 <a id="namespacemuyo11rendergraph1a10bdbfde8c7b21a5c631686463049fcf"></a>
 ### `uint64_t Muyo::RenderGraph::HashSpirv(const std::vector<uint32_t> &code)`
@@ -896,13 +896,6 @@ Names a barrier kind for a serialised trace.
 
 **Returns** — `image`, `buffer` or `memory`.
 
-<a id="namespacemuyo11rendergraph1ac23bc9dc39efb4a992179a2b56ef6f38"></a>
-### `enum class GraphBufferPool`
-
-Which allocation pool a buffer belongs to.
-
-A graph-owned enum rather than the device allocator's [PoolType](#namespacemuyo1aeb833fe9301b153d621a23c3929a3238), so the graph can ask for the shader-binding-table alignment without including a device header. VMA's SBT pool exists because a shader binding table's device address must meet `shaderGroupBaseAlignment`; the caller states the intent and the implementation maps it.
-
 <a id="namespacemuyo11rendergraph1a4eafecabcbce83f7ce42ce02288b0c5d"></a>
 ### `const char * Muyo::RenderGraph::NameOf(VkImageLayout layout)`
 
@@ -924,6 +917,13 @@ Names a wait reason for a serialised trace.
 | `reason` | Wait reason to name. |
 
 **Returns** — `timeline` or `caller`.
+
+<a id="namespacemuyo11rendergraph1ac23bc9dc39efb4a992179a2b56ef6f38"></a>
+### `enum class GraphBufferPool`
+
+Which allocation pool a buffer belongs to.
+
+A graph-owned enum rather than the device allocator's [PoolType](#namespacemuyo1aeb833fe9301b153d621a23c3929a3238), so the graph can ask for the shader-binding-table alignment without including a device header. VMA's SBT pool exists because a shader binding table's device address must meet `shaderGroupBaseAlignment`; the caller states the intent and the implementation maps it.
 
 <a id="namespacemuyo11rendergraph1aa38fa5fab34d4e5ee6b2af2bd5d192ed"></a>
 ### `void Muyo::RenderGraph::ValidateBufferRange(const ResourceHandle &nodeName, const ResourceHandle &handle, const BufferRange &range, uint64_t bufferSize, uint64_t requiredAlignment)`

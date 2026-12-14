@@ -234,31 +234,40 @@ TEST_CASE("RenderGraph standalone: a graph-owned image is an IGraphImage", "[Ren
     CHECK(pImage->GetImageExtent().height == 8);
 }
 
-TEST_CASE("RenderGraph standalone: HOST_WRITE rejects a buffer that does not promise host-visible memory",
+TEST_CASE("RenderGraph standalone: HOST_WRITE rejects usages outside the graph's host-visible promise",
           "[RenderGraph][Standalone]")
 {
     StandaloneDevice standalone;
     VkGraphResourceAllocator graphAllocator(standalone.device, standalone.allocator);
 
     RenderGraphBuilder builder(RenderGraphServices{.device = &standalone.device, .resourceAllocator = &graphAllocator});
-    builder.AddResource("GpuOut", BufferResourceDesc{.count = 1,
-                                                     .stride = sizeof(uint32_t),
-                                                     .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                                     .memoryProperties = GraphMemoryUsage::GpuOnly,
-                                                     .lifetime = ResourceLifetime::Persistent});
 
-    // The two-value allowlist is checked before anything is allocated, so a declaration that only says
-    // GpuOnly is rejected with the values a caller has to use instead.
-    CHECK_THROWS_WITH(
-        builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "HostWriteGpuOut",
-                                                  .queueType = QueueType::CPU,
-                                                  .resourceUses = {{.handle = ResourceHandle("GpuOut"),
-                                                                    .io = ResourceIOType::HOST_WRITE,
-                                                                    .usage = ResourceUsage::STORAGE_BUFFER,
-                                                                    .kind = ResourceKind::BUFFER}},
-                                                  .execute = [](RenderGraphNodeContext&) {}}),
-        Catch::Matchers::ContainsSubstring("GraphMemoryUsage::CpuToGpu") &&
-            Catch::Matchers::ContainsSubstring("GraphMemoryUsage::CpuOnly"));
+    // The two-value allowlist is checked before anything is allocated, so a declaration outside it is
+    // rejected with the values a caller has to use instead.
+    auto addHostWriteAndExpectRejection = [&builder](const std::string& handle, GraphMemoryUsage usage)
+    {
+        builder.AddResource(handle, BufferResourceDesc{.count = 1,
+                                                       .stride = sizeof(uint32_t),
+                                                       .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                                       .memoryProperties = usage,
+                                                       .lifetime = ResourceLifetime::Persistent});
+        CHECK_THROWS_WITH(
+            builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "HostWrite" + handle,
+                                                      .queueType = QueueType::CPU,
+                                                      .resourceUses = {{.handle = ResourceHandle(handle),
+                                                                        .io = ResourceIOType::HOST_WRITE,
+                                                                        .usage = ResourceUsage::STORAGE_BUFFER,
+                                                                        .kind = ResourceKind::BUFFER}},
+                                                      .execute = [](RenderGraphNodeContext&) {}}),
+            Catch::Matchers::ContainsSubstring("graph's host-visible usages") &&
+                Catch::Matchers::ContainsSubstring("GraphMemoryUsage::CpuToGpu") &&
+                Catch::Matchers::ContainsSubstring("GraphMemoryUsage::CpuOnly"));
+    };
+
+    addHostWriteAndExpectRejection("GpuOut", GraphMemoryUsage::GpuOnly);
+    // GpuToCpu is rejected as well, even though the VMA-backed allocator maps it to a mode that guarantees
+    // HOST_VISIBLE: the graph's two-value promise is narrower than the allocator's mapping (#370 review A1).
+    addHostWriteAndExpectRejection("ReadbackOut", GraphMemoryUsage::GpuToCpu);
 }
 
 namespace

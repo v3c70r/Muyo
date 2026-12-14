@@ -86,36 +86,42 @@ struct GraphMemoryBlock
 ///
 /// - `Unknown`: no intended usage; the allocator chooses from the rest of the declaration.
 /// - `GpuOnly`: device-local memory, not intended to be mapped by the host.
-/// - `CpuOnly`: host-visible, host-coherent memory; one of the two usages treated as host-visible.
-/// - `CpuToGpu`: host-visible memory preferring device-local; the other usage treated as host-visible.
-/// - `GpuToCpu`: host-visible memory preferring host-cached.
-/// - `CpuCopy`: host-visible memory that does not prefer device-local; for copies.
+/// - `CpuOnly`: host-visible, host-coherent memory; one of the graph's two host-visible usages.
+/// - `CpuToGpu`: host-visible memory preferring device-local; the graph's other host-visible usage.
+/// - `GpuToCpu`: memory intended for host reads, preferring host-cached; not one of the graph's
+///   host-visible usages.
+/// - `CpuCopy`: memory intended for copies, not preferring device-local; not one of the graph's
+///   host-visible usages.
 /// - `GpuLazilyAllocated`: lazily allocated device memory for transient attachments.
 /// - `Auto`: the allocator picks the best memory type for the resource.
 /// - `AutoPreferDevice`: like `Auto`, preferring device-local memory.
-/// - `AutoPreferHost`: like `Auto`, preferring host-visible memory.
+/// - `AutoPreferHost`: like `Auto`, preferring host-visible memory; not a host-visibility promise.
 ///
-/// `Unknown` is the default when a declaration states no usage. The graph treats only `CpuToGpu` and
-/// `CpuOnly` as promising host-visible memory: a `ResourceIOType::HOST_WRITE` on a declared buffer with any
+/// `Unknown` is the default when a declaration states no usage. The graph's host-visible promise is the
+/// two-value set `CpuToGpu` and `CpuOnly`: a `ResourceIOType::HOST_WRITE` on a declared buffer with any
 /// other value is rejected when the node is added (throwing `std::runtime_error`), and a transient buffer
-/// with no `TRANSFER_DST` usage bit throws from `SetData()` unless its usage is one of those two. `GpuToCpu`
-/// and `CpuCopy` may be host-visible under a particular allocator but do not satisfy either check.
+/// with no `TRANSFER_DST` usage bit throws from `SetData()` unless its usage is one of those two. No other
+/// value carries that promise regardless of what an allocator maps it to: the VMA-backed allocator maps
+/// `GpuToCpu` to a mode that guarantees `HOST_VISIBLE` memory and `CpuCopy` to one that does not prefer
+/// device-local memory, yet the graph still does not treat either as host-visible.
 ///
 /// Failure modes belong to the allocator implementation. The VMA-backed allocator aborts via `VK_ASSERT`
 /// when an allocation fails; `GpuLazilyAllocated` needs a lazily allocated memory type to exist on the
-/// device, and VMA's `Auto*` modes are accepted only where the allocator has the resource's create info.
+/// device, and VMA's `Auto*` modes are accepted only where the allocator has the resource's create info -
+/// a transient buffer reaches `AllocateAliasingBlock` and aborts inside VMA instead of failing as a named
+/// declaration error (#381).
 enum class GraphMemoryUsage : uint8_t
 {
     Unknown,             ///< No intended usage; the allocator chooses from the rest of the declaration.
     GpuOnly,             ///< Device-local memory, not intended to be mapped by the host.
-    CpuOnly,             ///< Host-visible, host-coherent memory; one of the two usages treated as host-visible.
-    CpuToGpu,            ///< Host-visible memory preferring device-local; the other host-visible usage.
-    GpuToCpu,            ///< Host-visible memory preferring host-cached.
-    CpuCopy,             ///< Host-visible memory that does not prefer device-local; for copies.
+    CpuOnly,             ///< Host-visible, host-coherent memory; one of the graph's two host-visible usages.
+    CpuToGpu,            ///< Host-visible memory preferring device-local; the graph's other host-visible usage.
+    GpuToCpu,            ///< Memory intended for host reads, preferring host-cached; not graph host-visible.
+    CpuCopy,             ///< Memory intended for copies, not preferring device-local; not graph host-visible.
     GpuLazilyAllocated,  ///< Lazily allocated device memory for transient attachments.
     Auto,                ///< The allocator picks the best memory type for the resource.
     AutoPreferDevice,    ///< Like `Auto`, preferring device-local memory.
-    AutoPreferHost,      ///< Like `Auto`, preferring host-visible memory.
+    AutoPreferHost,      ///< Like `Auto`, preferring host-visible memory; not a host-visibility promise.
 };
 
 /// The one thing every resource answers: what kind of Vulkan object it is.
