@@ -1085,3 +1085,119 @@ TEST_CASE("RenderGraphBarrier: every reader's barrier reaches the observer with 
     CHECK(observer.m_reports[2].buffers[0].dstStageMask == kFragmentStage);
     CHECK(observer.m_reports[2].buffers[0].dstAccessMask == kShaderRead);
 }
+
+// ── Aliasing hand-over (#366) ────────────────────────────────────────────────────────────────────────
+
+TEST_CASE("RenderGraphBarrier: an aliased first use waits for the previous occupant's last use", "[RenderGraphBarrier]")
+{
+    // #366. A transient that shares a slot with an earlier occupant must wait for that occupant's last use
+    // explicitly: the first-use barrier's default TOP_OF_PIPE source is equivalent to no source in the first
+    // synchronization scope, so the two resources' uses on the same bytes could overlap. The previous
+    // occupant's scope is seeded into the successor's state; the successor's own layout is unchanged.
+    SECTION("A write as the first use is ordered after a previous write")
+    {
+        BarrierPriorState prior;
+        SeedAliasHandover(prior, kComputeStage, kShaderWrite);
+        const ResolvedResourceUse firstWrite =
+            MakeBufferUse("Shared", ResourceIOType::WRITE, kComputeStage, kShaderWrite);
+        const BarrierMasks masks = DeriveBarrierMasks(prior, firstWrite, 0);
+        CHECK(masks.bNeeded);
+        CHECK(masks.srcStage == kComputeStage);
+        CHECK(masks.srcAccess == kShaderWrite);
+        CHECK(masks.dstStage == kComputeStage);
+        CHECK(masks.dstAccess == kShaderWrite);
+        CHECK(masks.oldLayout == VK_IMAGE_LAYOUT_UNDEFINED);
+    }
+
+    SECTION("A read as the first use waits on the same source and keeps its own destination scope")
+    {
+        BarrierPriorState prior;
+        SeedAliasHandover(prior, kTransferStage, kTransferRead);
+        const ResolvedResourceUse firstRead =
+            MakeBufferUse("Shared", ResourceIOType::READ, kFragmentStage, kShaderRead);
+        const BarrierMasks masks = DeriveBarrierMasks(prior, firstRead, 0);
+        CHECK(masks.bNeeded);
+        CHECK(masks.srcStage == kTransferStage);
+        CHECK(masks.srcAccess == kTransferRead);
+        CHECK((masks.dstStage & kFragmentStage) != 0);
+        CHECK(masks.dstAccess == kShaderRead);
+    }
+
+    SECTION("A host-written first use unions the host source with the previous occupant")
+    {
+        BarrierPriorState prior;
+        prior.bWrittenByHost = true;
+        SeedAliasHandover(prior, kTransferStage, kTransferRead);
+        const ResolvedResourceUse firstRead =
+            MakeBufferUse("Shared", ResourceIOType::READ, kFragmentStage, kShaderRead);
+        const BarrierMasks masks = DeriveBarrierMasks(prior, firstRead, 0);
+        CHECK(masks.bNeeded);
+        CHECK((masks.srcStage & VK_PIPELINE_STAGE_2_HOST_BIT) != 0);
+        CHECK((masks.srcStage & kTransferStage) != 0);
+        CHECK((masks.srcAccess & VK_ACCESS_2_HOST_WRITE_BIT) != 0);
+        CHECK((masks.srcAccess & kTransferRead) != 0);
+        CHECK((masks.dstStage & kFragmentStage) != 0);
+        CHECK(masks.oldLayout == VK_IMAGE_LAYOUT_UNDEFINED);
+    }
+
+    SECTION("A host write declared as the first GPU use is ordered after the previous occupant")
+    {
+        // A GPU node can declare a mapped write instead of a CPU node doing it; that path has no
+        // `bWrittenByHost` state, so the alias hand-over source is the first-use source and the destination
+        // scope is the host stage.
+        BarrierPriorState prior;
+        SeedAliasHandover(prior, kTransferStage, kTransferRead);
+        const ResolvedResourceUse hostWrite = MakeBufferUse("Shared", ResourceIOType::HOST_WRITE,
+                                                            VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_WRITE_BIT);
+        const BarrierMasks masks = DeriveBarrierMasks(prior, hostWrite, 0);
+        CHECK(masks.bNeeded);
+        CHECK(masks.srcStage == kTransferStage);
+        CHECK(masks.srcAccess == kTransferRead);
+        CHECK(masks.dstStage == VK_PIPELINE_STAGE_2_HOST_BIT);
+        CHECK(masks.dstAccess == VK_ACCESS_2_HOST_WRITE_BIT);
+        CHECK(masks.oldLayout == VK_IMAGE_LAYOUT_UNDEFINED);
+    }
+
+    SECTION("An aliased image still transitions from its own UNDEFINED layout")
+    {
+        // The previous occupant wrote the bytes as a colour attachment. That image may have left its memory
+        // in COLOR_ATTACHMENT_OPTIMAL, but a fresh aliased image has its own layout state and has never been
+        // in any layout: its transition must start from UNDEFINED, or it would claim to preserve content it
+        // does not own. The execution dependency on the old occupant is separate from the layout transition.
+        BarrierPriorState prior;
+        SeedAliasHandover(prior, kColorOutputStage, kColorWrite);
+        const ResourceUse colorWrite{.handle = ResourceHandle("AliasedTarget"),
+                                     .io = ResourceIOType::WRITE,
+                                     .usage = ResourceUsage::COLOR_ATTACHMENT,
+                                     .kind = ResourceKind::IMAGE};
+        const BarrierMasks masks = DeriveBarrierMasks(prior, ResolveResourceUse(colorWrite), 0);
+        CHECK(masks.bNeeded);
+        CHECK(masks.srcStage == kColorOutputStage);
+        CHECK((masks.srcAccess & kColorWrite) != 0);
+        CHECK(masks.oldLayout == VK_IMAGE_LAYOUT_UNDEFINED);
+        CHECK(masks.newLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        CHECK(masks.dstStage == kColorOutputStage);
+        CHECK(masks.dstAccess == kColorWrite);
+    }
+
+    SECTION("The hand-over source is consumed by the first use")
+    {
+        BarrierPriorState prior;
+        SeedAliasHandover(prior, kTransferStage, kTransferRead);
+        const ResolvedResourceUse firstWrite =
+            MakeBufferUse("Shared", ResourceIOType::WRITE, kComputeStage, kShaderWrite);
+        const ResolvedResourceUse nextRead = MakeBufferUse("Shared", ResourceIOType::READ, kFragmentStage, kShaderRead);
+
+        const BarrierPriorState afterFirst = RecordAccess(prior, firstWrite);
+        CHECK(afterFirst.aliasStages == VK_PIPELINE_STAGE_2_NONE);
+        CHECK(afterFirst.aliasAccess == 0);
+
+        // The next barrier is derived from this resource's own history: the pending write, not the old
+        // occupant's read.
+        const BarrierMasks next = DeriveBarrierMasks(afterFirst, nextRead, 0);
+        CHECK(next.bNeeded);
+        CHECK((next.srcStage & kComputeStage) != 0);
+        CHECK((next.srcAccess & kShaderWrite) != 0);
+        CHECK((next.srcStage & kTransferStage) == 0);
+    }
+}

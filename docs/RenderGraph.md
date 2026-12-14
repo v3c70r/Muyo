@@ -299,12 +299,16 @@ may occupy the same bytes, and a `Persistent` one never may.
 `Build()` consumes the ranges. **Transient buffers and images alike** are created unbound, their
 requirements are queried, and they are bound into one block per compatibility class at offsets the planner
 chooses - so two transients whose ranges do not overlap share an address. **They must also run on the same
-queue family.** The graph's barriers order a hand-over within one family (a barrier's first scope covers
-earlier commands on the same queue, so the new resource's first-use barrier waits on the old resource's last
-use), but nothing orders one across families: the executor waits only on a *shared handle*, and an aliased
-pair is two. A transient whose uses span families therefore shares its bytes with nothing. An image's
-compatibility class is its create info, so two images share a block only when format, extent, mips, layers and
-usage all match; both
+queue family.** Each slot's members are in first-use order, and the graph orders the hand-over within one
+family explicitly: the next member's first-use barrier takes its source scope from the previous member's last
+use, so it waits for the old resource to finish instead of relying on barrier ordering alone. An aliased
+image's own layout transition still starts from `UNDEFINED`; only the execution dependency comes from the
+previous occupant. Nothing orders a hand-over across families: the executor waits only on a *shared handle*,
+and an aliased pair is two. A transient whose uses span families therefore shares its bytes with nothing. A
+transient with a host-side use - a `CPU` node's use or a `HOST_WRITE` use - also shares its bytes with nothing:
+host work runs before the execution's GPU work is submitted, so a later member's host write could land before
+an earlier member's GPU use, which no device barrier can order. An image's compatibility class is its create
+info, so two images share a block only when format, extent, mips, layers and usage all match; both
 the graph path and the resource-manager path take the usage flags from `EffectiveImageUsageFlags`, so the two
 cannot disagree about what an image is. An image's **view is created only after it is bound** - a view of an
 image with no memory bound is a validation error (`VUID-VkImageViewCreateInfo-image-01020`) - so the order is

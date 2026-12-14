@@ -285,7 +285,14 @@ struct RenderGraphBuilder::Impl
         ResourceDesc desc;
         TransientLiveRange liveRange;         ///< First/last execution-order use.
         uint64_t sharingDomain = 0;           ///< Queue family, one-based; 0 means no GPU use.
-        bool canShareSlot = true;             ///< False when its uses span queue families.
+        bool canShareSlot = true;             ///< False when its uses span families or it is host-written.
+    };
+
+    /// The previous slot occupant's last-use scope, seeded into a successor's first barrier at Execute (#366).
+    struct AliasHandoverSource
+    {
+        VkPipelineStageFlags2 stages = VK_PIPELINE_STAGE_2_NONE;  ///< Previous occupant's last-use stages.
+        VkAccessFlags2 access = 0;                                ///< Previous occupant's last-use access.
     };
 
     /// Content key for a descriptor-heap slot (B2b-2).
@@ -523,6 +530,11 @@ struct RenderGraphBuilder::Impl
     /// @param inputs  Planning identity of every used aliased transient.
     /// @param planKey This build's identity; compared with `m_transientPlanKey`.
     void BuildAliasedTransients(const std::vector<TransientPlanInput>& inputs, const std::string& planKey);
+    /// For every aliased transient with a predecessor, gather the predecessor's last-use scope (#366).
+    /// @param executionOrder Node order, used to find each predecessor's last use.
+    /// @return Hand-over source per successor handle.
+    std::unordered_map<ResourceHandle, AliasHandoverSource> GatherAliasHandoverSources(
+        const std::vector<std::string>& executionOrder) const;
     /// Destroy every slot's transient resources and then free its blocks. The caller must have drained
     /// every execution: a block freed under in-flight work is a use-after-free. Safe to call repeatedly.
     void DestroyAliasedTransients();
@@ -654,6 +666,9 @@ struct RenderGraphBuilder::Impl
     // Tracked resource access state for barrier generation between nodes. The derivation lives in
     // RenderGraphBarrier.h, as a free function, so the masks can be tested without a device.
     std::unordered_map<ResourceHandle, BarrierPriorState> m_resourceAccessStates;
+    /// The previous slot occupant's last-use scope for each aliased transient, computed at Build and seeded into
+    /// `m_resourceAccessStates` at Execute so the successor's first barrier waits for it (#366).
+    std::unordered_map<ResourceHandle, AliasHandoverSource> m_aliasHandoverSources;
 
     std::unordered_map<std::string, RenderGraphNode> m_renderGraphNodes;
     CompiledRenderGraph m_compiledGraph;
@@ -2572,21 +2587,33 @@ void RenderGraphBuilder::Impl::DestroyAliasedTransients()
     m_transientSlots.clear();
     m_transientMemoryPlan = TransientMemoryPlan{};
     m_transientPlanKey.clear();
+    m_aliasHandoverSources.clear();
 }
 
 std::vector<RenderGraphBuilder::Impl::TransientPlanInput> RenderGraphBuilder::Impl::GatherTransientPlanInputs(
     const std::vector<std::string>& executionOrder) const
 {
-    // A resource may share a slot only with one whose uses run on the same queue family. Within a family
-    // the graph's own barriers order the hand-over; across families nothing does, because the executor
-    // inserts a wait only for a *shared handle* and an aliased pair is two handles. So each resource is
-    // given the family its GPU uses run on, or none for a host-written one, and one used on both families
-    // is marked as sharing with nothing.
+    // A resource may share a slot only with one whose uses run on the same queue family, and never if it has a
+    // host-side use. Within a family the graph orders the hand-over explicitly, from the previous member's last use
+    // to the next member's first use (`GatherAliasHandoverSources`); across families nothing does, because the
+    // executor inserts a wait only for a *shared handle* and an aliased pair is two handles. A host write is
+    // excluded for the same reason: CPU nodes (and host-mapped callbacks) run before the execution's GPU work is
+    // submitted, so a later member's host write could land before the previous member's GPU use, and no device
+    // barrier can order that. So each resource is given the family its GPU uses run on, or none for a host-only
+    // one, and one used on both families or host-side is marked as sharing with nothing.
     std::unordered_map<ResourceHandle, uint32_t> transientFamily;
     std::unordered_set<ResourceHandle> spansFamilies;
+    std::unordered_set<ResourceHandle> hostWritten;
     for (const std::string& nodeName : executionOrder)
     {
         const RenderGraphNode& node = m_renderGraphNodes.at(nodeName);
+        for (const ResolvedResourceUse& use : node.resourceUses)
+        {
+            if (node.queueType == QueueType::CPU || use.io == ResourceIOType::HOST_WRITE)
+            {
+                hostWritten.insert(use.handle);
+            }
+        }
         if (node.queueType == QueueType::CPU) continue;
         const uint32_t family = GetQueueFamilyForType(GetQueueKey(node.queueType, node.async));
         for (const ResolvedResourceUse& use : node.resourceUses)
@@ -2623,7 +2650,8 @@ std::vector<RenderGraphBuilder::Impl::TransientPlanInput> RenderGraphBuilder::Im
         // Domain 0 is "no GPU use", so a single family is stored one-based to keep the two apart.
         const auto familyIt = transientFamily.find(handle);
         input.sharingDomain = (familyIt == transientFamily.end()) ? 0u : static_cast<uint64_t>(1u) + familyIt->second;
-        input.canShareSlot = spansFamilies.find(handle) == spansFamilies.end();
+        input.canShareSlot =
+            spansFamilies.find(handle) == spansFamilies.end() && hostWritten.find(handle) == hostWritten.end();
         inputs.push_back(input);
     }
 
@@ -2632,6 +2660,48 @@ std::vector<RenderGraphBuilder::Impl::TransientPlanInput> RenderGraphBuilder::Im
     std::sort(inputs.begin(), inputs.end(),
               [](const TransientPlanInput& a, const TransientPlanInput& b) { return a.handle < b.handle; });
     return inputs;
+}
+
+std::unordered_map<ResourceHandle, RenderGraphBuilder::Impl::AliasHandoverSource>
+RenderGraphBuilder::Impl::GatherAliasHandoverSources(const std::vector<std::string>& executionOrder) const
+{
+    std::unordered_map<ResourceHandle, AliasHandoverSource> sources;
+    const std::vector<TransientAliasHandover> handovers = TransientAliasHandovers(m_transientMemoryPlan);
+    if (handovers.empty()) return sources;
+
+    std::unordered_set<ResourceHandle> predecessors;
+    for (const TransientAliasHandover& handover : handovers)
+    {
+        predecessors.insert(handover.from);
+    }
+
+    // Find each predecessor's last use in execution order. The planner shares a slot only between resources
+    // with GPU uses on one queue family and host-written resources are excluded, so this is a GPU use and the
+    // last one recorded for that resource before the successor's first node.
+    std::unordered_map<ResourceHandle, AliasHandoverSource> lastUse;
+    const VkPipelineStageFlags2 supportedStages = SupportedStages();
+    for (const std::string& nodeName : executionOrder)
+    {
+        const RenderGraphNode& node = m_renderGraphNodes.at(nodeName);
+        for (const ResolvedResourceUse& use : node.resourceUses)
+        {
+            if (predecessors.find(use.handle) == predecessors.end()) continue;
+            lastUse[use.handle] = AliasHandoverSource{.stages = use.stages & supportedStages, .access = use.access};
+        }
+    }
+
+    for (const TransientAliasHandover& handover : handovers)
+    {
+        const auto it = lastUse.find(handover.from);
+        if (it == lastUse.end())
+        {
+            throw std::runtime_error("Aliased transient '" + handover.to + "' follows '" + handover.from +
+                                     "' in a memory slot, but the previous occupant has no recorded use to wait "
+                                     "for.");
+        }
+        sources.emplace(handover.to, it->second);
+    }
+    return sources;
 }
 
 std::string RenderGraphBuilder::Impl::MakeTransientPlanKey(const std::vector<TransientPlanInput>& inputs) const
@@ -2916,6 +2986,9 @@ void RenderGraphBuilder::Impl::Build()
                                                           m_services.device->GetPhysicalDevice(), handle));
     }
     BuildAliasedTransients(transientInputs, transientPlanKey);
+    // The plan's slots are in hand-over order; record each successor's source scope before any execution so
+    // `Execute` can seed the first-use barriers (#366).
+    m_aliasHandoverSources = GatherAliasHandoverSources(executionOrder);
 
     // With every resource resolved, the static-descriptor ledger is exact: cached slots plus the distinct
     // new descriptors the compiled nodes will acquire. Failing here reports the graph's requirement and
@@ -3444,6 +3517,13 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
     for (const auto& [handle, layout] : m_importedImageLayouts)
     {
         SeedImportedImageLayout(m_resourceAccessStates[handle], layout);
+    }
+    // An aliased transient's first use waits for the previous slot occupant's last use (#366). The seed is a
+    // source scope only: the resource stays unseen with its own layout, so a fresh image still transitions
+    // from UNDEFINED.
+    for (const auto& [handle, source] : m_aliasHandoverSources)
+    {
+        SeedAliasHandover(m_resourceAccessStates[handle], source.stages, source.access);
     }
 
     // A trace is recorded when a sink is installed or `MUYO_RG_TRACE` asks for one. The environment variable is
