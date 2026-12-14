@@ -41,8 +41,9 @@ struct RenderGraphNodeContext
     /// This is not decoration. A node callback reaches its resources through `GetResource`, and the graph
     /// moved its own transients outside any resource manager - so asking a manager got a null and the
     /// callback dereferenced it. Every resource the graph can see now answers through this one function,
-    /// whatever class implements it (#272).
-    std::function<const IGraphResource*(const ResourceHandle&)> resolveResource;
+    /// whatever class implements it (#272). The returned pointer is mutable, so a node that fills or
+    /// reads back a buffer goes directly through `IGraphBuffer`'s `Map`/`SetData` without casting.
+    std::function<IGraphResource*(const ResourceHandle&)> resolveResource;
     // No mesh manager here. It was a reference the graph had to fill from the renderer's singleton for
     // every node, including compute ones, and no caller ever read it - a node callback that needs mesh
     // buffers captures them itself (consumer finding F5, #53). Carrying it made the graph require a
@@ -145,21 +146,25 @@ struct RenderGraphNodeContext
         pushedRanges.emplace_back(offset, offset + static_cast<uint32_t>(bytes.size()));
     }
 
-    /// Resolve a graph-declared resource to its concrete pointer (allocated at Build()).
+    /// Resolve a graph-declared resource to its concrete mutable pointer (allocated at Build()).
+    ///
+    /// The returned pointer is mutable, so a callback that fills or reads back a buffer calls
+    /// `IGraphBuffer::Map`/`SetData` on it directly without a `const_cast`.
+    ///
     /// @tparam T Concrete resource type. For a graph-declared buffer or image that is `IGraphBuffer` or
     ///           `IGraphImage`; for an imported one it may be the consumer's own class (the engine's
     ///           `VertexBuffer<Vertex>`, `RenderTarget`, ...), because a consumer resource implements the
     ///           graph interface and keeps its derived type.
     /// @param handle Resource name used in the node's `resourceUses`.
-    /// @return The resource, or `nullptr` if it is not of type `T`.
+    /// @return The resource as a mutable pointer, or `nullptr` if it is not of type `T`.
     template <class T>
     T* GetResource(const ResourceHandle& handle) const
     {
         if (!resolveResource) return nullptr;
-        // `T*` rather than `const T*` because callbacks that fill a resource need the pointer they got
-        // before; nothing here owns a resource through a const reference.
-        const IGraphResource* pResource = resolveResource(handle);
-        return pResource == nullptr ? nullptr : const_cast<T*>(dynamic_cast<const T*>(pResource));
+        // The resolver returns a mutable pointer: a callback that fills a resource uses it directly, and
+        // nothing here owns a resource through a const reference.
+        IGraphResource* pResource = resolveResource(handle);
+        return pResource == nullptr ? nullptr : dynamic_cast<T*>(pResource);
     }
 };
 

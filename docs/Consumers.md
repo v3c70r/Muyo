@@ -49,6 +49,7 @@ tracking issue and, where it blocks a consumer, is marked.
 | An imported image's caller-stated layout is the first barrier's source, so its content is not discarded | helloVulkan | holds | — |
 | A node can bind a byte range of a buffer, so one arena serves many tensors | muyo-llm | holds | — |
 | Graph-managed transients have a defined lifetime and aliasing policy | muyo-llm | holds | — |
+| A graph-owned buffer can be uploaded to and read back from the host after `Build()` through the resolver, without a `const_cast` | muyo-llm | holds | — (landed in #341) |
 | Device, allocator and descriptor allocation are injected, not global | muyo-llm | holds | — |
 | The graph's resource dependency is a narrow interface it owns — no engine resource types or global lookups in its public headers | muyo-renderer, muyo-llm | holds | — (landed in #272) |
 | A stated public surface (what is API and what is detail) | all | holds | — (listed in each guide, `docs/RenderGraph.md` and `docs/RenderDevice.md`; checked by `scripts/api_docs.py`) |

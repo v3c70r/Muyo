@@ -80,6 +80,20 @@ commit that deprecated it (#87).
 
 ### Changed
 
+- **Breaking: `ResolveResource` returns a mutable `IGraphResource*`, and `ImportResource` takes
+  `IGraphResource*`.** `RenderGraphBuilder::ResolveResource` now returns the resource as a mutable
+  pointer: a graph-owned buffer's host interface (`IGraphBuffer::Map`, `Unmap`, `SetData`) is non-const,
+  so uploading to or reading back a graph-owned resource after `Build()` no longer needs a `const_cast`
+  (#341). Because the resolver returns every resource it resolves as mutable, `ImportResource` takes
+  `IGraphResource*` rather than `const IGraphResource*`; the graph itself still only reads an imported
+  resource. `RenderGraphNodeContext::resolveResource` returns the same mutable pointer and
+  `GetResource<T>` no longer casts constness away. A read of a resolved resource still compiles unchanged
+  (a mutable pointer converts to `const IGraphResource*`). First-party consumers move in follow-up
+  commits: `muyo-llm` can drop the `const_cast` in its `src/GraphBuffers.h` `ResolveBuffer` helper (or
+  delete the helper and downcast the resolver result directly) at its 48 call sites;
+  `muyo-renderer` can drop the `const_cast`s around its `GetResource` results (its `ResolveResource`
+  calls only read and compile unchanged). A caller that passed a `const IGraphResource*` to
+  `ImportResource` passes the mutable object it owns instead.
 - **The API reference is generated with Doxygen 1.18.0.** The pin moves from the Ubuntu 24.04 package
   (1.9.8) to the official 1.18.0 Linux binary, fixed by URL and sha256 in both workflows. Symbol names
   in prose become links; no documented text changes. Reference anchors are normalised to a flat
