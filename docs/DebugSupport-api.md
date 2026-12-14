@@ -17,7 +17,7 @@ Coverage is enforced: `docs/check_api_coverage.py` fails the build when a public
 | [`RenderDocCaptureTool.h`](#renderdoccapturetool8h) | RenderDoc as a capture backend: the `ICaptureTool` implementation over [RenderDocScopedCapture](#classrenderdocscopedcapture) (debug support). |
 | [`RenderGraphLaneLayout.h`](#rendergraphlanelayout8h) | The geometry that draws one execution as queue lanes: the lane view of the graph trace (debug support). |
 | [`ScopedMarker.h`](#scopedmarker8h) | `ScopedMarker`: a scope that opens a Vulkan debug label and a capture-tool marker on a queue or command buffer, and the [SCOPED_MARKER](#scopedmarker8h1af5f0a3ba6e147bc04ea693a2a623a979) macro that names one (debug support). |
-| [`Validation.h`](#validation8h) | The validation-layer opt-in this repository's hosts use: `InitializeDeviceWithValidation` (debug support). |
+| [`Validation.h`](#validation8h) | `InitializeDeviceWithValidation`: the validation-layer opt-in for hosts that link `muyo_debug` (debug support). |
 
 <a id="capturetool8h"></a>
 ## `CaptureTool.h`
@@ -250,4 +250,4 @@ The macro names [Muyo::ScopedMarker](#classmuyo11scopedmarker), so it can be use
 <a id="validation8h"></a>
 ## `Validation.h`
 
-The validation-layer opt-in this repository's hosts use: `InitializeDeviceWithValidation` (debug support).
+`InitializeDeviceWithValidation`: the validation-layer opt-in for hosts that link `muyo_debug` (debug support).

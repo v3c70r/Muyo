@@ -1,6 +1,6 @@
 #pragma once
 /// @file
-/// @brief The validation-layer opt-in this repository's hosts use: `InitializeDeviceWithValidation`
+/// @brief `InitializeDeviceWithValidation`: the validation-layer opt-in for hosts that link `muyo_debug`
 ///        (debug support).
 
 #include <vector>
@@ -9,13 +9,13 @@ namespace Muyo
 {
 class VkRenderDevice;
 
-/// Initializes a device with the validation layer and debug messenger - this repository's host default.
+/// Initializes a device with the validation layer and debug messenger - the opt-in for a `muyo_debug` host.
 ///
 /// Validation enablement is host policy, not device behaviour (#58): `VkRenderDevice::Initialize`
 /// appends neither `VK_LAYER_KHRONOS_validation` nor `VK_EXT_debug_utils`, and creates no messenger.
-/// The engine's apps and the test host call this function so they keep the previous behaviour, where a
-/// validation error aborts the run (AGENTS.md section 4). A consumer that does not want the layer calls
-/// `VkRenderDevice::Initialize` directly with an empty layer list.
+/// The in-tree device test host calls the underlying `VkRenderDevice` methods directly - `Initialize` with
+/// `GetValidationExtensionName()`/`GetValidationLayerName()`, then `InitializeDebugMessenger()` - and the
+/// installed-package route in `docs/RenderDevice.md` uses the same calls.
 ///
 /// The messenger is destroyed by `VkRenderDevice::Unintialize`, so no matching teardown call is needed.
 ///

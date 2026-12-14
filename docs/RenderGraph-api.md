@@ -121,9 +121,9 @@ Patch version component (`MUYO_RG_VERSION_PATCH`).
 <a id="namespacemuyo1acaae953b459e6018a94cecf3771e0321"></a>
 ### `void Muyo::InitializeDeviceWithValidation(VkRenderDevice *pDevice, const std::vector<const char *> &vInstanceExtensions)`
 
-Initializes a device with the validation layer and debug messenger - this repository's host default.
+Initializes a device with the validation layer and debug messenger - the opt-in for a `muyo_debug` host.
 
-Validation enablement is host policy, not device behaviour (#58): [VkRenderDevice::Initialize](RenderDevice-api.md#classmuyo11vkrenderdevice1a588afd93cebdc0c2802b64bd4310e102) appends neither `VK_LAYER_KHRONOS_validation` nor `VK_EXT_debug_utils`, and creates no messenger. The engine's apps and the test host call this function so they keep the previous behaviour, where a validation error aborts the run (AGENTS.md section 4). A consumer that does not want the layer calls [VkRenderDevice::Initialize](RenderDevice-api.md#classmuyo11vkrenderdevice1a588afd93cebdc0c2802b64bd4310e102) directly with an empty layer list.
+Validation enablement is host policy, not device behaviour (#58): [VkRenderDevice::Initialize](RenderDevice-api.md#classmuyo11vkrenderdevice1a588afd93cebdc0c2802b64bd4310e102) appends neither `VK_LAYER_KHRONOS_validation` nor `VK_EXT_debug_utils`, and creates no messenger. The in-tree device test host calls the underlying [VkRenderDevice](RenderDevice-api.md#classmuyo11vkrenderdevice) methods directly - `Initialize` with [GetValidationExtensionName()](#namespacemuyo1a529d0a30c3d7fa88a67ef85b36b4b085)/[GetValidationLayerName()](#namespacemuyo1adc3ebc119ef8619f6f1d5f91faf5010d), then `InitializeDebugMessenger()` - and the installed-package route in `docs/RenderDevice.md` uses the same calls.
 
 The messenger is destroyed by [VkRenderDevice::Unintialize](RenderDevice-api.md#classmuyo11vkrenderdevice1a2a1f160bc8e1be89cad5de3e41f4652e), so no matching teardown call is needed.
 

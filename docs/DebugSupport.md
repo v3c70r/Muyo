@@ -8,11 +8,13 @@ and gets neither a validation layer nor a debug messenger (#58), and a host that
 them from here.
 
 **It is not part of the package.** The target is neither installed nor exported, so a consumer of
-`find_package(muyo_rg)` never sees it, and nothing in it is a package guarantee. Its consumers are
-the in-tree tests and a first-party host that adds this repository as a subdirectory and links the
-target (`muyo-llm` does, for `InitializeDeviceWithValidation`). The renderer keeps its own copies of
-the host-policy half (#318). The target is a documented module all the same: every public entity in
-its headers is described, and `DebugSupport-api.md` is generated from them. A consumer of the installed
+`find_package(muyo_rg)` never sees it, and nothing in it is a package guarantee. Its consumers are the
+in-tree `tests` binary (the capture-tool abstraction and the trace lane layout) and a first-party host
+that adds this repository as a subdirectory and links the target (`muyo-llm` does, for
+`InitializeDeviceWithValidation`). The device test host in `rg_tests` does not link `muyo_debug`: it opts
+into validation with the device's two calls directly. The renderer keeps its own copies of the
+host-policy half (#318). The target is a documented module all the same: every public entity in its
+headers is described, and `DebugSupport-api.md` is generated from them. A consumer of the installed
 package opts in with the installed `VkRenderDevice` calls instead; [RenderDevice.md](RenderDevice.md),
 "Validation and the debug messenger", has the copyable lines (#343).
 
@@ -20,7 +22,7 @@ package opts in with the installed `VkRenderDevice` calls instead; [RenderDevice
 
 | Header | What it is for |
 | --- | --- |
-| `Validation.h` | `InitializeDeviceWithValidation`: this repository's validation opt-in. |
+| `Validation.h` | `InitializeDeviceWithValidation`: the validation opt-in for a host that links `muyo_debug`. |
 | `CaptureTool.h` | The `ICaptureTool` interface, the no-op default, and the process-wide installed tool. |
 | `RenderDocCaptureTool.h` | RenderDoc as a capture backend. |
 | `RenderDoc.h` | The RenderDoc in-process API and the RAII frame-capture scope. |
