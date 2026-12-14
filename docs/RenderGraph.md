@@ -31,7 +31,8 @@ following while the library and its consumers evolve:
   arenas when the declaration and the derived plan are unchanged, so a per-frame build does not
   reallocate; a changed declaration waits for every in-flight execution before the old arenas are freed.
 - **CPU nodes are producers.** They run host-side before any GPU segment is submitted, so they may
-  only feed data into the graph; a GPU-to-CPU dependency is rejected.
+  only feed data into the graph; a GPU-to-CPU dependency is rejected. A CPU node creates no pipeline, so it
+  must not declare shaders, and neither may a `COPY` node.
 - **The graph path is descriptor-heap-only.** B1b removed descriptor sets, layouts, pools and pipeline
   layouts from `src/RenderGraph/`; every graphics, compute and ray-tracing pipeline is created with
   `VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT` and `layout = VK_NULL_HANDLE`. A node declares the
@@ -871,7 +872,9 @@ failures are the `CHECK_THROWS_*` cases beside the messages below.
 `Build()` validates in this order: cycle → transient lifetimes → heap buffer usage and range
 requirements → per-execution ring capacity → allocation → static descriptor capacity →
 pipeline/descriptor compilation. A test for a later check therefore has to satisfy the earlier ones
-(usually by declaring the resources `Persistent`).
+(usually by declaring the resources `Persistent`). Shape errors are checked earlier still, by
+`AddNode()` through `ValidateNodeShape()`; that function is also public, so a host can validate a node
+declaration before it has a builder or device.
 
 | Message contains | Cause | Fix |
 | --- | --- | --- |
@@ -900,6 +903,7 @@ pipeline/descriptor compilation. A test for a later check therefore has to satis
 | `` Node 'N' reads transient resource 'R' with nothing writing it first `` | lifetime | Add the writer, or declare the resource `Persistent`. |
 | `` Node 'N' … is a GPU node with no execute callback `` | shape | Give the node an `execute` callback. |
 | `` Graphics node 'N' declares K shader(s) `` / `` Compute node 'N' declares K shader(s) `` | shape | A graphics node takes vertex + fragment, a compute node exactly one. A node with no shader is allowed. |
+| `` CPU node 'N' declares K shader(s) `` / `` COPY node 'N' declares K shader(s) `` | shape | A CPU or COPY node creates no pipeline; remove `shaderNames` and `rtShaderNames` (#375). |
 | `` Node 'N' attaches 'A' at WxH and 'B' at WxH `` | extent | One framebuffer needs one extent. |
 | `` Node 'N' sets PSODesc::blendState.attachmentCount = K, above MAX_COLOR_ATTACHMENTS (8) `` | blend state | For a graphics node with shaders, set the count to the node's colour attachment count, at most 8. |
 | `` Node 'N' declares K colour attachment(s), but PSODesc::blendState.attachmentCount is M `` | blend state | For a graphics node with shaders, set `attachmentCount` to the number of colour and present attachments the node declares. |

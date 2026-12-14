@@ -70,7 +70,9 @@ struct RenderGraphNodeCreateInfo
     /// `RenderDevice::IsComputeQueueDedicated()` is the query an author uses to choose per device.
     bool async = false;
     std::vector<ResourceUse> resourceUses;  ///< Resources the node reads/writes.
-    std::vector<std::string> shaderNames;   ///< Shader names for graphics (vert+frag) or compute.
+    /// Shader names for graphics (vert+frag) or compute. Must be empty on `CPU` and `COPY` nodes, which
+    /// create no pipeline.
+    std::vector<std::string> shaderNames;
     /// Values for this node's shader specialization constants, by `constant_id`.
     ///
     /// A shader that declares a constant and is not given one keeps the default baked into its SPIR-V,
@@ -80,7 +82,8 @@ struct RenderGraphNodeCreateInfo
     /// ignored entry, because the driver ignores unknown ids silently and the symptom would be a wrong
     /// number rather than a failure.
     std::vector<SpecializationValue> specializationConstants;
-    /// Ray tracing only: ray generation / miss / closest-hit shader names, in that order.
+    /// Ray tracing only: ray generation / miss / closest-hit shader names, in that order. Must be empty on
+    /// `CPU` and `COPY` nodes, which create no pipeline.
     /// When queueType == RAY_TRACING these are compiled into a heap-flagged ray tracing pipeline (with a
     /// graph-managed shader binding table) and the node automatically issues vkCmdTraceRaysKHR over the
     /// extent of its first STORAGE_IMAGE resource. The TLAS, storage image and buffer handles reach the
@@ -92,6 +95,19 @@ struct RenderGraphNodeCreateInfo
     std::vector<VkClearValue> attachmentClearValues;
     RenderGraphNodeCallback execute;  ///< Records the node's work.
 };
+
+/// Check a node declaration's queue and shader shape without building a graph.
+///
+/// `AddNode()` runs this before storing a node, so a declaration error is reported at the call that made
+/// it rather than later at `Build()`. A host can call it directly to validate a declaration before it
+/// constructs a builder or a device.
+/// @param nodeCreateInfo Declaration to validate.
+/// @throws std::runtime_error if a node that is not `CPU` has no `execute` callback; a graphics node
+///         declares shaders other than exactly a vertex and a fragment stage; a compute node declares
+///         anything other than one shader; or a `CPU`/`COPY` node declares any `shaderNames` or
+///         `rtShaderNames` (those queue types create no pipeline, so shader names on them would be
+///         ignored - and before #375 still acquired heap descriptors no pipeline read).
+void ValidateNodeShape(const RenderGraphNodeCreateInfo& nodeCreateInfo);
 
 /// The host's capture-tool marker for a node scope.
 ///
@@ -327,8 +343,9 @@ public:
     /// @throws std::runtime_error if the name is already used; a resource use names something neither
     ///         declared with `AddResource` nor imported; a use's `kind` or `usage` does not agree with the
     ///         resource it names (a sampled-only image bound as `STORAGE_IMAGE`, an image role on a
-    ///         buffer); a node's shader count does not match its queue type; a non-CPU node has no
-    ///         `execute` callback; or its attachments resolve to different extents.
+    ///         buffer); a node's shader count does not match its queue type; a `CPU`/`COPY` node declares
+    ///         any shaders; a non-CPU node has no `execute` callback; or its attachments resolve to
+    ///         different extents.
     void AddNode(const RenderGraphNodeCreateInfo& nodeCreateInfo);
     /// Add an ordering edge: `toNode` runs after `fromNode`. Throws if either node is unknown or
     /// if the edge would create a cycle.

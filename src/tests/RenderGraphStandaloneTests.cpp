@@ -286,6 +286,56 @@ TEST_CASE("RenderGraph standalone: a CPU node writes a graph-owned buffer", "[Re
     pBuffer->Unmap();
 }
 
+TEST_CASE("RenderGraph standalone: shader names on CPU and COPY nodes are rejected at AddNode",
+          "[RenderGraph][Standalone][NodeShape]")
+{
+    // #375. The device-free rule is covered in RenderGraphNodeShapeTest; this case keeps the contract
+    // observable through the public AddNode path too, where the old revision accepted the declaration (and
+    // then acquired static heap descriptors for a pipeline it never created).
+    StandaloneDevice standalone;
+    VkGraphResourceAllocator graphAllocator(standalone.device, standalone.allocator);
+    const RenderGraphServices services{.device = &standalone.device, .resourceAllocator = &graphAllocator};
+
+    {
+        RenderGraphBuilder builder(services);
+        RenderGraphNodeCreateInfo cpu;
+        cpu.nodeName = "CpuShaderNode";
+        cpu.queueType = QueueType::CPU;
+        cpu.shaderNames = {"ignored"};
+        CHECK_THROWS_WITH(builder.AddNode(cpu), Catch::Matchers::ContainsSubstring("CPU node 'CpuShaderNode'") &&
+                                                    Catch::Matchers::ContainsSubstring("creates no pipeline"));
+    }
+    {
+        RenderGraphBuilder builder(services);
+        RenderGraphNodeCreateInfo copy;
+        copy.nodeName = "CopyShaderNode";
+        copy.queueType = QueueType::COPY;
+        copy.shaderNames = {"ignored"};
+        copy.execute = [](RenderGraphNodeContext&) {};
+        CHECK_THROWS_WITH(builder.AddNode(copy), Catch::Matchers::ContainsSubstring("COPY node 'CopyShaderNode'") &&
+                                                     Catch::Matchers::ContainsSubstring("creates no pipeline"));
+    }
+}
+
+TEST_CASE("RenderGraph standalone: a shaderless COPY node compiles and executes", "[RenderGraph][Standalone][Copy]")
+{
+    StandaloneDevice standalone;
+    VkGraphResourceAllocator graphAllocator(standalone.device, standalone.allocator);
+    RenderGraphBuilder builder(RenderGraphServices{.device = &standalone.device, .resourceAllocator = &graphAllocator});
+
+    bool bExecuted = false;
+    builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "CopyNoShader",
+                                              .queueType = QueueType::COPY,
+                                              .execute = [&bExecuted](RenderGraphNodeContext& context)
+                                              { bExecuted = context.commandBuffer != VK_NULL_HANDLE; }});
+
+    builder.Build();
+    builder.Execute();
+    builder.WaitIdle();
+
+    CHECK(bExecuted);
+}
+
 TEST_CASE("RenderGraph standalone: a graph-owned image is an IGraphImage", "[RenderGraph][Standalone]")
 {
     StandaloneDevice standalone;
