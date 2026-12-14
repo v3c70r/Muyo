@@ -158,13 +158,17 @@ does): it applies the same requests and also rejects a null device pointer.
 
 ### Creating the logical device
 
-`CreateDevice(extensions, layers, surface, features)` enables and **verifies** every feature it
-turns on before `vkCreateDevice`, so a device that lacks one fails here with its name rather than
-later as a validation error or a crash.
+`CreateDevice(extensions, layers, surface, features)` enables the required features below and
+**verifies** each before `vkCreateDevice`, so a device that lacks one fails here with its name rather
+than later as a validation error or a crash. Three optional rasterization features - `depthClamp`,
+`fillModeNonSolid` and `sampleRateShading` - are enabled when the physical device reports them;
+`PSODesc` declarations that need one the device did not enable are rejected by the graph at `Build()`
+naming the feature, rather than reaching a pipeline-creation VUID.
 
 | Category | What is enabled | When |
 | --- | --- | --- |
 | Core 1.0 features | `multiDrawIndirect`, `shaderInt64`, `shaderStorageImageReadWithoutFormat`, `shaderStorageImageWriteWithoutFormat` | always |
+| Core 1.0 optional raster features | `depthClamp`, `fillModeNonSolid`, `sampleRateShading` | when the physical device reports them; the graph rejects a `PSODesc` that needs an absent one |
 | Vulkan 1.1 | `multiview`, `shaderDrawParameters`, `storageBuffer16BitAccess`, `uniformAndStorageBuffer16BitAccess` | always |
 | Vulkan 1.2 | `bufferDeviceAddress`, `timelineSemaphore`, `separateDepthStencilLayouts`, `runtimeDescriptorArray`, `shaderSampledImageArrayNonUniformIndexing`, `drawIndirectCount`, `scalarBlockLayout`, `shaderFloat16` | always |
 | Vulkan 1.3 | `synchronization2`, `dynamicRendering`, `maintenance4` | always |
@@ -212,6 +216,7 @@ return "unsupported" before `CreateDevice`:
 | `IsDescriptorHeapSupported()` | the physical device exposes them, whether or not they were requested |
 | `IsShaderUntypedPointersEnabled()` / `…Supported()` | the same for untyped pointers |
 | `IsShaderStorageBufferArrayNonUniformIndexingEnabled()` | the heap path enabled the storage-buffer array-indexing feature GLSL dynamic heap indices need; false if the device lacks it or the heap was not requested |
+| `IsDepthClampEnabled()` / `IsFillModeNonSolidEnabled()` / `IsSampleRateShadingEnabled()` | the physical device reported the optional rasterization feature at creation and `CreateDevice` enabled it |
 | `IsCooperativeMatrixSupported()` | the device exposes `VK_KHR_cooperative_matrix` and the feature that gates it |
 | `IsRayTracingSupported()` | this build was compiled with `FEATURE_RAY_TRACING` - a compile-time answer, not a device query |
 | `IsComputeQueueDedicated()` | a compute-capable family exists and differs from the graphics family |

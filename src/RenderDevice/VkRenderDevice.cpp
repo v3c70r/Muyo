@@ -829,6 +829,17 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     require(supported13.dynamicRendering, "dynamicRendering");
     require(supported13.synchronization2, "synchronization2");
 
+    // Optional rasterization features the render graph's PSODesc can request. Each is enabled only when the
+    // physical device reports it and recorded, so a PSODesc declaration that needs a feature this device
+    // does not have is rejected at Build naming the node, field and feature rather than reaching a
+    // pipeline-creation VUID. They are not required: a device without one still creates successfully.
+    m_bDepthClampEnabled = supported2.features.depthClamp == VK_TRUE;
+    m_bFillModeNonSolidEnabled = supported2.features.fillModeNonSolid == VK_TRUE;
+    m_bSampleRateShadingEnabled = supported2.features.sampleRateShading == VK_TRUE;
+    features2.features.depthClamp = supported2.features.depthClamp;
+    features2.features.fillModeNonSolid = supported2.features.fillModeNonSolid;
+    features2.features.sampleRateShading = supported2.features.sampleRateShading;
+
     // Handle queue family indices and add them to the device creation info
 
     float fQueuePriority = 1.0f;
@@ -1030,6 +1041,9 @@ void VkRenderDevice::DestroyDevice()
     m_bDescriptorHeapEnabled = false;
     m_bShaderUntypedPointersEnabled = false;
     m_bShaderStorageBufferArrayNonUniformIndexingEnabled = false;
+    m_bDepthClampEnabled = false;
+    m_bFillModeNonSolidEnabled = false;
+    m_bSampleRateShadingEnabled = false;
 }
 
 void VkRenderDevice::CreateCommandPools()

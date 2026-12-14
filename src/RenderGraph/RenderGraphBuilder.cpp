@@ -1612,11 +1612,18 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
     {
         // Validate the graphics pipeline state before any resource or descriptor is touched, so a bad
         // PSODesc fails at Build naming the node rather than at pipeline creation or, for the blend
-        // attachment count, as an out-of-bounds read.
+        // attachment count, as an out-of-bounds read. The attachment-count contract and optional-feature
+        // prerequisites apply to graphics nodes that have shaders: a shaderless graphics node builds no
+        // pipeline, so its PSODesc is a no-op and reaches neither check.
+        const PSODescFeatureSupport psodFeatureSupport{
+            .depthClamp = m_services.device->IsDepthClampEnabled(),
+            .fillModeNonSolid = m_services.device->IsFillModeNonSolidEnabled(),
+            .sampleRateShading = m_services.device->IsSampleRateShadingEnabled(),
+        };
         if (rgn.queueType == QueueType::GRAPHICS)
         {
             PSODescVulkanState validatedState{};
-            BuildPSODescVulkanState(rgn.psoDesc, rgn.name, validatedState);
+            BuildPSODescVulkanState(rgn.psoDesc, rgn.name, validatedState, psodFeatureSupport);
         }
 
         ShaderReflection mergedReflection = MergeShaderReflections(shaderReflections);
@@ -1707,6 +1714,8 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
         // rendering info declares (VUID-VkGraphicsPipelineCreateInfo-renderPass-06055). The node's
         // attachmentCount is caller input, so name the mismatch here rather than letting Vulkan reject a
         // pipeline or - before the bound check above - letting a count above the arrays read past them.
+        // This runs only for nodes with shaders, inside `shaderReflections.size() > 0`: shaderless
+        // graphics nodes are no-ops and build no pipeline.
         if (rgn.queueType == QueueType::GRAPHICS &&
             rgn.psoDesc.blendState.attachmentCount != static_cast<uint32_t>(colorAttachmentFormats.size()))
         {
@@ -1802,7 +1811,7 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
         {
             result.bindingPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
             result.pipeline = CreatePipelineFromPSODesc(rgn.psoDesc, m_vkDevice, shaderModules, renderingInfo,
-                                                        pSpecializationInfo, vkPipelineCache);
+                                                        pSpecializationInfo, vkPipelineCache, psodFeatureSupport);
         }
         else if (result.pipeline == VK_NULL_HANDLE && rgn.queueType == QueueType::COMPUTE)
         {

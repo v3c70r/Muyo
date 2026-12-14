@@ -71,6 +71,9 @@ void LogTestDevice(VkRenderDevice& device)
               << (device.IsDescriptorHeapEnabled() ? " (enabled)" : " (not enabled)")
               << ", shaderStorageBufferArrayNonUniformIndexing="
               << (device.IsShaderStorageBufferArrayNonUniformIndexingEnabled() ? "enabled" : "not enabled")
+              << ", optional-raster: depthClamp=" << (device.IsDepthClampEnabled() ? "on" : "off")
+              << ", fillModeNonSolid=" << (device.IsFillModeNonSolidEnabled() ? "on" : "off")
+              << ", sampleRateShading=" << (device.IsSampleRateShadingEnabled() ? "on" : "off")
               << ", families graphics=" << device.GetGraphicsQueueFamily()
               << (device.IsComputeQueueDedicated()
                       ? ", compute=" + std::to_string(device.GetComputeQueueFamily()) +
@@ -359,4 +362,18 @@ TEST_CASE("RenderGraph standalone: a COMPUTE-only plan chains two executions thr
     vkDestroyFence(device, secondDone, nullptr);
     vkDestroySemaphore(device, gate, nullptr);
     vkDestroySemaphore(device, chain, nullptr);
+}
+
+TEST_CASE("RenderGraph standalone: optional rasterization features report what the device enabled",
+          "[RenderGraph][Standalone]")
+{
+    ValidatedDevice fixture;
+    VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    vkGetPhysicalDeviceFeatures2(fixture.device.GetPhysicalDevice(), &supported);
+    INFO("supported: depthClamp=" << supported.features.depthClamp
+                                  << ", fillModeNonSolid=" << supported.features.fillModeNonSolid
+                                  << ", sampleRateShading=" << supported.features.sampleRateShading);
+    CHECK(fixture.device.IsDepthClampEnabled() == (supported.features.depthClamp == VK_TRUE));
+    CHECK(fixture.device.IsFillModeNonSolidEnabled() == (supported.features.fillModeNonSolid == VK_TRUE));
+    CHECK(fixture.device.IsSampleRateShadingEnabled() == (supported.features.sampleRateShading == VK_TRUE));
 }

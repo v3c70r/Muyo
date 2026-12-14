@@ -120,6 +120,21 @@ public:
         return m_bShaderStorageBufferArrayNonUniformIndexingEnabled;
     }
 
+    /// Reports whether `VkPhysicalDeviceFeatures::depthClamp` is enabled on the logical device.
+    /// @return True when the selected physical device reported `depthClamp` at creation and
+    ///         `CreateDevice` enabled it; false before `CreateDevice` runs or on a device without it.
+    bool IsDepthClampEnabled() const { return m_bDepthClampEnabled; }
+
+    /// Reports whether `VkPhysicalDeviceFeatures::fillModeNonSolid` is enabled on the logical device.
+    /// @return True when the selected physical device reported `fillModeNonSolid` at creation and
+    ///         `CreateDevice` enabled it; false before `CreateDevice` runs or on a device without it.
+    bool IsFillModeNonSolidEnabled() const { return m_bFillModeNonSolidEnabled; }
+
+    /// Reports whether `VkPhysicalDeviceFeatures::sampleRateShading` is enabled on the logical device.
+    /// @return True when the selected physical device reported `sampleRateShading` at creation and
+    ///         `CreateDevice` enabled it; false before `CreateDevice` runs or on a device without it.
+    bool IsSampleRateShadingEnabled() const { return m_bSampleRateShadingEnabled; }
+
     /// Returns the descriptor-heap properties queried from the physical device at `CreateDevice`.
     /// @return The queried descriptor-heap properties, or a zeroed struct before `CreateDevice` or on a
     ///         device without the extension. Read sizes from `GetDescriptorSize` rather than assuming
@@ -240,7 +255,10 @@ public:
     /// Every requested device extension and every required core feature is verified before
     /// `vkCreateDevice`, so a missing one fails here naming it instead of surfacing as a bare
     /// `VkResult` later. The device-level extension entry points are then resolved against the new
-    /// device.
+    /// device. The optional rasterization features `depthClamp`, `fillModeNonSolid` and
+    /// `sampleRateShading` are enabled when the physical device reports them; `IsDepthClampEnabled()`,
+    /// `IsFillModeNonSolidEnabled()` and `IsSampleRateShadingEnabled()` report the result, which the
+    /// graph uses to reject a `PSODesc` declaration that needs a feature the device lacks.
     ///
     /// @param extensions Device extensions to enable; each is checked against the physical device.
     /// @param layers Ignored, and a warning is printed when non-empty: device layers were removed in
@@ -585,6 +603,13 @@ private:  // Members
     /// Set when the heap path enabled `shaderStorageBufferArrayNonUniformIndexing`; queried by
     /// `IsShaderStorageBufferArrayNonUniformIndexingEnabled` and recorded in the capacity line.
     bool m_bShaderStorageBufferArrayNonUniformIndexingEnabled = false;
+
+    /// Optional core rasterization features enabled when the physical device reports them. The graph
+    /// validates `PSODesc` declarations against these at Build, so a declaration that needs a feature the
+    /// device did not enable is a named error rather than a pipeline-creation VUID.
+    bool m_bDepthClampEnabled = false;
+    bool m_bFillModeNonSolidEnabled = false;
+    bool m_bSampleRateShadingEnabled = false;
     VkPhysicalDeviceDescriptorHeapPropertiesEXT m_descriptorHeapProperties{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT};
     VkPhysicalDeviceDescriptorHeapFeaturesEXT m_descriptorHeapFeatures{

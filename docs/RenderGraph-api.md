@@ -136,11 +136,6 @@ The messenger is destroyed by [VkRenderDevice::Unintialize](RenderDevice-api.md#
 
 - `std::invalid_argument` — if `pDevice` is null; std::runtime_error if the validation layer or an instance extension is unavailable, the loader is older than Vulkan 1.4, or no physical device is found.
 
-<a id="namespacemuyo11rendergraph1a65b8bfb4fc5d12472ae7554e31e2e687"></a>
-### `enum class PrimitiveTopology`
-
-Primitive topology for a graphics pipeline.
-
 <a id="namespacemuyo11rendergraph1a2f5d9e88059ad732444bd42d0ab80196"></a>
 ### `constexpr std::uint32_t VERSION`
 
@@ -159,6 +154,11 @@ True when one of `vSupportedExtensions` is the instance extension named `sName`.
 **Returns** — True when an entry's name equals `sName`.
 
 Free rather than a member of the private `HWInfo` so it can be exercised against a synthetic list. The inverted `strcmp` this replaced was invisible precisely because nothing could test the negative case, so the asserts guarding startup could never fire.
+
+<a id="namespacemuyo11rendergraph1a65b8bfb4fc5d12472ae7554e31e2e687"></a>
+### `enum class PrimitiveTopology`
+
+Primitive topology for a graphics pipeline.
 
 <a id="namespacemuyo11rendergraph1a70fd291994ae131ed226a58fbd775eba"></a>
 ### `QueueType Muyo::RenderGraph::GetQueueKey(QueueType type, bool bAsync)`
@@ -460,21 +460,6 @@ Which kind of barrier a recorded barrier is.
 
 An enum rather than a `const char*` because the first version used a bare pointer, and comparing it with `==` against a literal silently compared two `const char*` values from different translation units - which is exactly the kind of quiet false negative this record exists to prevent.
 
-<a id="namespacemuyo11rendergraph1a626d238ba25511527fc8cb2e6cdeafd9"></a>
-### `constexpr VkPrimitiveTopology Muyo::RenderGraph::ToVkInputAssembly(PrimitiveTopology topology)`
-
-Maps [PrimitiveTopology](#namespacemuyo11rendergraph1a65b8bfb4fc5d12472ae7554e31e2e687) to the Vulkan enum.
-
-| Parameter | Description |
-| --- | --- |
-| `topology` | The graph's topology value to convert. |
-
-**Returns** — The `VkPrimitiveTopology` it maps to.
-
-**Throws**
-
-- `std::invalid_argument` — when `topology` is not one of its enumerators.
-
 <a id="namespacemuyo1aaf2ea8359085b13323135a3483441e0b"></a>
 ### `VkResult Muyo::setDebugUtilsObjectName(VkDevice device, VkInstance instance, uint64_t objectHandle, VkObjectType objectType, const std::string &sName)`
 
@@ -491,6 +476,21 @@ Used by [VkRenderDevice::CreateDevice](RenderDevice-api.md#classmuyo11vkrenderde
 | `sName` | The name to attach. |
 
 **Returns** — The Vulkan result, or `VK_ERROR_EXTENSION_NOT_PRESENT` when the instance has no `vkSetDebugUtilsObjectNameEXT`.
+
+<a id="namespacemuyo11rendergraph1a626d238ba25511527fc8cb2e6cdeafd9"></a>
+### `constexpr VkPrimitiveTopology Muyo::RenderGraph::ToVkInputAssembly(PrimitiveTopology topology)`
+
+Maps [PrimitiveTopology](#namespacemuyo11rendergraph1a65b8bfb4fc5d12472ae7554e31e2e687) to the Vulkan enum.
+
+| Parameter | Description |
+| --- | --- |
+| `topology` | The graph's topology value to convert. |
+
+**Returns** — The `VkPrimitiveTopology` it maps to.
+
+**Throws**
+
+- `std::invalid_argument` — when `topology` is not one of its enumerators.
 
 <a id="namespacemuyo1a9bde7a97f5ad9a7b8042e5cd98a1e8bc"></a>
 ### `void Muyo::SetCaptureTool(ICaptureTool *pTool)`
@@ -924,11 +924,6 @@ Both checks exist because neither is caught where the mistake is made: an out-of
 
 - `std::runtime_error` — if the range is zero-sized, out of bounds, or misaligned.
 
-<a id="namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea"></a>
-### `constexpr uint32_t MAX_COLOR_ATTACHMENTS`
-
-Maximum number of color attachments a node can declare.
-
 <a id="namespacemuyo11rendergraph1a8c2090901f43bbf7d6318a872ff47a97"></a>
 ### `const char * Muyo::RenderGraph::NameOf(QueueType type)`
 
@@ -939,6 +934,11 @@ Names a queue type for a serialised trace.
 | `type` | Queue type to name. |
 
 **Returns** — The name used in serialised traces, e.g. `compute`.
+
+<a id="namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea"></a>
+### `constexpr uint32_t MAX_COLOR_ATTACHMENTS`
+
+Maximum number of color attachments a node can declare.
 
 <a id="namespacemuyo11rendergraph1ac22afcb9ea526693d531ac61db6e6811"></a>
 ### `enum class BlendFactor`
@@ -1013,6 +1013,19 @@ The convenience the graph's `RenderGraphBuilder(VkRenderDevice*)` constructor an
 
 - `std::runtime_error` — if `device` is null.
 
+<a id="namespacemuyo11rendergraph1a9068a988f82980267ac3ce5e66d6c387"></a>
+### `std::string Muyo::RenderGraph::ToJson(const RenderGraphTrace &trace)`
+
+Serialise a trace as one JSON object on one line (newline-delimited JSON).
+
+NDJSON rather than an array so a capture file stays streamable and `tail -1` is a valid document.
+
+| Parameter | Description |
+| --- | --- |
+| `trace` | Trace to serialise. |
+
+**Returns** — The object, without a trailing newline.
+
 <a id="namespacemuyo11rendergraph1aa7b12f28038f5d58efbce5c667eb8887"></a>
 ### `constexpr VkBlendOp Muyo::RenderGraph::ToVkBlendOp(BlendOp blendOp)`
 
@@ -1027,19 +1040,6 @@ Maps [BlendOp](#namespacemuyo11rendergraph1a4ba5a1de8d808eaca6a66aa2b261eac1) to
 **Throws**
 
 - `std::invalid_argument` — when `blendOp` is not one of its enumerators.
-
-<a id="namespacemuyo11rendergraph1a9068a988f82980267ac3ce5e66d6c387"></a>
-### `std::string Muyo::RenderGraph::ToJson(const RenderGraphTrace &trace)`
-
-Serialise a trace as one JSON object on one line (newline-delimited JSON).
-
-NDJSON rather than an array so a capture file stays streamable and `tail -1` is a valid document.
-
-| Parameter | Description |
-| --- | --- |
-| `trace` | Trace to serialise. |
-
-**Returns** — The object, without a trailing newline.
 
 <a id="namespacemuyo11rendergraph1af2525d8bcd2aa4b0e4eab5eed6e67228"></a>
 ### `std::string Muyo::RenderGraph::ToText(const RenderGraphTrace &trace)`
@@ -1119,26 +1119,27 @@ A table indexed by the enum, for the reason [ToVkIndexed](#namespacemuyo11render
 
 - `std::invalid_argument` — when `vertexType` is not one of the enumerators.
 
-<a id="namespacemuyo11rendergraph1ad2c9029c143b6e901fab650787365434"></a>
-### `void Muyo::RenderGraph::BuildPSODescVulkanState(const PSODesc &psoDesc, std::string_view nodeName, PSODescVulkanState &state)`
+<a id="namespacemuyo11rendergraph1a988375ecb03ce8b0d6c61b2ccb37f4f5"></a>
+### `void Muyo::RenderGraph::BuildPSODescVulkanState(const PSODesc &psoDesc, std::string_view nodeName, PSODescVulkanState &state, const PSODescFeatureSupport &featureSupport={})`
 
 Fill `state` with the Vulkan pipeline state that `psoDesc` describes, without creating a pipeline.
 
-The conversion validates the descriptor's caller-supplied values before any Vulkan call: the blend attachment count is bounded, and the sample count, stencil operations and enum fields are mapped through checked tables. The graph calls this with the node's name so the error names the node; callers outside a graph can leave `nodeName` empty.
+The conversion validates the descriptor's caller-supplied values and its optional feature prerequisites before any Vulkan call: the blend attachment count is bounded, declarations needing `depthClamp`, `fillModeNonSolid` or `sampleRateShading` are checked against `featureSupport`, and the sample count, `minSampleShading`, stencil operations and enum fields are validated. The graph calls this with the node's name and the device's enabled features; callers outside a graph can leave `nodeName` empty and pass the capabilities of their device.
 
 | Parameter | Description |
 | --- | --- |
 | `psoDesc` | Pipeline state to convert. |
 | `nodeName` | Node whose descriptor this is, prefixed to error messages; empty when there is no node. |
-| `state` | Receives the state, and owns the arrays its create infos point into. It must outlive every use of those create infos and must not be copied or moved while they are in use. |
+| `state` | Receives the state and owns the arrays its create infos point into; the call resets it first, so it must be default-constructed and must outlive every use of those create infos. |
+| `featureSupport` | Optional device features available for this pipeline; see [PSODescFeatureSupport](#structmuyo11rendergraph11psodescfeaturesupport). |
 
 **Throws**
 
-- `std::runtime_error` — if `psoDesc.blendState.attachmentCount` exceeds [MAX_COLOR_ATTACHMENTS](#namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea); the message names the node when `nodeName` is not empty.
-- `std::invalid_argument` — if a rasterization, depth/stencil or blend enumerator, a stencil operation, or `psoDesc.multisampleState.sampleCount` is not a valid value; the message is prefixed with the node name when `nodeName` is not empty.
+- `std::runtime_error` — if `psoDesc.blendState.attachmentCount` exceeds [MAX_COLOR_ATTACHMENTS](#namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea), or if the descriptor declares an optional feature that `featureSupport` reports disabled; the message names the node, field and feature when applicable.
+- `std::invalid_argument` — if a rasterization, depth/stencil or blend enumerator, a stencil operation, `psoDesc.multisampleState.sampleCount` or `psoDesc.multisampleState.minSampleShading` is not valid (the last must be finite and in [0, 1]); the message is prefixed with the node name when `nodeName` is not empty.
 
-<a id="namespacemuyo11rendergraph1a27f732e8647008c2ae365396d1af26ca"></a>
-### `VkPipeline Muyo::RenderGraph::CreatePipelineFromPSODesc(const PSODesc &psoDesc, VkDevice vkDevice, const std::vector<VkShaderModule> &shaderModuels, VkPipelineRenderingCreateInfo renderingInfo, const VkSpecializationInfo *pSpecializationInfo=nullptr, VkPipelineCache pipelineCache=VK_NULL_HANDLE)`
+<a id="namespacemuyo11rendergraph1adc4fe08ac1014de98a925fc8c95ae06a"></a>
+### `VkPipeline Muyo::RenderGraph::CreatePipelineFromPSODesc(const PSODesc &psoDesc, VkDevice vkDevice, const std::vector<VkShaderModule> &shaderModuels, VkPipelineRenderingCreateInfo renderingInfo, const VkSpecializationInfo *pSpecializationInfo=nullptr, VkPipelineCache pipelineCache=VK_NULL_HANDLE, const PSODescFeatureSupport &featureSupport={})`
 
 Build a graphics pipeline from a [PSODesc](#structmuyo11rendergraph11psodesc) using dynamic rendering.
 
@@ -1150,13 +1151,14 @@ Build a graphics pipeline from a [PSODesc](#structmuyo11rendergraph11psodesc) us
 | `renderingInfo` | Dynamic-rendering attachment formats. |
 | `pSpecializationInfo` | Values for the shaders' specialization constants, applied to both stages, or nullptr. Entries naming a constant a stage does not declare are ignored by Vulkan, so one map can serve both. |
 | `pipelineCache` | Optional driver pipeline cache to record this pipeline in, or `VK_NULL_HANDLE`. It is the caller's cache; this function neither keeps nor destroys it. |
+| `featureSupport` | Optional device features available for this pipeline; see [PSODescFeatureSupport](#structmuyo11rendergraph11psodescfeaturesupport). Defaults to none enabled, so a descriptor that needs an optional feature is rejected unless the caller reports it; the graph fills this from [VkRenderDevice](RenderDevice-api.md#classmuyo11vkrenderdevice). |
 
 **Returns** — The created pipeline (caller owns it). Always created with VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT and `layout = VK_NULL_HANDLE` (B1b).
 
 **Throws**
 
-- `std::runtime_error` — if `psoDesc.blendState.attachmentCount` exceeds [MAX_COLOR_ATTACHMENTS](#namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea), or differs from `renderingInfo.colorAttachmentCount` when `renderingInfo` is a `VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO` (the dynamic-rendering pipeline requires the two to match).
-- `std::invalid_argument` — if `psoDesc` has a value outside a conversion table, `sampleCount` is not 1, 2, 4, 8, 16, 32 or 64, or `shaderModuels` does not hold exactly two modules.
+- `std::runtime_error` — if `psoDesc.blendState.attachmentCount` exceeds [MAX_COLOR_ATTACHMENTS](#namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea), or differs from `renderingInfo.colorAttachmentCount` when `renderingInfo` is a `VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO` (the dynamic-rendering pipeline requires the two to match), or if the descriptor declares an optional feature `featureSupport` reports disabled.
+- `std::invalid_argument` — if `psoDesc` has a value outside a conversion table, `sampleCount` is not 1, 2, 4, 8, 16, 32 or 64, `minSampleShading` is not finite or outside [0, 1], or `shaderModuels` does not hold exactly two modules.
 
 **Note** — Aborts via [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511) if `vkCreateGraphicsPipelines` returns a result other than `VK_SUCCESS`.
 
@@ -1240,7 +1242,7 @@ Rasterization state.
 | <a id="structmuyo11rendergraph11rasterstate1a28fbb04d85b7725c1a626bfc931fa6bc"></a> `FillMode fillMode` | Polygon fill mode. |
 | <a id="structmuyo11rendergraph11rasterstate1a27fc39f8da93330724c0b241d7ca2d42"></a> `CullMode cullMode` | Face culling. |
 | <a id="structmuyo11rendergraph11rasterstate1a88d52c7cbd41d13ca7031ed594436006"></a> `FrontFace frontFace` | Front-face winding. |
-| <a id="structmuyo11rendergraph11rasterstate1a32a3be195d12752b4a7b0bfb94ef1297"></a> `bool depthClamp` | Enable depth clamping. |
+| <a id="structmuyo11rendergraph11rasterstate1a32a3be195d12752b4a7b0bfb94ef1297"></a> `bool depthClamp` | Enable depth clamping; requires the device's [depthClamp](#structmuyo11rendergraph11rasterstate1a32a3be195d12752b4a7b0bfb94ef1297) feature. |
 | <a id="structmuyo11rendergraph11rasterstate1a0cb337a7a6ca83b2396bd7a0ba0ac5d5"></a> `bool depthBias` | Enable depth bias. |
 | <a id="structmuyo11rendergraph11rasterstate1a682882aec4f4186c765f5f57465b11fb"></a> `int32_t depthBiasConstant` | Constant depth bias factor. |
 | <a id="structmuyo11rendergraph11rasterstate1a970a31c5f6b27739cace7a2af6397df6"></a> `float depthBiasSlope` | Slope depth bias factor. |
@@ -1297,7 +1299,7 @@ Blend state for all color attachments of a node.
 
 | Member | Description |
 | --- | --- |
-| <a id="structmuyo11rendergraph11blendstate1aaf4f40db62c8751bdaacfd3370f07dd6"></a> `uint32_t attachmentCount` | Number of used attachments.<br><br>A graphics node with shaders must set it to the number of colour and present attachments it declares; `Build` rejects a mismatch or a value above [MAX_COLOR_ATTACHMENTS](#namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea). |
+| <a id="structmuyo11rendergraph11blendstate1aaf4f40db62c8751bdaacfd3370f07dd6"></a> `uint32_t attachmentCount` | Number of used attachments.<br><br>A graphics node with shaders must set it to the number of colour and present attachments it declares; `Build` rejects a mismatch or a value above [MAX_COLOR_ATTACHMENTS](#namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea). A graphics node with no shaders builds no pipeline, so its [PSODesc](#structmuyo11rendergraph11psodesc) is a no-op and is not checked. |
 | <a id="structmuyo11rendergraph11blendstate1a9bddb3e143864ad995208f2d64e36b29"></a> `std::array<ColorBlendAttachment, MAX_COLOR_ATTACHMENTS> attachments` | Per-attachment state. |
 
 <a id="structmuyo11rendergraph11multisamplestate"></a>
@@ -1308,15 +1310,15 @@ Multisample state.
 | Member | Description |
 | --- | --- |
 | <a id="structmuyo11rendergraph11multisamplestate1ab2dac4b3e098a1faeca4058368016164"></a> `uint8_t sampleCount` | Number of samples per pixel; one of 1, 2, 4, 8, 16, 32 or 64. |
-| <a id="structmuyo11rendergraph11multisamplestate1ad13d718b9199f8b46bc978292f4660e7"></a> `bool sampleShadingEnable` | Enable sample shading. |
-| <a id="structmuyo11rendergraph11multisamplestate1aa995fa2495eb764f3e0aa4ebaf5ef308"></a> `float minSampleShading` | Minimum fraction of sample shading. |
+| <a id="structmuyo11rendergraph11multisamplestate1ad13d718b9199f8b46bc978292f4660e7"></a> `bool sampleShadingEnable` | Enable sample shading; requires the device's `sampleRateShading` feature. |
+| <a id="structmuyo11rendergraph11multisamplestate1aa995fa2495eb764f3e0aa4ebaf5ef308"></a> `float minSampleShading` | Minimum fraction of sample shading; finite and in [0, 1]. |
 
 <a id="structmuyo11rendergraph11psodesc"></a>
 ### `struct Muyo::RenderGraph::PSODesc`
 
 Full pipeline state for a graphics node.
 
-The graph turns this into a `VkPipeline` (via [CreatePipelineFromPSODesc](#namespacemuyo11rendergraph1a27f732e8647008c2ae365396d1af26ca)), deriving the rendering attachment formats from the node's declared resource uses. Every field the pipeline cache key records is applied to the created pipeline; attachments at or beyond `attachmentCount` are ignored, and front/back stencil state is keyed only when `stencilEnable` is true.
+The graph turns this into a `VkPipeline` (via [CreatePipelineFromPSODesc](#namespacemuyo11rendergraph1adc4fe08ac1014de98a925fc8c95ae06a)), deriving the rendering attachment formats from the node's declared resource uses. Every field the pipeline cache key records is applied to the created pipeline; attachments at or beyond `attachmentCount` are ignored, and front/back stencil state is keyed only when `stencilEnable` is true.
 
 | Member | Description |
 | --- | --- |
@@ -1337,15 +1339,33 @@ Vertex input layout selected by a [VertexType](#namespacemuyo11rendergraph1a423a
 | <a id="structmuyo11rendergraph11vertexinputlayout1afda3b1b1ebf57f3b9833786b8484fb83"></a> `VkVertexInputBindingDescription binding` | The layout's single binding (binding 0). |
 | <a id="structmuyo11rendergraph11vertexinputlayout1af1ec7f8b1c0fe3790530a8353aad6af6"></a> `std::vector<VkVertexInputAttributeDescription> attributes` | Attribute descriptions, in location order. |
 
-<a id="structmuyo11rendergraph11psodescvulkanstate"></a>
-### `struct Muyo::RenderGraph::PSODescVulkanState`
+<a id="structmuyo11rendergraph11psodescfeaturesupport"></a>
+### `struct Muyo::RenderGraph::PSODescFeatureSupport`
 
-The Vulkan pipeline state a [PSODesc](#structmuyo11rendergraph11psodesc) describes, built without a device.
+Optional device features a [PSODesc](#structmuyo11rendergraph11psodesc) declaration may require.
 
-[BuildPSODescVulkanState](#namespacemuyo11rendergraph1ad2c9029c143b6e901fab650787365434) fills this in. The create infos point into this object's own storage ([vertexInputLayout](#structmuyo11rendergraph11psodescvulkanstate1af4626894a269c6b7463c595d9ff56151) and [colorBlendAttachments](#structmuyo11rendergraph11psodescvulkanstate1a2386d2df2bd4418c03f990dd5bb6a1bb)), so the object must outlive every use of them and must not be copied or moved while they are in use.
+`VkPhysicalDeviceFeatures` reports these three as optional, so a device may create without them. [VkRenderDevice::CreateDevice](RenderDevice-api.md#classmuyo11vkrenderdevice1a56e2c80549ee1e983a5e28d3333a3251) enables each that the physical device reports and exposes the result through its `Is*Enabled()` queries; the graph fills this support set from those queries. A direct caller of [BuildPSODescVulkanState](#namespacemuyo11rendergraph1a988375ecb03ce8b0d6c61b2ccb37f4f5) or [CreatePipelineFromPSODesc](#namespacemuyo11rendergraph1adc4fe08ac1014de98a925fc8c95ae06a) reports the capabilities of the device that will create the pipeline. Defaults to none enabled, so a declaration that needs one is rejected until the caller says it is available.
 
 | Member | Description |
 | --- | --- |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1a8ba00ae7ab876bb78990f7ebe1d12cc1"></a> `bool depthClamp` | `VkPhysicalDeviceFeatures::depthClamp` is enabled on the device. |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1ac99e3ecedec0c0e6cc0c3d34c56a4fd4"></a> `bool fillModeNonSolid` | `VkPhysicalDeviceFeatures::fillModeNonSolid` is enabled. |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1a76608f6fe05e928f342d263e9f66b1ce"></a> `bool sampleRateShading` | `VkPhysicalDeviceFeatures::sampleRateShading` is enabled. |
+
+<a id="structmuyo11rendergraph11psodescvulkanstate"></a>
+### `struct Muyo::RenderGraph::PSODescVulkanState`
+
+A Vulkan pipeline-state snapshot whose create infos point into its own storage.
+
+[BuildPSODescVulkanState](#namespacemuyo11rendergraph1a988375ecb03ce8b0d6c61b2ccb37f4f5) fills a default-constructed instance in place. The create infos point into this object's own [vertexInputLayout](#structmuyo11rendergraph11psodescvulkanstate1af4626894a269c6b7463c595d9ff56151) and [colorBlendAttachments](#structmuyo11rendergraph11psodescvulkanstate1a2386d2df2bd4418c03f990dd5bb6a1bb), so the object must outlive every use of them. It is deliberately non-copyable and non-movable: a copy or move would leave create infos naming the source object's arrays. Call [BuildPSODescVulkanState](#namespacemuyo11rendergraph1a988375ecb03ce8b0d6c61b2ccb37f4f5) again on the same object to reset and refill it.
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11psodescvulkanstate1a1d23e101c0d8c5ebca6826763300c132"></a> `PSODescVulkanState()=default` | Constructs an empty state for [BuildPSODescVulkanState](#namespacemuyo11rendergraph1a988375ecb03ce8b0d6c61b2ccb37f4f5) to fill. |
+| <a id="structmuyo11rendergraph11psodescvulkanstate1ad688ba62c42907391559530ec9c56683"></a> `PSODescVulkanState(const PSODescVulkanState &)=delete` | Deleted: the create infos point into this object's own arrays, so a copy would name the source object's storage. |
+| <a id="structmuyo11rendergraph11psodescvulkanstate1aab1bf74f07b40d04394e7b3dd720a29c"></a> `PSODescVulkanState & operator=(const PSODescVulkanState &)=delete` | Deleted for the same reason as the copy constructor. |
+| <a id="structmuyo11rendergraph11psodescvulkanstate1a81d619a4a200f7eff24666e523be23df"></a> `PSODescVulkanState(PSODescVulkanState &&)=delete` | Deleted: moving would leave the create infos pointing at the moved-from object's arrays. |
+| <a id="structmuyo11rendergraph11psodescvulkanstate1ac6cd849ecbf63c145c1673bf8ba1ad5e"></a> `PSODescVulkanState & operator=(PSODescVulkanState &&)=delete` | Deleted for the same reason as the move constructor. |
 | <a id="structmuyo11rendergraph11psodescvulkanstate1ab08da14ab83bcbf89444563e6ff0bc13"></a> `VkPipelineVertexInputStateCreateInfo vertexInput` | Vertex binding and attributes. |
 | <a id="structmuyo11rendergraph11psodescvulkanstate1a55fb63a5b588f996f7aff3ed01e7d76a"></a> `VkPipelineInputAssemblyStateCreateInfo inputAssembly` | Topology and primitive restart. |
 | <a id="structmuyo11rendergraph11psodescvulkanstate1ab92ea68f5557f1e7d7e9aa5e55e03c4c"></a> `VkPipelineRasterizationStateCreateInfo rasterization` | Fill, cull, winding, depth clamp and depth bias. |

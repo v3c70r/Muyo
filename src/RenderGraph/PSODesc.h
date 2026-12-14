@@ -6,6 +6,7 @@
 #include <vulkan/vulkan.h>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <iterator>
 #include <stdexcept>
@@ -93,7 +94,7 @@ struct InputAssemblyState
 enum class FillMode : uint8_t
 {
     SOLID,      ///< Filled polygons.
-    WIREFRAME,  ///< Wireframe (`VK_POLYGON_MODE_LINE`).
+    WIREFRAME,  ///< Wireframe (`VK_POLYGON_MODE_LINE`); requires the device's `fillModeNonSolid` feature.
     COUNT       ///< Number of values; not a valid value, only the bound for the table below.
 };
 
@@ -151,7 +152,7 @@ struct RasterState
     CullMode cullMode = CullMode::BACK;    ///< Face culling.
     FrontFace frontFace = FrontFace::CCW;  ///< Front-face winding.
 
-    bool depthClamp = false;  ///< Enable depth clamping.
+    bool depthClamp = false;  ///< Enable depth clamping; requires the device's `depthClamp` feature.
     bool depthBias = false;   ///< Enable depth bias.
 
     int32_t depthBiasConstant = 0;  ///< Constant depth bias factor.
@@ -307,7 +308,8 @@ struct BlendState
 {
     /// Number of used attachments. A graphics node with shaders must set it to the number of colour and
     /// present attachments it declares; `Build` rejects a mismatch or a value above
-    /// `MAX_COLOR_ATTACHMENTS`.
+    /// `MAX_COLOR_ATTACHMENTS`. A graphics node with no shaders builds no pipeline, so its `PSODesc` is
+    /// a no-op and is not checked.
     uint32_t attachmentCount = 0;
     std::array<ColorBlendAttachment, MAX_COLOR_ATTACHMENTS> attachments;  ///< Per-attachment state.
 };
@@ -316,8 +318,8 @@ struct BlendState
 struct MultisampleState
 {
     uint8_t sampleCount = 1;           ///< Number of samples per pixel; one of 1, 2, 4, 8, 16, 32 or 64.
-    bool sampleShadingEnable = false;  ///< Enable sample shading.
-    float minSampleShading = 0.0F;     ///< Minimum fraction of sample shading.
+    bool sampleShadingEnable = false;  ///< Enable sample shading; requires the device's `sampleRateShading` feature.
+    float minSampleShading = 0.0F;     ///< Minimum fraction of sample shading; finite and in [0, 1].
 };
 
 /// Maps a sample count to the Vulkan sample-count bit it names.
@@ -408,13 +410,42 @@ inline VertexInputLayout ToVertexLayout(VertexType vertexType)
     return ToVkIndexed(vertexType, kMap, "VertexType");
 }
 
-/// The Vulkan pipeline state a `PSODesc` describes, built without a device.
+/// Optional device features a `PSODesc` declaration may require.
 ///
-/// `BuildPSODescVulkanState` fills this in. The create infos point into this object's own storage
-/// (`vertexInputLayout` and `colorBlendAttachments`), so the object must outlive every use of them and
-/// must not be copied or moved while they are in use.
+/// `VkPhysicalDeviceFeatures` reports these three as optional, so a device may create without them.
+/// `VkRenderDevice::CreateDevice` enables each that the physical device reports and exposes the result
+/// through its `Is*Enabled()` queries; the graph fills this support set from those queries. A direct
+/// caller of `BuildPSODescVulkanState` or `CreatePipelineFromPSODesc` reports the capabilities of the
+/// device that will create the pipeline. Defaults to none enabled, so a declaration that needs one is
+/// rejected until the caller says it is available.
+struct PSODescFeatureSupport
+{
+    bool depthClamp = false;         ///< `VkPhysicalDeviceFeatures::depthClamp` is enabled on the device.
+    bool fillModeNonSolid = false;   ///< `VkPhysicalDeviceFeatures::fillModeNonSolid` is enabled.
+    bool sampleRateShading = false;  ///< `VkPhysicalDeviceFeatures::sampleRateShading` is enabled.
+};
+
+/// A Vulkan pipeline-state snapshot whose create infos point into its own storage.
+///
+/// `BuildPSODescVulkanState` fills a default-constructed instance in place. The create infos point into
+/// this object's own `vertexInputLayout` and `colorBlendAttachments`, so the object must outlive every
+/// use of them. It is deliberately non-copyable and non-movable: a copy or move would leave create infos
+/// naming the source object's arrays. Call `BuildPSODescVulkanState` again on the same object to reset
+/// and refill it.
 struct PSODescVulkanState
 {
+    /// Constructs an empty state for `BuildPSODescVulkanState` to fill.
+    PSODescVulkanState() = default;
+    /// Deleted: the create infos point into this object's own arrays, so a copy would name the source
+    /// object's storage.
+    PSODescVulkanState(const PSODescVulkanState&) = delete;
+    /// Deleted for the same reason as the copy constructor.
+    PSODescVulkanState& operator=(const PSODescVulkanState&) = delete;
+    /// Deleted: moving would leave the create infos pointing at the moved-from object's arrays.
+    PSODescVulkanState(PSODescVulkanState&&) = delete;
+    /// Deleted for the same reason as the move constructor.
+    PSODescVulkanState& operator=(PSODescVulkanState&&) = delete;
+
     VkPipelineVertexInputStateCreateInfo vertexInput{};      ///< Vertex binding and attributes.
     VkPipelineInputAssemblyStateCreateInfo inputAssembly{};  ///< Topology and primitive restart.
     VkPipelineRasterizationStateCreateInfo rasterization{};  ///< Fill, cull, winding, depth clamp and depth bias.
@@ -428,34 +459,66 @@ struct PSODescVulkanState
 
 /// Fill `state` with the Vulkan pipeline state that `psoDesc` describes, without creating a pipeline.
 ///
-/// The conversion validates the descriptor's caller-supplied values before any Vulkan call: the blend
-/// attachment count is bounded, and the sample count, stencil operations and enum fields are mapped
-/// through checked tables. The graph calls this with the node's name so the error names the node;
-/// callers outside a graph can leave `nodeName` empty.
+/// The conversion validates the descriptor's caller-supplied values and its optional feature
+/// prerequisites before any Vulkan call: the blend attachment count is bounded, declarations needing
+/// `depthClamp`, `fillModeNonSolid` or `sampleRateShading` are checked against `featureSupport`, and the
+/// sample count, `minSampleShading`, stencil operations and enum fields are validated. The graph calls
+/// this with the node's name and the device's enabled features; callers outside a graph can leave
+/// `nodeName` empty and pass the capabilities of their device.
 ///
 /// @param psoDesc  Pipeline state to convert.
 /// @param nodeName Node whose descriptor this is, prefixed to error messages; empty when there is no node.
-/// @param state    Receives the state, and owns the arrays its create infos point into. It must outlive
-///        every use of those create infos and must not be copied or moved while they are in use.
-/// @throws std::runtime_error if `psoDesc.blendState.attachmentCount` exceeds `MAX_COLOR_ATTACHMENTS`;
-///         the message names the node when `nodeName` is not empty.
+/// @param state    Receives the state and owns the arrays its create infos point into; the call resets
+///        it first, so it must be default-constructed and must outlive every use of those create infos.
+/// @param featureSupport Optional device features available for this pipeline; see
+///        `PSODescFeatureSupport`.
+/// @throws std::runtime_error if `psoDesc.blendState.attachmentCount` exceeds `MAX_COLOR_ATTACHMENTS`,
+///         or if the descriptor declares an optional feature that `featureSupport` reports disabled;
+///         the message names the node, field and feature when applicable.
 /// @throws std::invalid_argument if a rasterization, depth/stencil or blend enumerator, a stencil
-///         operation, or `psoDesc.multisampleState.sampleCount` is not a valid value; the message is
-///         prefixed with the node name when `nodeName` is not empty.
-inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nodeName, PSODescVulkanState& state)
+///         operation, `psoDesc.multisampleState.sampleCount` or
+///         `psoDesc.multisampleState.minSampleShading` is not valid (the last must be finite and in
+///         [0, 1]); the message is prefixed with the node name when `nodeName` is not empty.
+inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nodeName, PSODescVulkanState& state,
+                                    const PSODescFeatureSupport& featureSupport = {})
 {
+    const std::string subject = nodeName.empty() ? std::string("PSODesc") : "Node '" + std::string(nodeName) + "'";
     if (psoDesc.blendState.attachmentCount > MAX_COLOR_ATTACHMENTS)
     {
-        const std::string subject = nodeName.empty() ? std::string("PSODesc") : "Node '" + std::string(nodeName) + "'";
         throw std::runtime_error(subject + " sets PSODesc::blendState.attachmentCount = " +
                                  std::to_string(psoDesc.blendState.attachmentCount) +
                                  ", above MAX_COLOR_ATTACHMENTS (" + std::to_string(MAX_COLOR_ATTACHMENTS) + ").");
     }
+    if (psoDesc.rasterState.depthClamp && !featureSupport.depthClamp)
+    {
+        throw std::runtime_error(subject +
+                                 " sets PSODesc::rasterState.depthClamp = true, which requires the Vulkan "
+                                 "depthClamp feature; this device did not enable it.");
+    }
+    if (psoDesc.rasterState.fillMode == FillMode::WIREFRAME && !featureSupport.fillModeNonSolid)
+    {
+        throw std::runtime_error(subject +
+                                 " sets PSODesc::rasterState.fillMode = FillMode::WIREFRAME, which requires "
+                                 "the Vulkan fillModeNonSolid feature; this device did not enable it.");
+    }
+    if (psoDesc.multisampleState.sampleShadingEnable && !featureSupport.sampleRateShading)
+    {
+        throw std::runtime_error(subject +
+                                 " sets PSODesc::multisampleState.sampleShadingEnable = true, which requires "
+                                 "the Vulkan sampleRateShading feature; this device did not enable it.");
+    }
+
+    state.vertexInput = {};
+    state.inputAssembly = {};
+    state.rasterization = {};
+    state.multisample = {};
+    state.colorBlending = {};
+    state.depthStencil = {};
+    state.vertexInputLayout = {};
+    state.colorBlendAttachments = {};
 
     try
     {
-        state = PSODescVulkanState{};
-
         state.vertexInputLayout = ToVertexLayout(psoDesc.vertexType);
         state.vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
         state.vertexInput.vertexBindingDescriptionCount = 1;
@@ -479,6 +542,12 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
             .SetDepthBiasSlopeFactor(psoDesc.rasterState.depthBiasSlope);
         state.rasterization = rasterizationBuilder.Build();
 
+        const float minSampleShading = psoDesc.multisampleState.minSampleShading;
+        if (!std::isfinite(minSampleShading) || minSampleShading < 0.0F || minSampleShading > 1.0F)
+        {
+            throw std::invalid_argument("MultisampleState::minSampleShading value " + std::to_string(minSampleShading) +
+                                        " must be finite and in [0, 1].");
+        }
         MultisampleStateCIBuilder multisampleBuilder;
         multisampleBuilder.SetRasterizationSamples(ToVkSampleCount(psoDesc.multisampleState.sampleCount))
             .SetSampleShadingEnable(psoDesc.multisampleState.sampleShadingEnable)
@@ -543,23 +612,29 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
 ///        map can serve both.
 /// @param pipelineCache Optional driver pipeline cache to record this pipeline in, or `VK_NULL_HANDLE`.
 ///        It is the caller's cache; this function neither keeps nor destroys it.
+/// @param featureSupport Optional device features available for this pipeline; see
+///        `PSODescFeatureSupport`. Defaults to none enabled, so a descriptor that needs an optional
+///        feature is rejected unless the caller reports it; the graph fills this from `VkRenderDevice`.
 /// @return The created pipeline (caller owns it). Always created with
 ///         VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT and `layout = VK_NULL_HANDLE` (B1b).
 /// @throws std::runtime_error if `psoDesc.blendState.attachmentCount` exceeds `MAX_COLOR_ATTACHMENTS`, or
 ///         differs from `renderingInfo.colorAttachmentCount` when `renderingInfo` is a
 ///         `VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO` (the dynamic-rendering pipeline requires the
-///         two to match).
+///         two to match), or if the descriptor declares an optional feature `featureSupport` reports
+///         disabled.
 /// @throws std::invalid_argument if `psoDesc` has a value outside a conversion table, `sampleCount` is not
-///         1, 2, 4, 8, 16, 32 or 64, or `shaderModuels` does not hold exactly two modules.
+///         1, 2, 4, 8, 16, 32 or 64, `minSampleShading` is not finite or outside [0, 1], or
+///         `shaderModuels` does not hold exactly two modules.
 /// @note Aborts via `VK_ASSERT` if `vkCreateGraphicsPipelines` returns a result other than `VK_SUCCESS`.
 inline VkPipeline CreatePipelineFromPSODesc(const PSODesc& psoDesc, VkDevice vkDevice,
                                             const std::vector<VkShaderModule>& shaderModuels,
                                             VkPipelineRenderingCreateInfo renderingInfo,
                                             const VkSpecializationInfo* pSpecializationInfo = nullptr,
-                                            VkPipelineCache pipelineCache = VK_NULL_HANDLE)
+                                            VkPipelineCache pipelineCache = VK_NULL_HANDLE,
+                                            const PSODescFeatureSupport& featureSupport = {})
 {
     PSODescVulkanState state{};
-    BuildPSODescVulkanState(psoDesc, {}, state);
+    BuildPSODescVulkanState(psoDesc, {}, state, featureSupport);
 
     if (renderingInfo.sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO &&
         psoDesc.blendState.attachmentCount != renderingInfo.colorAttachmentCount)

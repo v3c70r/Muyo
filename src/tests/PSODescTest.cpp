@@ -3,6 +3,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -264,7 +265,7 @@ TEST_CASE("PSODesc: Vulkan state applies every PSODesc field", "[PSODesc]")
         ColorBlendAttachment{.blendEnable = false, .colorWriteMask = VK_COLOR_COMPONENT_G_BIT};
 
     PSODescVulkanState state{};
-    BuildPSODescVulkanState(desc, "StateNode", state);
+    BuildPSODescVulkanState(desc, "StateNode", state, PSODescFeatureSupport{.sampleRateShading = true});
 
     CHECK(state.multisample.rasterizationSamples == VK_SAMPLE_COUNT_4_BIT);
     CHECK(state.multisample.sampleShadingEnable == VK_TRUE);
@@ -295,6 +296,80 @@ TEST_CASE("PSODesc: Vulkan state applies every PSODesc field", "[PSODesc]")
     CHECK(state.colorBlendAttachments[0].colorWriteMask == VK_COLOR_COMPONENT_R_BIT);
     CHECK(state.colorBlendAttachments[1].blendEnable == VK_FALSE);
     CHECK(state.colorBlendAttachments[1].colorWriteMask == VK_COLOR_COMPONENT_G_BIT);
+}
+
+TEST_CASE("PSODesc: minSampleShading must be finite and inside the unit interval", "[PSODesc]")
+{
+    PSODescVulkanState state{};
+
+    PSODesc tooLarge{};
+    tooLarge.multisampleState.minSampleShading = 2.0F;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(tooLarge, "BadMinSample", state), std::invalid_argument);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(tooLarge, "BadMinSample", state),
+                      Catch::Matchers::ContainsSubstring("BadMinSample") &&
+                          Catch::Matchers::ContainsSubstring("minSampleShading") &&
+                          Catch::Matchers::ContainsSubstring("2.000000"));
+
+    PSODesc negative{};
+    negative.multisampleState.minSampleShading = -0.5F;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(negative, {}, state), std::invalid_argument);
+
+    PSODesc notFinite{};
+    notFinite.multisampleState.minSampleShading = std::numeric_limits<float>::quiet_NaN();
+    CHECK_THROWS_AS(BuildPSODescVulkanState(notFinite, "NaNMinSample", state), std::invalid_argument);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(notFinite, "NaNMinSample", state),
+                      Catch::Matchers::ContainsSubstring("NaNMinSample") &&
+                          Catch::Matchers::ContainsSubstring("minSampleShading") &&
+                          Catch::Matchers::ContainsSubstring("finite"));
+
+    PSODesc atLow{};
+    atLow.multisampleState.minSampleShading = 0.0F;
+    CHECK_NOTHROW(BuildPSODescVulkanState(atLow, {}, state));
+    PSODesc atHigh{};
+    atHigh.multisampleState.minSampleShading = 1.0F;
+    CHECK_NOTHROW(BuildPSODescVulkanState(atHigh, {}, state));
+}
+
+TEST_CASE("PSODesc: declarations needing an optional device feature are rejected when it is disabled", "[PSODesc]")
+{
+    PSODescVulkanState state{};
+    const PSODescFeatureSupport noFeatures{};
+
+    PSODesc clamp{};
+    clamp.rasterState.depthClamp = true;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(clamp, "ClampNode", state, noFeatures), std::runtime_error);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(clamp, "ClampNode", state, noFeatures),
+                      Catch::Matchers::ContainsSubstring("ClampNode") &&
+                          Catch::Matchers::ContainsSubstring("depthClamp") &&
+                          Catch::Matchers::ContainsSubstring("feature"));
+
+    PSODesc wireframe{};
+    wireframe.rasterState.fillMode = FillMode::WIREFRAME;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(wireframe, "WireNode", state, noFeatures), std::runtime_error);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(wireframe, "WireNode", state, noFeatures),
+                      Catch::Matchers::ContainsSubstring("WireNode") &&
+                          Catch::Matchers::ContainsSubstring("WIREFRAME") &&
+                          Catch::Matchers::ContainsSubstring("fillModeNonSolid"));
+
+    PSODesc sampleShading{};
+    sampleShading.multisampleState.sampleShadingEnable = true;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(sampleShading, "ShadeNode", state, noFeatures), std::runtime_error);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(sampleShading, "ShadeNode", state, noFeatures),
+                      Catch::Matchers::ContainsSubstring("ShadeNode") &&
+                          Catch::Matchers::ContainsSubstring("sampleShadingEnable") &&
+                          Catch::Matchers::ContainsSubstring("sampleRateShading"));
+
+    const PSODescFeatureSupport allFeatures{.depthClamp = true, .fillModeNonSolid = true, .sampleRateShading = true};
+    PSODesc enabled{};
+    enabled.rasterState.depthClamp = true;
+    enabled.rasterState.fillMode = FillMode::WIREFRAME;
+    enabled.multisampleState.sampleShadingEnable = true;
+    enabled.multisampleState.minSampleShading = 0.5F;
+    CHECK_NOTHROW(BuildPSODescVulkanState(enabled, "EnabledNode", state, allFeatures));
+    CHECK(state.rasterization.depthClampEnable == VK_TRUE);
+    CHECK(state.rasterization.polygonMode == VK_POLYGON_MODE_LINE);
+    CHECK(state.multisample.sampleShadingEnable == VK_TRUE);
+    CHECK(state.multisample.minSampleShading == 0.5F);
 }
 
 TEST_CASE("PSODesc: invalid sample counts and stencil operations throw from the conversion", "[PSODesc]")
@@ -363,4 +438,18 @@ TEST_CASE("PSODesc: CreatePipelineFromPSODesc rejects bad blend counts and modul
     renderingInfo.colorAttachmentCount = 0;
     CHECK_THROWS_WITH(CreatePipelineFromPSODesc(tooMany, VK_NULL_HANDLE, twoModules, renderingInfo),
                       Catch::Matchers::ContainsSubstring("MAX_COLOR_ATTACHMENTS"));
+}
+
+TEST_CASE("PSODesc: CreatePipelineFromPSODesc rejects a disabled optional feature before Vulkan", "[PSODesc]")
+{
+    const std::vector<VkShaderModule> twoModules{VkShaderModule{}, VkShaderModule{}};
+    VkPipelineRenderingCreateInfo renderingInfo{};
+    renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+    renderingInfo.colorAttachmentCount = 0;
+
+    PSODesc desc{};
+    desc.rasterState.depthClamp = true;
+    CHECK_THROWS_AS(CreatePipelineFromPSODesc(desc, VK_NULL_HANDLE, twoModules, renderingInfo), std::runtime_error);
+    CHECK_THROWS_WITH(CreatePipelineFromPSODesc(desc, VK_NULL_HANDLE, twoModules, renderingInfo),
+                      Catch::Matchers::ContainsSubstring("depthClamp"));
 }

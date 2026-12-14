@@ -471,24 +471,36 @@ Nodes with no edges are still scheduled.
 
 `PSODesc` is the graphics pipeline's full state, and every field it carries is applied when the
 pipeline is created. `BuildPSODescVulkanState` is the device-free conversion from a `PSODesc` to the
-Vulkan create-info structs (`PSODescVulkanState`); `CreatePipelineFromPSODesc` and the graph call it,
-so a field the key records cannot silently stop reaching the pipeline.
+Vulkan create-info structs (`PSODescVulkanState`), taking a `PSODescFeatureSupport` set that defaults
+to no optional features; `CreatePipelineFromPSODesc` and the graph call it, so a field the key records
+cannot silently stop reaching the pipeline. The graph fills the support set from the device's
+`IsDepthClampEnabled()`, `IsFillModeNonSolidEnabled()` and `IsSampleRateShadingEnabled()` queries. The
+state owns the arrays its create infos point into and is non-copyable and non-movable, so a create info
+cannot be copied away from that storage.
 
-Three input rules follow from values Vulkan does not accept as-is:
+These input rules follow from values Vulkan does not accept as-is:
 
 - `multisampleState.sampleCount` is a sample count, not a Vulkan bit. It must be 1, 2, 4, 8, 16, 32 or
   64; the conversion maps it to the matching `VkSampleCountFlagBits` and throws `std::invalid_argument`
-  for any other value. `sampleShadingEnable` and `minSampleShading` are applied as given.
-- `blendState.attachmentCount` must equal the number of colour (and present) attachments the node
-  declares, and must not exceed `MAX_COLOR_ATTACHMENTS` (8). `Build()` names the node, the value and
-  the limit when the count is too high, and names both counts when it does not match the node's
-  declarations - a dynamic-rendering pipeline requires the two to agree
-  (`VUID-VkGraphicsPipelineCreateInfo-renderPass-06055`). Entries of `blendState.attachments` at or
-  beyond `attachmentCount` are ignored.
+  for any other value. `sampleShadingEnable` is applied as given, and `minSampleShading` must be finite
+  and in [0, 1]; a non-finite value or one outside that range throws `std::invalid_argument` naming the
+  field and value.
+- `blendState.attachmentCount` must equal the number of colour (and present) attachments a graphics
+  node **with shaders** declares, and must not exceed `MAX_COLOR_ATTACHMENTS` (8). `Build()` names the
+  node, the value and the limit when the count is too high, and names both counts when it does not
+  match the node's declarations - a dynamic-rendering pipeline requires the two to agree
+  (`VUID-VkGraphicsPipelineCreateInfo-renderPass-06055`). A graphics node with no shaders is a no-op: it
+  builds no pipeline, so neither check applies to it. Entries of `blendState.attachments` at or beyond
+  `attachmentCount` are ignored.
 - `depthStencilState.stencilEnable` applies the front and back `StencilOpState` entries, including
   their stencil operations, compare operation, `compareMask`, `writeMask` and `reference`. The
   stencil operations are validated when converted; a value that is not a `VkStencilOp` enumerator
   throws `std::invalid_argument`.
+- `rasterState.depthClamp`, `rasterState.fillMode = FillMode::WIREFRAME` and
+  `multisampleState.sampleShadingEnable` require the optional device features `depthClamp`,
+  `fillModeNonSolid` and `sampleRateShading`. `VkRenderDevice::CreateDevice` enables each that the
+  physical device reports; on a device that did not enable one, `Build()` rejects a graphics node with
+  shaders that declares it, naming the node, field and missing feature.
 
 Ray-tracing stages are narrower: `RayTracingPipelineBuilder` builds shader groups for raygen, miss and
 closest-hit stages only. An any-hit or intersection stage is rejected with `std::runtime_error` naming
@@ -835,10 +847,14 @@ pipeline/descriptor compilation. A test for a later check therefore has to satis
 | `` Node 'N' … is a GPU node with no execute callback `` | shape | Give the node an `execute` callback. |
 | `` Graphics node 'N' declares K shader(s) `` / `` Compute node 'N' declares K shader(s) `` | shape | A graphics node takes vertex + fragment, a compute node exactly one. A node with no shader is allowed. |
 | `` Node 'N' attaches 'A' at WxH and 'B' at WxH `` | extent | One framebuffer needs one extent. |
-| `` Node 'N' sets PSODesc::blendState.attachmentCount = K, above MAX_COLOR_ATTACHMENTS (8) `` | blend state | Set the count to the node's colour attachment count, at most 8. |
-| `` Node 'N' declares K colour attachment(s), but PSODesc::blendState.attachmentCount is M `` | blend state | Set `attachmentCount` to the number of colour and present attachments the node declares. |
+| `` Node 'N' sets PSODesc::blendState.attachmentCount = K, above MAX_COLOR_ATTACHMENTS (8) `` | blend state | For a graphics node with shaders, set the count to the node's colour attachment count, at most 8. |
+| `` Node 'N' declares K colour attachment(s), but PSODesc::blendState.attachmentCount is M `` | blend state | For a graphics node with shaders, set `attachmentCount` to the number of colour and present attachments the node declares. |
 | `PSODesc::blendState.attachmentCount (...) does not match VkPipelineRenderingCreateInfo::colorAttachmentCount (...)` | blend state | When calling `CreatePipelineFromPSODesc` directly, make the blend count match `renderingInfo.colorAttachmentCount`. |
+| `` Node 'N' sets PSODesc::rasterState.depthClamp = true, which requires the Vulkan depthClamp feature `` | device feature | Use a device that supports `depthClamp`, or set `depthClamp` false. |
+| `` Node 'N' sets PSODesc::rasterState.fillMode = FillMode::WIREFRAME, which requires the Vulkan fillModeNonSolid feature `` | device feature | Use a device that supports `fillModeNonSolid`, or use `FillMode::SOLID`. |
+| `` Node 'N' sets PSODesc::multisampleState.sampleShadingEnable = true, which requires the Vulkan sampleRateShading feature `` | device feature | Use a device that supports `sampleRateShading`, or disable sample shading. |
 | `MultisampleState::sampleCount value K is not a supported Vulkan sample count` | multisample | Use 1, 2, 4, 8, 16, 32 or 64. |
+| `MultisampleState::minSampleShading value ... must be finite and in [0, 1]` | multisample | Set `minSampleShading` to a finite value in [0, 1]. |
 | `StencilOpState operation value K is not one of the VkStencilOp enumerators` | stencil | Use a `VkStencilOp` value (0 through 7). |
 | `Render graph contains a cycle` | dependency | Remove the edge that closes the cycle. |
 
