@@ -304,7 +304,7 @@ Returns the name of the validation layer.
 
 **Returns** — `"VK_LAYER_KHRONOS_validation"`, the validation layer's name.
 
-Requesting it is the host's decision. [Muyo::InitializeDeviceWithValidation](#namespacemuyo1acaae953b459e6018a94cecf3771e0321) is the engine hosts' opt-in default; a library client may pass an empty layer list instead.
+Requesting it is the host's decision. A package consumer passes it with [GetValidationExtensionName()](#namespacemuyo1a529d0a30c3d7fa88a67ef85b36b4b085) to `Initialize` and calls `InitializeDebugMessenger()`; `muyo_debug`'s [InitializeDeviceWithValidation](#namespacemuyo1acaae953b459e6018a94cecf3771e0321) wraps them.
 
 <a id="namespacemuyo11rendergraph1a489cee6d3fb3a56315ab44f2e601017e"></a>
 ### `using ResourceDesc = std::variant<BufferResourceDesc, ImageResourceDesc>`

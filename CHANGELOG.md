@@ -43,7 +43,9 @@ commit that deprecated it (#87).
   include set is exactly the stated public surface under `include/RenderGraph/`; the internal graph
   headers are not installed. `muyo_rgConfig.cmake` looks up Vulkan with `find_dependency(Vulkan)`, so a
   missing SDK fails at the consumer's configure step naming Vulkan, and the version file uses
-  `SameMinorVersion` while the major is 0, so `find_package(muyo_rg 0.1)` rejects a 0.2 package (#73).
+  `SameMinorVersion` while the major is 0, so `find_package(muyo_rg 0.1)` rejects a 0.2 package. The
+  Vulkan include directory that lookup resolves is a PUBLIC usage requirement of `Muyo::muyo_device`, so
+  a consumer names no Vulkan include path (#73, #338).
 - **A host-supplied shader source.** `RenderGraphServices::shaderSource` takes an
   `IShaderSourceProvider`, so a consumer can return a shader's SPIR-V words from memory (a compiler, an
   archive, a test) instead of the graph reading `shaders/<name>.spv`. `FileShaderSourceProvider` is the
@@ -101,9 +103,11 @@ commit that deprecated it (#87).
   unchanged. `render_graph_docs.py --check` now rejects a public header that includes an internal one
   (#297, Part of #73).
 - **Breaking: validation is the host's choice, not the device's.** `muyo_device` appends neither the
-  validation layer nor a debug messenger; the in-tree hosts opt in through
-  `InitializeDeviceWithValidation` in every configuration. A consumer that relied on linking the library
-  to get validation must now ask for it (#58, #277).
+  validation layer nor a debug messenger; hosts opt in explicitly in every configuration (the
+  development-only `muyo_debug` target wraps the same calls as `InitializeDeviceWithValidation` for
+  submodule hosts, and the in-tree test host calls them directly). A consumer that relied on linking the
+  library to get validation must now ask for it (#58, #277). The installed package has no helper target;
+  the copyable `Initialize` + `InitializeDebugMessenger` lines are in `docs/RenderDevice.md` (#343).
 - **Breaking: the graph depends on the device, not the renderer.** `muyo_rg` links `muyo_device` and
   declares no engine dependency; resources arrive through the graph-owned
   `RenderGraph::IGraphResourceAllocator` interface, and graph transients are no longer engine
@@ -141,7 +145,10 @@ commit that deprecated it (#87).
   pipeline, the host, and the fifteen test files (plus `GraphicsTestEnv.h`) that exercised it live in
   [muyo-renderer](https://github.com/v3c70r/muyo-renderer), which owns them from here; the suite kept
   here covers `muyo_rg` and `muyo_device` and references no renderer type (#318). A first-party consumer
-  that linked `muyo` (`muyo-llm`) has to link the renderer repository's target instead.
+  that linked `muyo` (`muyo-llm`) takes the device allocator instead: `muyo_rg` + `muyo_device` +
+  `VkGraphResourceAllocator` + `ResolveResource` cover allocation, host upload/readback and the resource
+  vocabulary. The removed engine target is replaced by `muyo_renderer` only for a consumer that used
+  renderer types.
 - **Breaking: the shaders, `assets/` and the `Shaders` build target.** The shader corpus (59 files,
   including the shader-side shared headers) and the sample assets (165 files) move to
   [muyo-renderer](https://github.com/v3c70r/muyo-renderer) with the pipeline that reads them (#318).
@@ -192,6 +199,23 @@ commit that deprecated it (#87).
   static slot does too (#351).
 - **`DescriptorHeapService::Initialize` clamped `inFlightCount` 0 to 1 while documenting "at least 1".**
   It now rejects 0 with a named error naming the field (#352).
+- **An embedder that linked `muyo_rg` compiled against an older system `<vulkan/vulkan.h>`.** `muyo_device`
+  now exports the Vulkan include directory `find_package(Vulkan)` resolved as a PUBLIC usage requirement
+  (and `muyo_rg` inherits it through its PUBLIC link), so a subdirectory consumer's translation units see
+  the SDK headers that define `VK_EXT_descriptor_heap` without adding a Vulkan include path; the
+  installed target reaches the same headers through `Vulkan::Vulkan`. `scripts/embed-probe/` covers the
+  `add_subdirectory` consumer shape and the installed probe reads a descriptor-heap value (#338).
+- **The installed-package guide pointed consumers at headers the package does not install.**
+  `docs/RenderDevice.md`'s quick start used `muyo_debug`'s `Debug/Validation.h`. A package consumer can
+  now enable validation from the copyable lines in "Validation and the debug messenger", which use
+  only installed `Debug.h` and `VkRenderDevice.h` calls (`GetValidationLayerName()`,
+  `GetValidationExtensionName()`, `InitializeDebugMessenger()`) and no debug messenger of their own; the
+  example is compiled by `doc_examples` and the same lines are compiled and linked against the installed
+  package by `scripts/package-probe/` (#343).
+- **The 0.1.0 changelog told a compute-only consumer to link `muyo_renderer`.** It now names the device
+  allocator (`VkGraphResourceAllocator` + `ResolveResource`) for a compute-only consumer and reserves
+  `muyo_renderer` for a consumer that used renderer types; `docs/Consumers.md` says the same, and the
+  installed package probe covers the allocator route (#342).
 - **The RenderGraph quick start did not compile.** It passed a `resourceManager` service that #272
   and #285 removed, and imported raw buffers through an overload that does not exist
   (`ImportResource` takes an `IGraphResource`). The guide now shows an `IGraphBuffer`, and its

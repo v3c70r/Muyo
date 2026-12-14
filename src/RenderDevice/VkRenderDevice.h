@@ -142,8 +142,10 @@ public:
     /// @return True when `Initialize` was asked for `VK_LAYER_KHRONOS_validation`.
     ///
     /// This reflects the caller's request, not the layer's behaviour: the device appends neither the
-    /// layer nor its extension. A host that wants validation asks for it explicitly; see
-    /// `Muyo::InitializeDeviceWithValidation` for this repository's hosts' default.
+    /// layer nor its extension. A host that wants validation asks for it explicitly: pass
+    /// `GetValidationLayerName()` and `GetValidationExtensionName()` to `Initialize`, then call
+    /// `InitializeDebugMessenger()`; `docs/RenderDevice.md` has the copyable lines. The development-only
+    /// `muyo_debug` target wraps those calls as `Muyo::InitializeDeviceWithValidation`.
     bool IsValidationLayerEnabled() const { return m_bIsValidationLayerEnabled; }
 
     /// Reports whether a debug-utils messenger is currently installed on the instance.
@@ -191,8 +193,10 @@ public:
     /// Nothing is appended to either list. Validation is enabled only when `vLayers` names
     /// `VK_LAYER_KHRONOS_validation`, and no debug messenger is created - call
     /// `InitializeDebugMessenger` for that. This is deliberate: a library client must be able to link
-    /// `muyo_device` without paying for a validation layer it did not ask for (#58). This repository's
-    /// hosts select validation through `Muyo::InitializeDeviceWithValidation`.
+    /// `muyo_device` without paying for a validation layer it did not ask for (#58). The development-only
+    /// `muyo_debug` target wraps the same calls as `Muyo::InitializeDeviceWithValidation` for submodule
+    /// hosts (`muyo-llm`); an installed-package consumer makes the calls itself - see
+    /// `GetValidationLayerName`, `GetValidationExtensionName` and `InitializeDebugMessenger`.
     ///
     /// @param vExtensions Instance extensions to enable. Each must be reported by the loader.
     /// @param vLayers Instance layers to enable. Each must be reported by the loader.

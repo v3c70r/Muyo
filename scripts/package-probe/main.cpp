@@ -9,19 +9,37 @@
 // the guarantee "a client can supply SPIR-V bytes / a shader search path" exercised through the
 // *installed* public surface: the provider is host code, the words are in memory, and no `.spv` file or
 // device is involved.
+//
+// Three package-boundary guarantees are compiled or linked here as well: the Vulkan headers
+// `find_package(Vulkan)` resolved reach a consumer TU (#338), the compute-only allocator route
+// (`VkGraphResourceAllocator`, `CreateVkGraphResourceAllocator`, `ResolveResource`) is usable without a
+// renderer target (#342), and the documented validation opt-in uses installed headers only (#343).
+#include <RenderDevice/Debug.h>
+#include <RenderDevice/VkGraphResourceAllocator.h>
+#include <RenderDevice/VkRenderDevice.h>
 #include <RenderGraph/MuyoVersion.h>
 #include <RenderGraph/RenderGraphBuilder.h>
 #include <RenderGraph/RenderGraphResourceDesc.h>
+#include <RenderGraph/RenderGraphResources.h>
 #include <RenderGraph/ShaderSourceProvider.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
 namespace rg = Muyo::RenderGraph;
+
+// The installed device allocator implements the graph's allocator interface, which is what replaces the
+// engine target for a compute-only consumer (#342).
+static_assert(std::is_base_of_v<rg::IGraphResourceAllocator, Muyo::VkGraphResourceAllocator>,
+              "VkGraphResourceAllocator must implement RenderGraph::IGraphResourceAllocator");
 
 namespace
 {
@@ -39,8 +57,55 @@ public:
 };
 }  // namespace
 
+// The documented package validation opt-in (#343). The installed headers provide the layer and extension
+// names and the messenger hook, so a consumer adds neither the layer list nor a debug callback itself.
+// The probe creates no device, so this is compiled and linked rather than called; it mirrors
+// docs/RenderDevice.md, "Validation and the debug messenger". A missing symbol here would mean the
+// documented route is not in the package.
+[[maybe_unused]] void InitializeWithValidation(Muyo::VkRenderDevice& device,
+                                               const std::vector<const char*>& instanceExtensions)
+{
+    std::vector<const char*> extensions = instanceExtensions;
+    const char* validationExtension = Muyo::GetValidationExtensionName();
+    const bool alreadyRequested =
+        std::any_of(extensions.begin(), extensions.end(), [validationExtension](const char* requested)
+                    { return requested != nullptr && std::strcmp(requested, validationExtension) == 0; });
+    if (!alreadyRequested)
+    {
+        extensions.push_back(validationExtension);
+    }
+    device.Initialize(extensions, {Muyo::GetValidationLayerName()});
+    device.InitializeDebugMessenger();
+}
+
+// The compute-only allocator route (#342): compiled and linked against the installed package with no
+// renderer target. The probe creates no device, so these are not called; they keep the installed factory
+// and `ResolveResource` reachable from the package boundary.
+[[maybe_unused]] std::unique_ptr<rg::IGraphResourceAllocator> MakeGraphAllocator(Muyo::VkRenderDevice& device)
+{
+    return Muyo::CreateVkGraphResourceAllocator(&device);
+}
+
+[[maybe_unused]] const rg::IGraphResource* ResolveGraphResource(rg::RenderGraphBuilder& builder,
+                                                                const rg::ResourceHandle& handle)
+{
+    return builder.ResolveResource(handle);
+}
+
 int main()
 {
+    // The descriptor-heap types this reads come from the Vulkan headers `find_package(Vulkan)` resolved.
+    // A consumer names no Vulkan include directory; the installed `Muyo::muyo_device` must propagate the
+    // directory (#338). Before `CreateDevice` the device has queried nothing, so the defaults are zero.
+    Muyo::VkRenderDevice device;
+    const VkPhysicalDeviceDescriptorHeapPropertiesEXT& heapProperties = device.GetDescriptorHeapProperties();
+    if (device.IsDescriptorHeapSupported() || heapProperties.maxResourceHeapSize != 0 ||
+        heapProperties.sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT)
+    {
+        std::fprintf(stderr, "package-probe: a device-free descriptor-heap value did not round-trip\n");
+        return 1;
+    }
+
     rg::RenderGraphNodeCreateInfo node{};
     node.nodeName = "package-probe";
     node.queueType = rg::QueueType::COMPUTE;
@@ -90,5 +155,8 @@ int main()
     }
     std::printf("muyo_rg shader source: %zu words from memory, search path %s\n", words->size(),
                 fileSource.GetSearchPath().string().c_str());
+    std::printf(
+        "muyo_rg package surface: descriptor-heap types resolved, compute-only allocator route linked, "
+        "validation opt-in compiled\n");
     return 0;
 }

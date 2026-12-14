@@ -34,11 +34,11 @@ from the headers and lists every member with its parameters, return value and fa
 ## Quick start
 
 A device comes up in a fixed order, and goes down in the reverse order. This is the sequence the
-in-tree tests and the first-party consumers use:
+first-party consumers and the in-tree test host use:
 
 <!-- example: headless_device.cpp -->
 ```cpp
-#include "Debug/Validation.h"  // muyo_debug: this repository's validation opt-in
+#include "Debug.h"
 #include "VkMemoryAllocator.h"
 #include "VkRenderDevice.h"
 
@@ -47,9 +47,12 @@ class HeadlessDevice
 public:
     HeadlessDevice()
     {
-        // Validation is this host's choice. The helper asks for the layer and for the debug extension,
-        // and installs the messenger that aborts the run on a validation error.
-        Muyo::InitializeDeviceWithValidation(&m_device, {});
+        // Validation is this host's choice. Ask for the layer and the debug extension, then install the
+        // messenger that aborts the run on a validation error. The installed package spells these
+        // includes as <RenderDevice/Debug.h> and <RenderDevice/VkRenderDevice.h>; the copyable opt-in is
+        // under "Validation and the debug messenger" below.
+        m_device.Initialize({Muyo::GetValidationExtensionName()}, {Muyo::GetValidationLayerName()});
+        m_device.InitializeDebugMessenger();
         // Ask for the descriptor heap by naming both of its extensions; a device without them fails here.
         m_device.CreateDevice({VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME, VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME},
                               {}, nullptr, {});
@@ -84,7 +87,8 @@ Three rules make the order what it is:
    cannot see.
 
 A translation unit in the source tree includes the headers by bare name, as above. From an installed
-package the same headers are `<RenderDevice/VkRenderDevice.h>`.
+package the same headers are `<RenderDevice/VkRenderDevice.h>`, `<RenderDevice/Debug.h>` and so on; the
+validation example below is written in that installed form.
 
 ## Initialization
 
@@ -106,18 +110,51 @@ Nothing is appended to your lists. In particular `Initialize` enables neither
 
 ### Validation and the debug messenger
 
-Validation is host policy. Two ways to opt in:
+Validation is host policy (#58): `muyo_device` appends neither `VK_LAYER_KHRONOS_validation` nor
+`VK_EXT_debug_utils` and creates no messenger. What the installed package provides is every piece an
+opt-in needs - `GetValidationLayerName()` and `GetValidationExtensionName()` in `Debug.h`, and
+`InitializeDebugMessenger()` on the device - so a package consumer copies the lines below and adds no
+debug messenger of its own (#343). The in-tree `muyo_debug` target wraps the same calls as
+`InitializeDeviceWithValidation(device, extensions)`; that target is development-only and is not
+installed ([DebugSupport.md](DebugSupport.md)).
 
-- `InitializeDeviceWithValidation(device, extensions)` (in `muyo_debug`, see
-  [DebugSupport.md](DebugSupport.md)) is the shortcut the in-tree hosts use: it requests the
-  validation layer, appends `VK_EXT_debug_utils` unless you already named it, and installs a
-  messenger whose callback aborts on a validation `ERROR`.
-- By hand: pass `{VK_LAYER_KHRONOS_validation}` as the layers and
-  `{VK_EXT_DEBUG_UTILS_EXTENSION_NAME}` as the extensions to `Initialize`, then call
-  `InitializeDebugMessenger()` once the instance exists. `HasDebugMessenger()` says whether one is
-  installed; `GetEnabledInstanceLayers()` says what was actually enabled.
+<!-- example: validation_package_opt_in.cpp -->
+```cpp
+#include <RenderDevice/Debug.h>
+#include <RenderDevice/VkRenderDevice.h>
 
-The messenger is destroyed by `Unintialize()`, or earlier by `DestroyDebugMessenger()`.
+#include <algorithm>
+#include <cstring>
+#include <vector>
+
+// The installed-package validation opt-in: what the development-only
+// InitializeDeviceWithValidation wraps, written against installed headers.
+void InitializeWithValidation(Muyo::VkRenderDevice& device, const std::vector<const char*>& instanceExtensions)
+{
+    std::vector<const char*> extensions = instanceExtensions;
+    const char* validationExtension = Muyo::GetValidationExtensionName();
+    const bool alreadyRequested = std::any_of(
+        extensions.begin(), extensions.end(), [validationExtension](const char* requested)
+        { return requested != nullptr && std::strcmp(requested, validationExtension) == 0; });
+    if (!alreadyRequested)
+    {
+        extensions.push_back(validationExtension);
+    }
+    device.Initialize(extensions, {Muyo::GetValidationLayerName()});
+    device.InitializeDebugMessenger();
+}
+```
+
+The `InitializeDebugMessenger()` call installs the messenger whose callback aborts the run on a
+validation `ERROR`, in every build configuration; the device does not infer it from the layer. Pass the
+other instance extensions your host needs as `instanceExtensions`; the validation extension is added
+unless you already named it. `HasDebugMessenger()` says whether a messenger is installed and
+`GetEnabledInstanceLayers()` says what was actually enabled. The messenger is destroyed by
+`Unintialize()`, or earlier by `DestroyDebugMessenger()`.
+
+In the source tree the same headers are `"Debug.h"` and `"VkRenderDevice.h"`, and a host that adds this
+repository as a subdirectory can link `muyo_debug`'s `InitializeDeviceWithValidation` instead (`muyo-llm`
+does): it applies the same requests and also rejects a null device pointer.
 
 ### Creating the logical device
 
@@ -692,5 +729,7 @@ reproduced in the checked block below.
 <!-- public-surface:end -->
 
 A consumer of these headers needs Vulkan, VMA and SPIRV-Reflect: the allocator speaks `VmaMemoryUsage`
-and `VmaAllocation`, and `ShaderAsset` carries the reflection object. The package makes them
-reachable by shipping VMA and SPIRV-Reflect with it (#73).
+and `VmaAllocation`, and `ShaderAsset` carries the reflection object. The package makes them reachable by
+shipping VMA and SPIRV-Reflect with it, and `muyo_rgConfig.cmake` finds Vulkan and exports its include
+directory as a PUBLIC requirement of `Muyo::muyo_device` - so a consumer names no Vulkan include path,
+but the SDK headers must define `VK_EXT_descriptor_heap` (the pinned SDK 1.4.363 does) (#73, #338).

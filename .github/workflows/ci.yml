@@ -473,13 +473,14 @@ jobs:
             fi
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # The installed package and an out-of-tree consumer (#298, #73). Separate from the test matrix
-  # because its subject is not the device: the probe constructs public values and creates no
-  # VkDevice, so this job needs no GPU and no display. What it gates is the packaging boundary - the
-  # exported include directories, the dependency lookup and the config file - which the in-tree build
-  # cannot see because it links the source tree's targets directly.
+  # The installed package and two out-of-tree consumer shapes (#298, #338, #73): the installed
+  # `find_package` consumer and an `add_subdirectory` embed. Separate from the test matrix because its
+  # subject is not the device: the probes construct public values and create no VkDevice, so this job
+  # needs no GPU and no display. What it gates is the packaging boundary - the exported include
+  # directories (Vulkan's included, #338), the dependency lookup and the config file - which the in-tree
+  # build cannot see because it links the source tree's targets directly.
   package:
-    name: package (install + out-of-tree consumer)
+    name: package (install + out-of-tree consumers)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -504,7 +505,7 @@ jobs:
           # The SDK version is part of the result, the way it is for every test-matrix job: a package
           # that configures against one Vulkan SDK is evidence about that code-and-SDK pair.
           {
-            echo "### package (install + out-of-tree consumer)"
+            echo "### package (install + out-of-tree consumers)"
             echo
             echo "Vulkan SDK: ${VULKAN_SDK_VERSION} (${VULKAN_SDK})"
             echo "cmake: $(cmake --version | head -1)"
@@ -533,7 +534,9 @@ jobs:
       - name: Configure and build the out-of-tree probe
         run: |
           # Only the prefix is supplied: no source-tree include directory and no source-tree target,
-          # so a missing export fails here the way it would fail for a consumer.
+          # so a missing export fails here the way it would fail for a consumer. `main.cpp` also reads a
+          # descriptor-heap value (#338), compiles the documented validation opt-in lines (#343) and
+          # compiles and links the compute-only allocator route (#342), all against installed headers.
           cmake -S scripts/package-probe -B "$RUNNER_TEMP/muyo-package-probe" \
                 -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/muyo-install"
@@ -547,7 +550,7 @@ jobs:
           fi
           cmake --build "$RUNNER_TEMP/muyo-package-probe" -j"$(nproc)"
 
-      - name: Run the probe
+      - name: Run the installed probe
         run: |
           # `set -e` makes the probe's exit status the step's, and the printed line is asserted rather
           # than only displayed so a version regression fails here and not at a consumer.
@@ -562,6 +565,35 @@ jobs:
               ;;
           esac
           echo "probe: $output" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Configure and build the subdirectory embed probe
+        # The other consumer shape (#338): `add_subdirectory` + link `muyo_rg`, with the Vulkan SDK on
+        # CMAKE_PREFIX_PATH and `VULKAN_SDK` removed from the configure so FindVulkan has to resolve the
+        # headers from the prefix. The probe names no Vulkan include path; its translation unit includes
+        # the public device header and reads a descriptor-heap type, so it builds only when the library
+        # propagates the Vulkan headers `find_package(Vulkan)` found.
+        run: |
+          env -u VULKAN_SDK cmake -S scripts/embed-probe -B "$RUNNER_TEMP/muyo-embed-probe" \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DMUYO_SOURCE_DIR="$GITHUB_WORKSPACE" \
+                -DCMAKE_PREFIX_PATH="$VULKAN_SDK" \
+                -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+                -DFETCHCONTENT_SOURCE_DIR_VMA="$GITHUB_WORKSPACE/build/_deps/vma-src"
+          cmake --build "$RUNNER_TEMP/muyo-embed-probe" --target embed_probe -j"$(nproc)"
+
+      - name: Run the embed probe
+        run: |
+          set -e
+          output="$("$RUNNER_TEMP/muyo-embed-probe/embed_probe")"
+          echo "$output"
+          case "$output" in
+            "muyo_rg embed probe:"*) ;;
+            *)
+              echo "::error::the embed probe did not report its descriptor-heap route: $output"
+              exit 1
+              ;;
+          esac
+          echo "embed probe: $output" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Configure with Vulkan hidden (the dependency failure path)
         run: |
