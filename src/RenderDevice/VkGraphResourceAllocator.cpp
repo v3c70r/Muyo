@@ -312,10 +312,12 @@ void VkGraphResourceAllocator::BindImageToBlock(VkImage image, RenderGraph::Grap
     m_allocator.BindImageToBlock(image, ToAllocation(block), offset);
 }
 
-void VkGraphResourceAllocator::FreeAliasingBlock(RenderGraph::GraphMemoryBlock block)
+void VkGraphResourceAllocator::FreeAliasingBlock(RenderGraph::GraphMemoryBlock& block)
 {
     VmaAllocation allocation = ToAllocation(block);
     m_allocator.FreeAliasingBlock(allocation);
+    // `VkMemoryAllocator::FreeAliasingBlock` resets the allocation; re-wrap it so the block is null too.
+    block = ToBlock(allocation);
 }
 
 void VkGraphResourceAllocator::AllocateBuffer(size_t size, VkBufferUsageFlags usage,
@@ -331,10 +333,9 @@ void VkGraphResourceAllocator::FreeBuffer(VkBuffer& buffer, RenderGraph::GraphMe
 {
     VmaAllocation allocation = ToAllocation(memory);
     m_allocator.FreeBuffer(buffer, allocation);
-    // VkMemoryAllocator::FreeBuffer documents that its arguments keep their (now stale) values; the graph
-    // interface promises nulls, so clear both here (#346).
-    buffer = VK_NULL_HANDLE;
-    memory = {};
+    // `VkMemoryAllocator::FreeBuffer` resets both handles; re-wrap the cleared allocation so the graph
+    // block handle is null too (#346, #361).
+    memory = ToBlock(allocation);
 }
 
 void* VkGraphResourceAllocator::MapMemory(RenderGraph::GraphMemoryBlock block, VkDeviceSize offset)

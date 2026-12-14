@@ -113,6 +113,16 @@ commit that deprecated it (#87).
   values. `VkGraphResourceAllocator` now leaves both arguments null on return; `VkMemoryAllocator`'s
   own stale-handle contract is deliberately unchanged here, with the remaining `Free*` sites tracked
   in #361. No first-party consumer relied on the destroyed-but-non-null `buffer` (#346).
+- **Breaking: every `Free*` leaves its caller-owned handles null.** This extends the `FreeBuffer`
+  postcondition change from #346 to every remaining `Free*` in `muyo_device` and the graph allocator:
+  `VkMemoryAllocator::FreeBuffer` and `FreeImage` now reset `buffer`/`image` and `allocation` instead of
+  leaving them stale; `VkRenderDevice::Free*CommandBuffer` now resets the command buffer and ignores a
+  null handle (its documentation promised a released handle while the implementation left it
+  unchanged); and
+  `RenderGraph::IGraphResourceAllocator::FreeAliasingBlock` takes `GraphMemoryBlock&` instead of
+  `GraphMemoryBlock`, so it can null the caller's block like `FreeBuffer` does. `VkGraphResourceAllocator`
+  implements the new signature; a custom `IGraphResourceAllocator` implementation must update its
+  `FreeAliasingBlock` override (#361).
 - **Breaking: `PSODesc` declarations that need an optional feature or an exact blend attachment count
   are rejected at `Build()`.** A `blendState.attachmentCount` above `MAX_COLOR_ATTACHMENTS` or different
   from the colour/present attachments a graphics node with shaders declares used to be accepted - the
@@ -251,6 +261,10 @@ commit that deprecated it (#87).
 
 ### Fixed
 
+- **`VkRenderDevice::Free*CommandBuffer` left the freed handle unchanged.** The documentation said the
+  parameter was set to a released handle on return, but `FreePrimaryCommandbuffer` passed it to
+  `vkFreeCommandBuffers` without modifying it. It now leaves the handle null and ignores a null handle
+  (#361).
 - **An aliased transient's first use did not wait for the previous occupant of its memory slot.** The
   planner ordered each slot's members by first use, but the successor's first-use barrier sourced from
   `TOP_OF_PIPE`, whose first synchronization scope is empty, so the new use could overlap the old one.

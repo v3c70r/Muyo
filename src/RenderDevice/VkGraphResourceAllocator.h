@@ -253,8 +253,8 @@ public:
     ///               memory alignment.
     void BindImageToBlock(VkImage image, RenderGraph::GraphMemoryBlock block, VkDeviceSize offset) override;
     /// Free an aliasing block. Every resource bound to it must already be destroyed.
-    /// @param block The block to free.
-    void FreeAliasingBlock(RenderGraph::GraphMemoryBlock block) override;
+    /// @param[in,out] block The block to free; left null on return. A null block is ignored.
+    void FreeAliasingBlock(RenderGraph::GraphMemoryBlock& block) override;
     /// Allocate a buffer and the memory it owns.
     /// @param size        Size in bytes.
     /// @param usage       Vulkan buffer usage flags.

@@ -277,6 +277,135 @@ TEST_CASE("RenderDevice: two devices and their allocators coexist", "[RenderDevi
     secondAllocator.FreeBuffer(secondBuffer, secondMemory);
 }
 
+TEST_CASE("Device handles: VkMemoryAllocator frees leave both handles null", "[Device][Handles][Allocator]")
+{
+    StandaloneDevice standalone;
+    VkMemoryAllocator& memory = standalone.allocator;
+
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation bufferAllocation = VK_NULL_HANDLE;
+    memory.AllocateBuffer(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, buffer,
+                          bufferAllocation);
+    REQUIRE(buffer != VK_NULL_HANDLE);
+    REQUIRE(bufferAllocation != VK_NULL_HANDLE);
+    memory.FreeBuffer(buffer, bufferAllocation);
+    CHECK(buffer == VK_NULL_HANDLE);
+    CHECK(bufferAllocation == VK_NULL_HANDLE);
+
+    // An unbound buffer is freed with a null allocation; the buffer handle is still cleared.
+    VkBuffer unbound = VK_NULL_HANDLE;
+    memory.CreateUnboundBuffer(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, unbound);
+    REQUIRE(unbound != VK_NULL_HANDLE);
+    VmaAllocation noAllocation = VK_NULL_HANDLE;
+    memory.FreeBuffer(unbound, noAllocation);
+    CHECK(unbound == VK_NULL_HANDLE);
+    CHECK(noAllocation == VK_NULL_HANDLE);
+
+    VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    imageInfo.imageType = VK_IMAGE_TYPE_2D;
+    imageInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    imageInfo.extent.width = 8;
+    imageInfo.extent.height = 8;
+    imageInfo.extent.depth = 1;
+    imageInfo.mipLevels = 1;
+    imageInfo.arrayLayers = 1;
+    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    imageInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation imageAllocation = VK_NULL_HANDLE;
+    memory.AllocateImage(&imageInfo, VMA_MEMORY_USAGE_GPU_ONLY, image, imageAllocation);
+    REQUIRE(image != VK_NULL_HANDLE);
+    REQUIRE(imageAllocation != VK_NULL_HANDLE);
+    memory.FreeImage(image, imageAllocation);
+    CHECK(image == VK_NULL_HANDLE);
+    CHECK(imageAllocation == VK_NULL_HANDLE);
+
+    VkBuffer forRequirements = VK_NULL_HANDLE;
+    memory.CreateUnboundBuffer(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, forRequirements);
+    const VkMemoryRequirements requirements = memory.QueryBufferRequirements(forRequirements);
+    VmaAllocation block = memory.AllocateAliasingBlock(requirements, VMA_MEMORY_USAGE_GPU_ONLY);
+    REQUIRE(block != VK_NULL_HANDLE);
+    VmaAllocation noMemory = VK_NULL_HANDLE;
+    memory.FreeBuffer(forRequirements, noMemory);
+    memory.FreeAliasingBlock(block);
+    CHECK(block == VK_NULL_HANDLE);
+
+    // A null block is ignored, and the other null-handle free is a no-op.
+    memory.FreeAliasingBlock(block);
+    CHECK(block == VK_NULL_HANDLE);
+    VkBuffer noBuffer = VK_NULL_HANDLE;
+    VmaAllocation noBlock = VK_NULL_HANDLE;
+    memory.FreeBuffer(noBuffer, noBlock);
+    CHECK(noBuffer == VK_NULL_HANDLE);
+    CHECK(noBlock == VK_NULL_HANDLE);
+    VkImage noImage = VK_NULL_HANDLE;
+    memory.FreeImage(noImage, noBlock);
+    CHECK(noImage == VK_NULL_HANDLE);
+    CHECK(noBlock == VK_NULL_HANDLE);
+}
+
+TEST_CASE("RenderGraph standalone: FreeAliasingBlock leaves the memory block null",
+          "[RenderGraph][Standalone][Allocator]")
+{
+    StandaloneDevice standalone;
+    VkGraphResourceAllocator graphAllocator(standalone.device, standalone.allocator);
+    RenderGraph::IGraphResourceAllocator& allocator = graphAllocator;
+
+    VkBuffer buffer = allocator.CreateUnboundBuffer(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    REQUIRE(buffer != VK_NULL_HANDLE);
+    const VkMemoryRequirements requirements = allocator.QueryBufferRequirements(buffer);
+    GraphMemoryBlock block = allocator.AllocateAliasingBlock(requirements, GraphMemoryUsage::GpuOnly);
+    REQUIRE_FALSE(block.IsNull());
+
+    allocator.DestroyUnboundBuffer(buffer);
+    allocator.FreeAliasingBlock(block);
+    CHECK(block.IsNull());
+
+    // A null block is ignored, so the now-cleared handle can be passed again.
+    allocator.FreeAliasingBlock(block);
+    CHECK(block.IsNull());
+}
+
+TEST_CASE("Device handles: Free*CommandBuffer leaves the command buffer null", "[Device][Handles]")
+{
+    ValidatedDevice standalone;
+    VkRenderDevice& device = standalone.device;
+
+    VkCommandBuffer staticPrimary = device.AllocateStaticPrimaryCommandbuffer();
+    REQUIRE(staticPrimary != VK_NULL_HANDLE);
+    device.FreeStaticPrimaryCommandbuffer(staticPrimary);
+    CHECK(staticPrimary == VK_NULL_HANDLE);
+
+    VkCommandBuffer reusable = device.AllocateReusablePrimaryCommandbuffer();
+    REQUIRE(reusable != VK_NULL_HANDLE);
+    device.FreeReusablePrimaryCommandbuffer(reusable);
+    CHECK(reusable == VK_NULL_HANDLE);
+
+    VkCommandBuffer immediate = device.AllocateImmediateCommandBuffer();
+    REQUIRE(immediate != VK_NULL_HANDLE);
+    device.FreeImmediateCommandBuffer(immediate);
+    CHECK(immediate == VK_NULL_HANDLE);
+
+    if (device.GetComputeQueueFamily() != UINT32_MAX)
+    {
+        VkCommandBuffer compute = device.AllocateComputeCommandBuffer();
+        REQUIRE(compute != VK_NULL_HANDLE);
+        device.FreeComputeCommandBuffer(compute);
+        CHECK(compute == VK_NULL_HANDLE);
+    }
+
+    // A null handle is ignored, so a cleared command buffer can be passed back to any Free*.
+    VkCommandBuffer alreadyNull = VK_NULL_HANDLE;
+    device.FreeStaticPrimaryCommandbuffer(alreadyNull);
+    device.FreeReusablePrimaryCommandbuffer(alreadyNull);
+    device.FreeImmediateCommandBuffer(alreadyNull);
+    device.FreeComputeCommandBuffer(alreadyNull);
+    CHECK(alreadyNull == VK_NULL_HANDLE);
+}
+
 namespace
 {
 /// Begin and end every command buffer of a slot, so the plan can be submitted with no work in it.

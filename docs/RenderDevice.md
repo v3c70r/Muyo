@@ -278,8 +278,11 @@ the latter `UINT32_MAX` when there is none.
 | `AllocateImmediateCommandBuffer()` | transient | the one-shot buffer `ExecuteImmediateCommand` uses |
 
 Each returns a **primary** command buffer that is not yet recording, and each has a `Free…` partner
-that takes the handle by reference and must be called before `DestroyCommandPools()`. Allocation
-failure aborts through `VK_ASSERT`.
+that takes the handle by reference and must be called before `DestroyCommandPools()`. Every `Free*`
+in the device layer and the graph allocator follows one rule: it takes its caller-owned handles by
+non-const reference and leaves them null on return. The command-buffer frees and `FreeAliasingBlock`
+ignore a null handle, and `FreeBuffer`/`FreeImage` accept a null allocation for an unbound resource. A
+freed handle can therefore be checked instead of reused. Allocation failure aborts through `VK_ASSERT`.
 
 <!-- example: record_submit_free.cpp -->
 ```cpp
@@ -340,7 +343,10 @@ Both abort through `VK_ASSERT` if the submission fails.
 `VkMemoryAllocator` wraps VMA. `Initalize(device)` creates the allocator for a device, and with a
 ray-tracing build its shader-binding-table and acceleration-structure pools. Every allocation
 aborts on failure - an out-of-memory is a hard stop rather than a null handle used a few lines
-later - and the free functions return `void`.
+later - and the free functions return `void`. They follow the same rule as the command-buffer frees:
+`FreeBuffer`, `FreeImage` and `FreeAliasingBlock` take their handles by non-const reference and leave
+them null on return; a null block is ignored. The graph allocator's `FreeBuffer` and
+`FreeAliasingBlock` do the same.
 
 <!-- example: staging_buffer.cpp -->
 ```cpp
