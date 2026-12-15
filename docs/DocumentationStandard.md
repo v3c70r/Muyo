@@ -222,7 +222,3 @@ produces a false positive is a bug in the rule: fix the rule, and add the case t
 - `@tparam` for every template parameter, which A3 does not cover yet.
 - **Transitive** failure analysis for A5: a function whose callees throw or abort.
 - Checking that a link's **anchor** exists, not only its file.
-- The unused builders in `PipelineStateBuilder.h` (`ComputePipelineBuilder`, `ViewportBuilder`,
-  `RenderPassBeginInfoBuilder`, the `IBuilder` / `InfoBuilder` pair and the `VertexBuffer` forward
-  declaration): no in-tree or first-party caller. Removing them is an API change and belongs in its
-  own pull request; until then they are documented like any other public entity.

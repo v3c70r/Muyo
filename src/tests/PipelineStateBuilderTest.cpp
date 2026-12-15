@@ -8,10 +8,10 @@
 
 using namespace Muyo;
 
-// #348, #349, #358, #363, #364. These exercise the device-side builder contracts that are enforced
-// before any Vulkan call, so they need no device: a wrong module count, a missing stage or layout and an
-// ungroupable ray-tracing stage all fail at the builder rather than reaching the driver or indexing past
-// a vector.
+// #348, #349, #353, #358, #363, #364. These exercise the device-side builder contracts that are
+// enforced before any Vulkan call, so they need no device: a wrong module count, a missing stage or
+// layout and an ungroupable ray-tracing stage all fail at the builder rather than reaching the driver
+// or indexing past a vector. The unused builders #353 removed no longer have cases here.
 
 TEST_CASE("PipelineStateBuilder: setShaderModules requires exactly two modules", "[PipelineStateBuilder]")
 {
@@ -58,15 +58,6 @@ TEST_CASE("PipelineStateBuilder: Build rejects a builder with no shader stage", 
     PipelineStateBuilder heapBuilder;
     heapBuilder.setDescriptorHeap();
     CHECK_THROWS_WITH(heapBuilder.Build(VK_NULL_HANDLE), Catch::Matchers::ContainsSubstring("no shader stage"));
-}
-
-TEST_CASE("ComputePipelineBuilder: AddShaderModule rejects a non-compute stage", "[PipelineStateBuilder]")
-{
-    ComputePipelineBuilder builder;
-    CHECK_THROWS_AS(builder.AddShaderModule(VkShaderModule{}, VK_SHADER_STAGE_VERTEX_BIT), std::invalid_argument);
-    CHECK_THROWS_WITH(builder.AddShaderModule(VkShaderModule{}, VK_SHADER_STAGE_VERTEX_BIT),
-                      Catch::Matchers::ContainsSubstring("VK_SHADER_STAGE_COMPUTE_BIT"));
-    CHECK_NOTHROW(builder.AddShaderModule(VkShaderModule{}, VK_SHADER_STAGE_COMPUTE_BIT));
 }
 
 TEST_CASE("RayTracingPipelineBuilder: accepted stages build the group for their kind", "[PipelineStateBuilder]")

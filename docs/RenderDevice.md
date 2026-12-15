@@ -539,13 +539,13 @@ What to know before the first pipeline:
   including when `setDescriptorHeap()` was called, rather than passing `stageCount = 0` to
   `vkCreateGraphicsPipelines`. A builder with stages but neither a layout nor the heap flag throws the
   layout error described above.
-- <b>`Build` creates a graphics pipeline.</b> A compute or ray-tracing pipeline is created from the
-  builders the graph uses (`RayTracingPipelineBuilder`, `ComputePipelineBuilder`) or directly;
-  `PipelineStateBuilder` has no compute path. `RayTracingPipelineBuilder::AddShaderModule` gives
-  raygen, miss and callable stages a general group and closest-hit a triangles hit group, and rejects
-  every other stage (including any-hit and intersection) with `std::runtime_error` naming it, because
-  one call cannot form a multi-stage hit group. `ComputePipelineBuilder` rejects any stage other than
-  `VK_SHADER_STAGE_COMPUTE_BIT` with `std::invalid_argument`.
+- <b>`Build` creates a graphics pipeline.</b> A compute pipeline is created directly with
+  `vkCreateComputePipelines` (as the graph does); a ray-tracing pipeline is created with
+  `RayTracingPipelineBuilder`. `PipelineStateBuilder` has no compute path.
+  `RayTracingPipelineBuilder::AddShaderModule` gives raygen, miss and callable stages a general
+  group and closest-hit a triangles hit group, and rejects every other stage (including any-hit and
+  intersection) with `std::runtime_error` naming it, because one call cannot form a multi-stage hit
+  group.
 
 `Build(device, cache)` takes an optional `VkPipelineCache` - `PipelineCache::GetVkPipelineCache()`
 from the render graph is the one to pass when you want the driver to reuse compiled state across
