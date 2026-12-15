@@ -5,6 +5,7 @@
 #include <vulkan/vulkan.h>
 
 #include <array>
+#include <cassert>
 #include <cstring>  // strcmp
 #include <memory>
 #include <string>

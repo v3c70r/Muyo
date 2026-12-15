@@ -10,6 +10,63 @@
 
 namespace Muyo
 {
+namespace
+{
+struct NamedShaderStage
+{
+    VkShaderStageFlagBits stage;
+    const char* name;
+};
+
+/// @param shaderStage Stage value to name in an error message.
+/// @return The stage's Vulkan name or names, or its numeric value when no known bit is set.
+std::string NameOfShaderStage(VkShaderStageFlagBits shaderStage)
+{
+    constexpr std::array<NamedShaderStage, 16> kNames{{
+        {VK_SHADER_STAGE_VERTEX_BIT, "vertex"},
+        {VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, "tessellation-control"},
+        {VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, "tessellation-evaluation"},
+        {VK_SHADER_STAGE_GEOMETRY_BIT, "geometry"},
+        {VK_SHADER_STAGE_FRAGMENT_BIT, "fragment"},
+        {VK_SHADER_STAGE_COMPUTE_BIT, "compute"},
+        {VK_SHADER_STAGE_TASK_BIT_EXT, "task"},
+        {VK_SHADER_STAGE_MESH_BIT_EXT, "mesh"},
+        {VK_SHADER_STAGE_RAYGEN_BIT_KHR, "raygen"},
+        {VK_SHADER_STAGE_ANY_HIT_BIT_KHR, "any-hit"},
+        {VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, "closest-hit"},
+        {VK_SHADER_STAGE_MISS_BIT_KHR, "miss"},
+        {VK_SHADER_STAGE_INTERSECTION_BIT_KHR, "intersection"},
+        {VK_SHADER_STAGE_CALLABLE_BIT_KHR, "callable"},
+        {VK_SHADER_STAGE_SUBPASS_SHADING_BIT_HUAWEI, "subpass-shading"},
+        {VK_SHADER_STAGE_CLUSTER_CULLING_BIT_HUAWEI, "cluster-culling"},
+    }};
+    const VkShaderStageFlags bits = static_cast<VkShaderStageFlags>(shaderStage);
+    std::string name;
+    for (const NamedShaderStage& entry : kNames)
+    {
+        if ((bits & static_cast<VkShaderStageFlags>(entry.stage)) == 0) continue;
+        if (!name.empty()) name += "|";
+        name += entry.name;
+    }
+    if (!name.empty()) return name;
+    return "value " + std::to_string(static_cast<uint32_t>(shaderStage));
+}
+
+struct GroupedRayTracingStage
+{
+    VkShaderStageFlagBits stage;
+    VkRayTracingShaderGroupTypeKHR groupType;
+};
+
+/// The ray-tracing stages this builder can turn into a shader group on their own. Any other stage is
+/// rejected by name, so a stage that is appended is always referenced by a group.
+constexpr std::array<GroupedRayTracingStage, 4> kGroupedRayTracingStages{{
+    {VK_SHADER_STAGE_RAYGEN_BIT_KHR, VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR},
+    {VK_SHADER_STAGE_MISS_BIT_KHR, VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR},
+    {VK_SHADER_STAGE_CALLABLE_BIT_KHR, VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR},
+    {VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR},
+}};
+}  // namespace
 
 PipelineStateBuilder& PipelineStateBuilder::SetShaderModule(VkShaderModule shaderModule,
                                                             VkShaderStageFlagBits shaderStageBit)
@@ -86,6 +143,12 @@ PipelineStateBuilder& PipelineStateBuilder::setViewport(const VkViewport& viewpo
 
 VkPipeline PipelineStateBuilder::Build(VkDevice device, VkPipelineCache pipelineCache)
 {
+    if (m_vShaderStageInfos.empty())
+    {
+        throw std::runtime_error(
+            "PipelineStateBuilder::Build: no shader stage was set; call SetShaderModule or "
+            "setShaderModules before Build().");
+    }
     if (!m_bDescriptorHeap && m_pipelineLayout == VK_NULL_HANDLE)
     {
         throw std::runtime_error(
@@ -179,15 +242,25 @@ ComputePipelineBuilder& ComputePipelineBuilder::AddShaderModule(const VkShaderMo
 RayTracingPipelineBuilder& RayTracingPipelineBuilder::AddShaderModule(const VkShaderModule& shaderModule,
                                                                       VkShaderStageFlagBits shaderStage)
 {
-    // An any-hit or intersection stage is only valid as part of a hit group. This builder adds one stage
-    // per call and cannot form a group over several stages, so it rejects the stage by name instead of
-    // listing a stage that no group references.
-    if ((shaderStage & (VK_SHADER_STAGE_ANY_HIT_BIT_KHR | VK_SHADER_STAGE_INTERSECTION_BIT_KHR)) != 0)
+    // Every stage this builder accepts gets a group. Any other stage is rejected by name rather than
+    // appended where no group references it; this table is the complete accepted set, so a new Vulkan
+    // stage defaults to rejection instead of silently joining an ungrouped list.
+    const GroupedRayTracingStage* pGroupedStage = nullptr;
+    for (const GroupedRayTracingStage& entry : kGroupedRayTracingStages)
     {
-        const char* stageName = (shaderStage & VK_SHADER_STAGE_ANY_HIT_BIT_KHR) != 0 ? "any-hit" : "intersection";
-        throw std::runtime_error(std::string("RayTracingPipelineBuilder::AddShaderModule: ") + stageName +
-                                 " shaders are not supported; they must be added as part of a hit group, "
-                                 "which this one-stage-per-call builder does not build.");
+        if (entry.stage == shaderStage)
+        {
+            pGroupedStage = &entry;
+            break;
+        }
+    }
+    if (pGroupedStage == nullptr)
+    {
+        throw std::runtime_error("RayTracingPipelineBuilder::AddShaderModule: shader stage " +
+                                 NameOfShaderStage(shaderStage) +
+                                 " is not supported; this builder groups raygen, miss and callable as general "
+                                 "groups and closest-hit as a triangles hit group, and does not build the "
+                                 "multi-stage hit groups any-hit or intersection stages need.");
     }
 
     VkPipelineShaderStageCreateInfo shaderStageInfo = {};
@@ -196,36 +269,31 @@ RayTracingPipelineBuilder& RayTracingPipelineBuilder::AddShaderModule(const VkSh
     shaderStageInfo.module = shaderModule;
     shaderStageInfo.pName = "main";
 
-    // A group's shader index is an index into the stage list. It must be the index this stage is about to
-    // occupy, not the number of groups added so far: the two diverge as soon as a stage gets no group.
+    // A group's shader index is an index into the stage list, so use the index this stage is about to
+    // occupy. Every accepted stage gets a group, so the count would agree today; the stage list is the
+    // meaning of the field, and using it keeps that true if a grouped stage is ever added differently.
     const uint32_t stageIndex = (uint32_t)m_vShaderStageInfos.size();
 
     m_vShaderStageInfos.push_back(shaderStageInfo);
 
-    // Add to ray tracing shader group if it's a ray tracing shader
-    if (shaderStage &
-        (VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR | VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR))
+    VkRayTracingShaderGroupCreateInfoKHR info = {};
+    info.sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR;
+    info.pNext = nullptr;
+    info.type = pGroupedStage->groupType;
+    info.generalShader = VK_SHADER_UNUSED_KHR;
+    info.closestHitShader = VK_SHADER_UNUSED_KHR;
+    info.anyHitShader = VK_SHADER_UNUSED_KHR;
+    info.intersectionShader = VK_SHADER_UNUSED_KHR;
+    info.pShaderGroupCaptureReplayHandle = nullptr;
+    if (pGroupedStage->groupType == VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR)
     {
-        VkRayTracingShaderGroupCreateInfoKHR info = {};
-        info.sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR;
-        info.pNext = nullptr;
-        info.generalShader = VK_SHADER_UNUSED_KHR;
-        info.closestHitShader = VK_SHADER_UNUSED_KHR;
-        info.anyHitShader = VK_SHADER_UNUSED_KHR;
-        info.intersectionShader = VK_SHADER_UNUSED_KHR;
-        info.pShaderGroupCaptureReplayHandle = nullptr;
-        if (shaderStage & (VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR))
-        {
-            info.type = VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR;
-            info.generalShader = stageIndex;
-        }
-        else
-        {
-            info.type = VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR;
-            info.closestHitShader = stageIndex;
-        }
-        m_vRTShaderGroupInfos.push_back(info);
+        info.generalShader = stageIndex;
     }
+    else
+    {
+        info.closestHitShader = stageIndex;
+    }
+    m_vRTShaderGroupInfos.push_back(info);
     // Update related fields
     m_info.pGroups = m_vRTShaderGroupInfos.data();
     m_info.groupCount = (uint32_t)m_vRTShaderGroupInfos.size();

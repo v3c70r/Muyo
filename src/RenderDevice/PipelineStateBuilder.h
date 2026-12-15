@@ -5,7 +5,6 @@
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_core.h>
 
-#include <cassert>
 #include <fstream>
 #include <optional>
 #include <string>
@@ -34,8 +33,9 @@ class VertexBuffer;
 /// viewport state gets one viewport and one scissor slot with null pointers when `setViewport` was
 /// not called, and the dynamic state an empty list until `setDynamicStates` is called.
 ///
-/// `Build` requires either a pipeline layout (`setPipelineLayout`) or the descriptor-heap flag
-/// (`setDescriptorHeap`); calling neither is reported by name rather than passed to Vulkan.
+/// `Build` requires at least one shader stage, and either a pipeline layout (`setPipelineLayout`) or the
+/// descriptor-heap flag (`setDescriptorHeap`); a missing stage or layout is reported by name rather than
+/// passed to Vulkan.
 class PipelineStateBuilder
 {
 public:
@@ -188,7 +188,8 @@ public:
     /// @param pipelineCache Optional driver pipeline cache to record the pipeline in; `VK_NULL_HANDLE`
     ///                      creates it without one.
     /// @return The created pipeline; the caller owns it.
-    /// @throws std::runtime_error if neither `setPipelineLayout` nor `setDescriptorHeap` was called.
+    /// @throws std::runtime_error if no shader stage was set, or if neither `setPipelineLayout` nor
+    ///         `setDescriptorHeap` was called.
     /// @note Aborts via `VK_ASSERT` if `vkCreateGraphicsPipelines` returns a result other than
     ///       `VK_SUCCESS`.
     VkPipeline Build(VkDevice device, VkPipelineCache pipelineCache = VK_NULL_HANDLE);
@@ -286,8 +287,9 @@ private:
 /// zeroed, so the recursion depth is 0 and the layout is `VK_NULL_HANDLE` until their setters run.
 /// `AddShaderModule` appends to stage and group lists the builder owns, and the create info's `pStages`
 /// and `pGroups` point into them: the builder must outlive every use of the info `Build` returns.
-/// Any-hit and intersection stages are not supported by this one-stage-per-call builder and are
-/// rejected by name; raygen, miss and closest-hit stages get their groups.
+/// Every stage this one-stage-per-call builder accepts gets a shader group: raygen, miss and callable
+/// get a general group, closest-hit a triangles hit group. Any other stage, including any-hit and
+/// intersection, is rejected by name rather than appended without a group.
 class RayTracingPipelineBuilder : public InfoBuilder<VkRayTracingPipelineCreateInfoKHR>
 {
 public:
@@ -299,18 +301,19 @@ public:
         m_info.basePipelineHandle = nullptr;
         m_info.basePipelineIndex = 0;
     }
-    /// Adds one shader stage and, for a raygen, miss or closest-hit stage, its shader group.
+    /// Adds one shader stage and its shader group.
     ///
-    /// The stage uses the entry point `main` and goes to the end of the stage list. A raygen or miss
-    /// stage gets a general group; a closest-hit stage gets a triangles hit group with no any-hit or
-    /// intersection shader. Any-hit and intersection stages are rejected: they belong inside a hit
-    /// group, which adding one stage at a time cannot form. A stage with none of the ray-tracing bits
-    /// this builder groups is listed without a group.
+    /// The stage uses the entry point `main` and goes to the end of the stage list. A raygen, miss or
+    /// callable stage gets a general group; a closest-hit stage gets a triangles hit group with no
+    /// any-hit or intersection shader. Every other stage kind is rejected by name: this builder adds one
+    /// stage per call and does not build the multi-stage hit groups any-hit and intersection stages
+    /// need, and has no group for a stage outside ray tracing.
     /// @param shaderModule Module for the stage; the caller owns it.
     /// @param shaderStage Stage the module implements.
     /// @return `*this`, for chaining.
-    /// @throws std::runtime_error if `shaderStage` contains `VK_SHADER_STAGE_ANY_HIT_BIT_KHR` or
-    ///         `VK_SHADER_STAGE_INTERSECTION_BIT_KHR`.
+    /// @throws std::runtime_error if `shaderStage` is not `VK_SHADER_STAGE_RAYGEN_BIT_KHR`,
+    ///         `VK_SHADER_STAGE_MISS_BIT_KHR`, `VK_SHADER_STAGE_CALLABLE_BIT_KHR` or
+    ///         `VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR`; the message names the rejected stage.
     RayTracingPipelineBuilder& AddShaderModule(const VkShaderModule& shaderModule, VkShaderStageFlagBits shaderStage);
     /// Sets the maximum ray recursion depth the pipeline is created with.
     /// @param nDepth Maximum recursion depth, written to `maxPipelineRayRecursionDepth`.
