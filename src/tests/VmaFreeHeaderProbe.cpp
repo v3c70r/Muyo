@@ -78,7 +78,7 @@ public:
     }
     void BindBufferToBlock(VkBuffer, rg::GraphMemoryBlock, VkDeviceSize) override {}
     void BindImageToBlock(VkImage, rg::GraphMemoryBlock, VkDeviceSize) override {}
-    void FreeAliasingBlock(rg::GraphMemoryBlock) override {}
+    void FreeAliasingBlock(rg::GraphMemoryBlock&) override {}
     void AllocateBuffer(size_t, VkBufferUsageFlags, rg::GraphMemoryUsage, VkBuffer&, rg::GraphMemoryBlock&) override {}
     void FreeBuffer(VkBuffer&, rg::GraphMemoryBlock&) override {}
     void* MapMemory(rg::GraphMemoryBlock, VkDeviceSize) override { return nullptr; }

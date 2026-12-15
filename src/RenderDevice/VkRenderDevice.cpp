@@ -1199,7 +1199,10 @@ VkCommandBuffer VkRenderDevice::AllocatePrimaryCommandbuffer(CommandPools pool)
 
 void VkRenderDevice::FreePrimaryCommandbuffer(VkCommandBuffer& commandBuffer, CommandPools pool)
 {
+    // A null handle is a no-op, and every free leaves the caller's handle null on return (#361).
+    if (commandBuffer == VK_NULL_HANDLE) return;
     vkFreeCommandBuffers(m_device, m_aCommandPools[pool], 1, &commandBuffer);
+    commandBuffer = VK_NULL_HANDLE;
 }
 
 void VkRenderDevice::SubmitCommandBuffers(std::vector<VkCommandBuffer>& vCmdBuffers, VkQueue queue,

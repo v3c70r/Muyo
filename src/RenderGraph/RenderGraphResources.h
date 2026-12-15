@@ -322,8 +322,8 @@ public:
     /// @param offset Byte offset inside the block.
     virtual void BindImageToBlock(VkImage image, GraphMemoryBlock block, VkDeviceSize offset) = 0;
     /// Free an aliasing block. Every resource bound to it must already be destroyed.
-    /// @param block The block to free.
-    virtual void FreeAliasingBlock(GraphMemoryBlock block) = 0;
+    /// @param[in,out] block The block to free; left null on return. A null block is ignored.
+    virtual void FreeAliasingBlock(GraphMemoryBlock& block) = 0;
 
     // ── Owned memory for the graph's root arenas ─────────────────────────────
     /// Allocate a buffer and the memory it owns, through out-parameters.

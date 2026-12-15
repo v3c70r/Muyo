@@ -26,7 +26,7 @@ enum class PoolType
 /// acceleration-structure pools its buffers are allocated from. Every method that allocates or maps a
 /// resource checks its VMA/Vulkan `VkResult` with `VK_ASSERT` and aborts on failure, so there is no error
 /// code to inspect: an out-of-memory is a hard stop rather than a null handle used a few lines later. The
-/// destroy/free methods return `void` and need no check.
+/// destroy/free methods return `void`; every `Free*` leaves its reference handles null on return (#361).
 class VkMemoryAllocator
 {
 public:
@@ -63,10 +63,10 @@ public:
     void AllocateBuffer(size_t size, VkBufferUsageFlags nBufferUsageFlags, VmaMemoryUsage nMemoryUsageFlags,
                         VkBuffer &buffer, VmaAllocation &allocation, std::string bufferName,
                         PoolType ePoolType = PoolType::Default);
-    /// Free a buffer and its allocation. Handles a null allocation (an unbound buffer). Both arguments keep
-    /// their values, which are stale once the call returns.
-    /// @param buffer Buffer to destroy.
-    /// @param allocation Allocation to free; may be null for an unbound buffer.
+    /// Free a buffer and its allocation. Handles a null allocation (an unbound buffer). Both arguments are
+    /// left null on return.
+    /// @param[in,out] buffer Buffer to destroy; left null on return.
+    /// @param[in,out] allocation Allocation to free; may be null for an unbound buffer; left null on return.
     void FreeBuffer(VkBuffer &buffer, VmaAllocation &allocation);
     /// Maps an allocation's memory and stores a host pointer to its first byte.
     /// @param allocation Allocation to map.
@@ -85,10 +85,10 @@ public:
     /// @note Aborts via `VK_ASSERT` if the allocation fails (for example out of device memory).
     void AllocateImage(const VkImageCreateInfo *pImageInfo, VmaMemoryUsage nMemoryUsageFlags, VkImage &image,
                        VmaAllocation &allocation);
-    /// Free an image and its allocation. Handles a null allocation (an unbound image). Both arguments keep
-    /// their values, which are stale once the call returns.
-    /// @param image Image to destroy.
-    /// @param allocation Allocation to free; may be null for an unbound image.
+    /// Free an image and its allocation. Handles a null allocation (an unbound image). Both arguments are
+    /// left null on return.
+    /// @param[in,out] image Image to destroy; left null on return.
+    /// @param[in,out] allocation Allocation to free; may be null for an unbound image; left null on return.
     void FreeImage(VkImage &image, VmaAllocation &allocation);
 
     // ── Aliasing ─────────────────────────────────────────────────────────────
@@ -127,7 +127,7 @@ public:
 
     /// Free an aliasing block. Every resource bound to it must already be destroyed: memory is not
     /// released while something is still bound, and the validation layer says so.
-    /// @param block The block to free; left null on return. A null block is ignored.
+    /// @param[in,out] block The block to free; left null on return. A null block is ignored.
     void FreeAliasingBlock(VmaAllocation &block);
 
     /// Create a buffer with no memory bound to it, for a caller that will bind it into a block itself.

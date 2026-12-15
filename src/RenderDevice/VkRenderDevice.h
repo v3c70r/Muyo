@@ -379,27 +379,28 @@ public:
     /// @name Command buffer allocations
     /// Each returns a primary command buffer from the named pool. `CreateCommandPools` must have run.
     /// @note Aborts via `VK_ASSERT` if Vulkan fails to allocate. The matching `Free*` must be called
-    ///       before `DestroyCommandPools`.
+    ///       before `DestroyCommandPools`; it leaves the handle null on return and ignores a null
+    ///       handle.
     ///@{
     /// @return A command buffer from the compute pool.
     VkCommandBuffer AllocateComputeCommandBuffer();
-    /// @param[in,out] commandBuffer Buffer to free; set to a released handle on return.
+    /// @param[in,out] commandBuffer Buffer to free; left null on return. A null handle is ignored.
     void FreeComputeCommandBuffer(VkCommandBuffer& commandBuffer);
 
     /// @return A command buffer for resources that live for the process, from the main pool.
     VkCommandBuffer AllocateStaticPrimaryCommandbuffer();
 
-    /// @param[in,out] commandBuffer Buffer to free; set to a released handle on return.
+    /// @param[in,out] commandBuffer Buffer to free; left null on return. A null handle is ignored.
     void FreeStaticPrimaryCommandbuffer(VkCommandBuffer& commandBuffer);
 
     /// @return A per-frame command buffer from the reusable pool.
     VkCommandBuffer AllocateReusablePrimaryCommandbuffer();
-    /// @param[in,out] commandBuffer Buffer to free; set to a released handle on return.
+    /// @param[in,out] commandBuffer Buffer to free; left null on return. A null handle is ignored.
     void FreeReusablePrimaryCommandbuffer(VkCommandBuffer& commandBuffer);
 
     /// @return A one-shot command buffer from the transient pool.
     VkCommandBuffer AllocateImmediateCommandBuffer();
-    /// @param[in,out] commandBuffer Buffer to free; set to a released handle on return.
+    /// @param[in,out] commandBuffer Buffer to free; left null on return. A null handle is ignored.
     void FreeImmediateCommandBuffer(VkCommandBuffer& commandBuffer);
     ///@}
 

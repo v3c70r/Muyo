@@ -132,6 +132,10 @@ void VkMemoryAllocator::AllocateBuffer(VkDeviceSize nSize, VkBufferUsageFlags nB
 void VkMemoryAllocator::FreeBuffer(VkBuffer& buffer, VmaAllocation& allocation)
 {
     vmaDestroyBuffer(m_allocator, buffer, allocation);
+    // vmaDestroyBuffer takes both handles by value, so reset the caller's references to follow the one
+    // Free* rule: a freed handle is null on return (#361).
+    buffer = VK_NULL_HANDLE;
+    allocation = nullptr;
 }
 
 void VkMemoryAllocator::MapBuffer(VmaAllocation& allocation, void** ppData)
@@ -152,6 +156,9 @@ void VkMemoryAllocator::AllocateImage(const VkImageCreateInfo* pImageInfo, VmaMe
 void VkMemoryAllocator::FreeImage(VkImage& image, VmaAllocation& allocation)
 {
     vmaDestroyImage(m_allocator, image, allocation);
+    // Same rule as FreeBuffer: vmaDestroyImage takes both handles by value (#361).
+    image = VK_NULL_HANDLE;
+    allocation = nullptr;
 }
 
 VmaAllocation VkMemoryAllocator::AllocateAliasingBlock(const VkMemoryRequirements& requirements,
