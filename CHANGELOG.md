@@ -90,10 +90,14 @@ commit that deprecated it (#87).
   `GetResource<T>` no longer casts constness away. A read of a resolved resource still compiles unchanged
   (a mutable pointer converts to `const IGraphResource*`). First-party consumers move in follow-up
   commits: `muyo-llm` can drop the `const_cast` in its `src/GraphBuffers.h` `ResolveBuffer` helper (or
-  delete the helper and downcast the resolver result directly) at its 48 call sites;
-  `muyo-renderer` can drop the `const_cast`s around its `GetResource` results (its `ResolveResource`
-  calls only read and compile unchanged). A caller that passed a `const IGraphResource*` to
-  `ImportResource` passes the mutable object it owns instead.
+  delete the helper and downcast the resolver result directly) at its 48 call sites. `muyo-renderer`
+  must also drop `const` from the `ImportResource` arguments in `src/app/RenderPipeline.cpp` (six
+  locals and the two `RenderPipelineFrameResources` members in `src/app/RenderPipeline.h`), which
+  extends to their sources: `pFrameEnvMap` in `src/app/helloVulkan.cpp` and `GetPerObjResource()`'s
+  const return in `src/PerObjResourceManager.h`; one test site, `src/tests/RenderGraphBuilderTest.cpp`,
+  needs the same change. Its `ResolveResource`/`GetResource` reads compile unchanged without casts. A
+  caller that passed a `const IGraphResource*` to `ImportResource` passes the mutable object it owns
+  instead.
 - **The API reference is generated with Doxygen 1.18.0.** The pin moves from the Ubuntu 24.04 package
   (1.9.8) to the official 1.18.0 Linux binary, fixed by URL and sha256 in both workflows. Symbol names
   in prose become links; no documented text changes. Reference anchors are normalised to a flat
