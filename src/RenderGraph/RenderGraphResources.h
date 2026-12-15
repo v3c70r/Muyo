@@ -335,7 +335,7 @@ public:
     virtual void AllocateBuffer(size_t size, VkBufferUsageFlags usage, GraphMemoryUsage memoryUsage, VkBuffer& buffer,
                                 GraphMemoryBlock& memory) = 0;
     /// Free a buffer and its memory.
-    /// @param[in,out] buffer Buffer to destroy; left as a destroyed handle on return.
+    /// @param[in,out] buffer Buffer to destroy; left null on return.
     /// @param[in,out] memory Memory to free; left null on return.
     virtual void FreeBuffer(VkBuffer& buffer, GraphMemoryBlock& memory) = 0;
     /// Maps a block on the host.

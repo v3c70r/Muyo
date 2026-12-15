@@ -270,6 +270,24 @@ TEST_CASE("RenderGraph standalone: HOST_WRITE rejects usages outside the graph's
     addHostWriteAndExpectRejection("ReadbackOut", GraphMemoryUsage::GpuToCpu);
 }
 
+TEST_CASE("RenderGraph standalone: FreeBuffer leaves the buffer and memory block null",
+          "[RenderGraph][Standalone][Allocator]")
+{
+    StandaloneDevice standalone;
+    VkGraphResourceAllocator graphAllocator(standalone.device, standalone.allocator);
+    RenderGraph::IGraphResourceAllocator& allocator = graphAllocator;
+
+    VkBuffer buffer = VK_NULL_HANDLE;
+    GraphMemoryBlock memory;
+    allocator.AllocateBuffer(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GraphMemoryUsage::CpuToGpu, buffer, memory);
+    REQUIRE(buffer != VK_NULL_HANDLE);
+    REQUIRE_FALSE(memory.IsNull());
+
+    allocator.FreeBuffer(buffer, memory);
+    CHECK(memory.IsNull());
+    CHECK(buffer == VK_NULL_HANDLE);
+}
+
 namespace
 {
 /// Begin and end every command buffer of a slot, so the plan can be submitted with no work in it.

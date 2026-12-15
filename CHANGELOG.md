@@ -93,6 +93,14 @@ commit that deprecated it (#87).
 
 ### Changed
 
+- **Breaking: `IGraphResourceAllocator::FreeBuffer` now leaves `buffer` null as well as `memory`.**
+  This is a contract tightening, not only an implementation fix: the interface's `buffer` postcondition
+  itself changed from "left as a destroyed handle on return" to "left null on return". The old wording
+  promised only a destroyed handle, and the implementation left both it and `memory` stale; the new
+  postcondition makes both outputs null, so a caller can test them rather than receive destroyed
+  values. `VkGraphResourceAllocator` now leaves both arguments null on return; `VkMemoryAllocator`'s
+  own stale-handle contract is deliberately unchanged here, with the remaining `Free*` sites tracked
+  in #361. No first-party consumer relied on the destroyed-but-non-null `buffer` (#346).
 - **Breaking: `PSODesc` declarations that need an optional feature or an exact blend attachment count
   are rejected at `Build()`.** A `blendState.attachmentCount` above `MAX_COLOR_ATTACHMENTS` or different
   from the colour/present attachments a graphics node with shaders declares used to be accepted - the
@@ -218,6 +226,9 @@ commit that deprecated it (#87).
 
 ### Fixed
 
+- **`SCOPED_MARKER` only compiled inside `namespace Muyo`.** The macro expanded to an unqualified
+  `ScopedMarker`; it now expands to `::Muyo::ScopedMarker`, so it works from any namespace, and the
+  scoped-marker example in `docs/RenderDevice.md` uses it from outside `Muyo` (#347).
 - **`PSODesc` fields were keyed but never applied to the pipeline.** Multisample state (`sampleCount`,
   `sampleShadingEnable`, `minSampleShading`), depth bias (`depthBias`, `depthBiasConstant`,
   `depthBiasSlope`) and stencil state (`stencilEnable`, front/back operations and compare) now reach

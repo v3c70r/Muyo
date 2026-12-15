@@ -238,6 +238,8 @@ This lives in the engine rather than `muyo_device` because it composes two conce
 
 Opens a `ScopedMarker` on `OBJ` for the rest of the current scope.
 
+The macro names [Muyo::ScopedMarker](#classmuyo11scopedmarker), so it can be used from any namespace.
+
 | Parameter | Description |
 | --- | --- |
 | `DEVICE` | Device that owns `OBJ`. |
