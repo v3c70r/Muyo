@@ -18,6 +18,10 @@ include(CMakeFindDependencyMacro)
 # The device layer is Vulkan-only (`docs/RenderGraph-Library-Design.md` section 2), so a missing SDK
 # is the expected external failure. `find_dependency` forwards REQUIRED and turns a miss into
 # `muyo_rg_FOUND = FALSE` with a message naming Vulkan, which is what the out-of-tree probe checks.
+# The public device headers include `<vulkan/vulkan.h>` and name descriptor-heap types, so the headers
+# the consumer compiles against must be the ones this `find_package(Vulkan)` resolved, not whichever
+# copy a system include path happens to hold (#338). `Vulkan::Vulkan` carries that include directory,
+# and the exported `Muyo::muyo_device` links it in its install interface.
 find_dependency(Vulkan)
 
 # `Vulkan::Vulkan` was added to FindVulkan in CMake 3.17, and this project's stated minimum is 3.11.
@@ -27,7 +31,9 @@ find_dependency(Vulkan)
 if(NOT TARGET Vulkan::Vulkan)
     add_library(Vulkan::Vulkan INTERFACE IMPORTED)
     target_link_libraries(Vulkan::Vulkan INTERFACE "${Vulkan_LIBRARIES}")
-    if(Vulkan_INCLUDE_DIR)
+    if(Vulkan_INCLUDE_DIRS)
+        target_include_directories(Vulkan::Vulkan INTERFACE "${Vulkan_INCLUDE_DIRS}")
+    elseif(Vulkan_INCLUDE_DIR)
         target_include_directories(Vulkan::Vulkan INTERFACE "${Vulkan_INCLUDE_DIR}")
     endif()
 endif()

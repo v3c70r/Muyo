@@ -17,8 +17,8 @@ claim about that version and no other.
 | --- | --- | --- | --- |
 | `helloVulkan` | renderer, first consumer | `muyo-renderer` (#318) | The full graphics pipeline. `FrameSync` owns acquire/present and the `GBUFFER`, direct `LIGHTING`, `UI` and `FINAL` passes are graph nodes over graph-owned transients (#20); the legacy renderer and `src/RenderPasses/` are deleted (#51), with IBL/RSM/RT dropped rather than ported. |
 | in-tree tests | test suite | `src/tests/` | Every graph guarantee, in isolation, on one device at a time. |
-| **muyo-llm** | **first-party architecture validation** | <https://github.com/v3c70r/muyo-llm> | A compute-only, windowless, long-running LLM decode workload. |
-| **muyo-renderer** | **host + render pipeline, first-party consumer** | <https://github.com/v3c70r/muyo-renderer> | The window/swapchain/present host and the GBuffer/lighting/UI/FINAL pipeline, built on the graph the way `muyo-llm` is. It owns the renderer sources and the renderer-coupled tests since #318. |
+| **muyo-llm** | **first-party architecture validation** | <https://github.com/v3c70r/muyo-llm> | A compute-only, windowless, long-running LLM decode workload on `muyo_rg` + `muyo_device` + `VkGraphResourceAllocator`; it does not link `muyo_renderer`. |
+| **muyo-renderer** | **host + render pipeline, first-party consumer** | <https://github.com/v3c70r/muyo-renderer> | The window/swapchain/present host and the GBuffer/lighting/UI/FINAL pipeline, built on the graph the way `muyo-llm` is. It owns the renderer sources and the renderer-coupled tests since #318. The engine target removed in #318 is replaced by the device allocator (`VkGraphResourceAllocator` + `ResolveResource`) for a compute-only consumer, and by `muyo_renderer` only for a consumer that used renderer types. |
 
 ### muyo-llm — first-party architecture validation
 

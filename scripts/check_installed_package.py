@@ -7,14 +7,15 @@ which is what a consumer sees: a `foreach()` that silently skips a header, an ex
 `install(DIRECTORY ...)`, or the internal-detail directory coming back would change the package
 without changing that source-side check.
 
-It also states the layout the probe relies on: the package files, the three static libraries and the
-generated `<muyo_rg/version.h>`. Run it after `cmake --install`:
+It also states the layout the probe relies on: the package files, the three static libraries, the
+generated `<muyo_rg/version.h>`, and the Vulkan lookup and usage requirement the exported targets carry
+(#73, #338). Run it after `cmake --install`:
 
     python3 scripts/check_installed_package.py --prefix "$RUNNER_TEMP/muyo-install"
 
 Exit status 0 means each installed module's header directory is exactly its public list, no internal
-graph header and no development-only target is installed, and the package files and libraries are
-present.
+graph header and no development-only target is installed, the package files and libraries are present,
+and `Muyo::muyo_device` still links the `Vulkan::Vulkan` target the config resolves.
 """
 
 from __future__ import annotations
@@ -112,6 +113,26 @@ def main() -> int:
                 errors.append(f"{os.path.relpath(os.path.join(library_dir, name), prefix)} is missing")
         if os.path.isfile(os.path.join(library_dir, "libmuyo_debug.a")):
             errors.append("libmuyo_debug.a is installed; the development-only target is not exported")
+
+        # #73/#338: the exported device target must name `Vulkan::Vulkan`, which is what carries the
+        # Vulkan include directory `find_dependency(Vulkan)` resolved. Dropping either half leaves an
+        # installed package whose consumer translation units fall back to a system `<vulkan/vulkan.h>`.
+        config_path = os.path.join(package_dir, "muyo_rgConfig.cmake")
+        if os.path.isfile(config_path):
+            with open(config_path, encoding="utf-8") as handle:
+                if "find_dependency(Vulkan)" not in handle.read():
+                    errors.append(
+                        "muyo_rgConfig.cmake does not call find_dependency(Vulkan); the installed package "
+                        "does not resolve Vulkan (#73)"
+                    )
+        targets_path = os.path.join(package_dir, "muyo_rgTargets.cmake")
+        if os.path.isfile(targets_path):
+            with open(targets_path, encoding="utf-8") as handle:
+                if "Vulkan::Vulkan" not in handle.read():
+                    errors.append(
+                        "muyo_rgTargets.cmake does not link Vulkan::Vulkan; the installed device target does "
+                        "not propagate the Vulkan include directory the package config resolved (#338)"
+                    )
 
     if errors:
         for error in errors:

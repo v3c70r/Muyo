@@ -45,8 +45,8 @@ const char* GetValidationExtensionName();
 /// Returns the name of the validation layer.
 /// @return `"VK_LAYER_KHRONOS_validation"`, the validation layer's name.
 ///
-/// Requesting it is the host's decision. `Muyo::InitializeDeviceWithValidation` is the engine hosts'
-/// opt-in default; a library client may pass an empty layer list instead.
+/// Requesting it is the host's decision. A package consumer passes it with `GetValidationExtensionName()`
+/// to `Initialize` and calls `InitializeDebugMessenger()`; `muyo_debug`'s `InitializeDeviceWithValidation` wraps them.
 const char* GetValidationLayerName();
 
 /// Names a Vulkan object on the process-wide device singleton.

@@ -12,7 +12,9 @@ them from here.
 the in-tree tests and a first-party host that adds this repository as a subdirectory and links the
 target (`muyo-llm` does, for `InitializeDeviceWithValidation`). The renderer keeps its own copies of
 the host-policy half (#318). The target is a documented module all the same: every public entity in
-its headers is described, and `DebugSupport-api.md` is generated from them.
+its headers is described, and `DebugSupport-api.md` is generated from them. A consumer of the installed
+package opts in with the installed `VkRenderDevice` calls instead; [RenderDevice.md](RenderDevice.md),
+"Validation and the debug messenger", has the copyable lines (#343).
 
 ## What is where
 
@@ -28,10 +30,15 @@ its headers is described, and `DebugSupport-api.md` is generated from them.
 ## Validation is the host's choice
 
 `VkRenderDevice::Initialize` enables only what it is given. `InitializeDeviceWithValidation(device,
-extensions)` is the opt-in the in-tree hosts use: it requests `VK_LAYER_KHRONOS_validation`, appends
-`VK_EXT_debug_utils` unless your list already names it, and installs a messenger whose callback
-aborts the run on a validation `ERROR`. The layer name is `GetValidationLayerName()` and the
-extension `GetValidationExtensionName()`, for a host that assembles the lists itself.
+extensions)` is the opt-in a host that adds this repository as a subdirectory can link (`muyo-llm`
+does): it requests `VK_LAYER_KHRONOS_validation`, appends `VK_EXT_debug_utils` unless your list already
+names it, and installs a messenger whose callback aborts the run on a validation `ERROR`. The layer name
+is `GetValidationLayerName()` and the extension `GetValidationExtensionName()`, for a host that
+assembles the lists itself.
+
+An installed-package consumer cannot include `Debug/Validation.h`: it makes the same requests with
+installed headers - see [RenderDevice.md](RenderDevice.md), "Validation and the debug messenger", for
+the copyable lines (#343).
 
 <!-- example: validation_opt_in.cpp -->
 ```cpp

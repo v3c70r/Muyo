@@ -137,7 +137,16 @@ The public headers are installed under `include/RenderGraph/`, so a translation 
 `<RenderGraph/RenderGraphBuilder.h>`. `Muyo::muyo_rg` exports those include directories and links
 `Muyo::muyo_device`; the package also ships VMA and SPIRV-Reflect as exported targets. Vulkan is the one
 external dependency, looked up by `muyo_rgConfig.cmake` at configure time with `find_dependency(Vulkan)`,
-so a missing SDK fails there naming Vulkan instead of at a compile or link later.
+so a missing SDK fails there naming Vulkan instead of at a compile or link later. The Vulkan include
+directory that `find_package(Vulkan)` resolved is a PUBLIC usage requirement of `Muyo::muyo_device` (and
+reaches `Muyo::muyo_rg` through its PUBLIC link to the device), so a consumer names no Vulkan include path
+and compiles its own translation units against the same headers the library did (#338). Those headers
+must define `VK_EXT_descriptor_heap`; the pinned SDK 1.4.363 does.
+
+Validation remains host policy in the installed package as it is in the source tree: `muyo_debug` is not
+shipped, and a consumer enables validation with the `Initialize` + `InitializeDebugMessenger` lines in
+[RenderDevice.md](RenderDevice.md), "Validation and the debug messenger", which use only installed
+headers (#343, #58).
 
 Only the public headers are installed, under `include/RenderGraph/`; the internal graph headers are not
 installed at all, so the package has no `include/Muyo/detail/RenderGraph/` directory. That is possible because
@@ -148,19 +157,25 @@ one. The device headers are under `include/RenderDevice/`. The installed set is 
 
 `scripts/package-probe/` is the out-of-tree consumer that keeps the installed package honest. Its
 `CMakeLists.txt` only does `find_package(muyo_rg 0.1 REQUIRED)` and links `Muyo::muyo_rg`; `main.cpp`
-constructs a public graph value, prints the version and exits 0 without creating a device. The `package`
-job in `.github/workflows/ci.yml` builds Release, installs to `$RUNNER_TEMP/muyo-install`, builds and
-runs the probe with `CMAKE_PREFIX_PATH` and no source-tree include or link path, and checks the failure
-path: configuring with `CMAKE_DISABLE_FIND_PACKAGE_Vulkan=ON` must fail with
-`muyo_rg could not be found because dependency Vulkan could not be found`. It also checks the *installed*
-set with `scripts/check_installed_package.py`: `include/RenderGraph/` is exactly the `PUBLIC_HEADERS`
-list, and `include/Muyo/detail/RenderGraph/` is absent. Because the probe constructs values only, the
-job needs no GPU and does not change the device axes the test matrix covers (#298).
+constructs a public graph value, reads a descriptor-heap value from the installed device header,
+compiles the documented validation opt-in lines and compiles and links the compute-only allocator route
+(`VkGraphResourceAllocator`, `CreateVkGraphResourceAllocator`, `ResolveResource`), prints the version
+and exits 0 without creating a device (#338, #342, #343). `scripts/embed-probe/` is the same check for
+the `add_subdirectory` consumer shape: it links only `muyo_rg` and includes Muyo's public headers, with
+the Vulkan SDK on `CMAKE_PREFIX_PATH` and no Vulkan include named (#338). The `package` job in
+`.github/workflows/ci.yml` builds Release, installs to `$RUNNER_TEMP/muyo-install`, builds and runs the
+installed probe with `CMAKE_PREFIX_PATH` naming only the prefix and no source-tree include or link path,
+and builds and runs the embed probe with `MUYO_SOURCE_DIR` and the SDK on `CMAKE_PREFIX_PATH`. It checks
+the failure path: configuring the installed probe with `CMAKE_DISABLE_FIND_PACKAGE_Vulkan=ON` must fail
+with `muyo_rg could not be found because dependency Vulkan could not be found`. It also checks the
+*installed* set with `scripts/check_installed_package.py`: `include/RenderGraph/` is exactly the
+`PUBLIC_HEADERS` list, and `include/Muyo/detail/RenderGraph/` is absent. Because the probes construct
+values only, the job needs no GPU and does not change the device axes the test matrix covers (#298).
 
 A consumer of the public headers needs Vulkan, VMA and SPIRV-Reflect: `BufferResourceDesc::memoryProperties`
 and the allocator interface speak `VmaMemoryUsage`, and `ShaderAsset` carries the reflection object. Those
 are part of the declared interface until #293 removes the VMA vocabulary; the package makes them reachable
-by shipping VMA and SPIRV-Reflect with it (#73).
+by shipping VMA and SPIRV-Reflect with it and by exporting the Vulkan include directory (#73, #338).
 
 ## Resource lifetimes
 

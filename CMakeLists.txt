@@ -294,7 +294,17 @@ target_include_directories(muyo_device
 # itself. Both belong in the *build* interface as well, because a consumer that adds this project as a
 # subdirectory does not inherit the directory-scoped `include_directories(... SYSTEM ...)` above - that is
 # what made the renderer fail on `spirv_reflect.h` while Muyo's own tests compiled (#318).
+#
+# The Vulkan headers are the same kind of requirement, and the one that failed #338: every public device
+# header includes `<vulkan/vulkan.h>` and names descriptor-heap types, so the directory
+# `find_package(Vulkan)` resolved must reach the consumer's translation units too. The
+# `include_directories(... ${Vulkan_INCLUDE_DIR} ...)` above is directory-scoped: it reaches targets
+# defined in this directory, not the embedder's target, so an embedder that linked `muyo_rg` still
+# resolved the system `<vulkan/vulkan.h>` (an older copy without the descriptor-heap types). `muyo_rg`
+# inherits this requirement through its PUBLIC link to `muyo_device`; the installed package reaches the
+# same headers through `Vulkan::Vulkan` (see `cmake/muyo_rgConfig.cmake.in`).
 target_include_directories(muyo_device SYSTEM PUBLIC
+    $<BUILD_INTERFACE:${Vulkan_INCLUDE_DIRS}>
     $<BUILD_INTERFACE:${SPIRV-Reflect_INCLUDE_DIRS}>
     $<BUILD_INTERFACE:${vma_SOURCE_DIR}/include>)
 
