@@ -30,9 +30,12 @@ class VertexBuffer;
 ///
 /// A state no setter set is passed to Vulkan zero-filled, `sType` included, for rasterization,
 /// multisampling, color blending and depth/stencil. Vertex input and input assembly are passed as
-/// null pointers until `setVertextInfo` and `setAssembly` are called. The viewport state gets one
-/// viewport and one scissor slot with null pointers when `setViewport` was not called, and the
-/// dynamic state an empty list until `setDynamicStates` is called.
+/// null pointers until `setVertexInput` (or `setVertextInfo`) and `setAssembly` are called. The
+/// viewport state gets one viewport and one scissor slot with null pointers when `setViewport` was
+/// not called, and the dynamic state an empty list until `setDynamicStates` is called.
+///
+/// `Build` requires either a pipeline layout (`setPipelineLayout`) or the descriptor-heap flag
+/// (`setDescriptorHeap`); calling neither is reported by name rather than passed to Vulkan.
 class PipelineStateBuilder
 {
 public:
@@ -47,7 +50,7 @@ public:
     /// @param pSpecializationInfo Applied to both stages; entries naming constants a stage does not
     ///        declare are ignored by Vulkan, so one map can serve both.
     /// @return `*this`, for chaining.
-    /// @pre `shaderModules` holds exactly two modules; any other count trips `assert`.
+    /// @throws std::invalid_argument if `shaderModules` does not hold exactly two modules.
     PipelineStateBuilder& setShaderModules(const std::vector<VkShaderModule>& shaderModules,
                                            const VkSpecializationInfo* pSpecializationInfo = nullptr);
 
@@ -57,6 +60,16 @@ public:
     /// @return `*this`, for chaining.
     PipelineStateBuilder& setVertextInfo(const std::vector<VkVertexInputBindingDescription>& bindingDescriptions,
                                          const std::vector<VkVertexInputAttributeDescription>& attribDescriptions);
+
+    /// Set the vertex input state from an already-built create info.
+    /// @param vertexInputInfo Binding and attribute descriptions. The pointers it carries must outlive
+    ///        `Build`.
+    /// @return `*this`, for chaining.
+    PipelineStateBuilder& setVertexInput(const VkPipelineVertexInputStateCreateInfo& vertexInputInfo)
+    {
+        m_vertexInputInfo = vertexInputInfo;
+        return *this;
+    }
 
     /// Set the input assembly state.
     /// @param assemblyInfo Primitive topology and restart state.
@@ -161,7 +174,8 @@ public:
     /// Create with VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT and layout = VK_NULL_HANDLE.
     ///
     /// `Build` then chains a `VkPipelineCreateFlags2CreateInfo` carrying that flag in `pNext` and
-    /// passes `VK_NULL_HANDLE` as the layout, whatever `setPipelineLayout` set.
+    /// passes `VK_NULL_HANDLE` as the layout, whatever `setPipelineLayout` set. Calling this or
+    /// `setPipelineLayout` satisfies `Build`'s layout requirement.
     /// @return `*this`, for chaining.
     PipelineStateBuilder& setDescriptorHeap()
     {
@@ -174,6 +188,7 @@ public:
     /// @param pipelineCache Optional driver pipeline cache to record the pipeline in; `VK_NULL_HANDLE`
     ///                      creates it without one.
     /// @return The created pipeline; the caller owns it.
+    /// @throws std::runtime_error if neither `setPipelineLayout` nor `setDescriptorHeap` was called.
     /// @note Aborts via `VK_ASSERT` if `vkCreateGraphicsPipelines` returns a result other than
     ///       `VK_SUCCESS`.
     VkPipeline Build(VkDevice device, VkPipelineCache pipelineCache = VK_NULL_HANDLE);
@@ -188,7 +203,7 @@ private:
 
     VkPipelineMultisampleStateCreateInfo m_multisamplingInfo = {};
     VkPipelineColorBlendStateCreateInfo m_colorBlendStateInfo = {};
-    VkPipelineLayout m_pipelineLayout;
+    VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
     VkPipelineDepthStencilStateCreateInfo m_depthStencilInfo = {};
     VkPipelineDynamicStateCreateInfo m_dynamicStatesInfo = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
                                                             nullptr, 0, 0, nullptr};
@@ -256,7 +271,7 @@ public:
     /// @param shaderModule Module for the stage; the caller owns it.
     /// @param shaderStage Stage the module implements. Defaults to `VK_SHADER_STAGE_COMPUTE_BIT`.
     /// @return `*this`, for chaining.
-    /// @pre `shaderStage` is `VK_SHADER_STAGE_COMPUTE_BIT`; any other value trips `assert`.
+    /// @throws std::invalid_argument if `shaderStage` is not `VK_SHADER_STAGE_COMPUTE_BIT`.
     ComputePipelineBuilder& AddShaderModule(const VkShaderModule& shaderModule,
                                             VkShaderStageFlagBits shaderStage = VK_SHADER_STAGE_COMPUTE_BIT);
 
@@ -271,6 +286,8 @@ private:
 /// zeroed, so the recursion depth is 0 and the layout is `VK_NULL_HANDLE` until their setters run.
 /// `AddShaderModule` appends to stage and group lists the builder owns, and the create info's `pStages`
 /// and `pGroups` point into them: the builder must outlive every use of the info `Build` returns.
+/// Any-hit and intersection stages are not supported by this one-stage-per-call builder and are
+/// rejected by name; raygen, miss and closest-hit stages get their groups.
 class RayTracingPipelineBuilder : public InfoBuilder<VkRayTracingPipelineCreateInfoKHR>
 {
 public:
@@ -286,12 +303,14 @@ public:
     ///
     /// The stage uses the entry point `main` and goes to the end of the stage list. A raygen or miss
     /// stage gets a general group; a closest-hit stage gets a triangles hit group with no any-hit or
-    /// intersection shader. A stage with none of those three bits set is listed without a group.
+    /// intersection shader. Any-hit and intersection stages are rejected: they belong inside a hit
+    /// group, which adding one stage at a time cannot form. A stage with none of the ray-tracing bits
+    /// this builder groups is listed without a group.
     /// @param shaderModule Module for the stage; the caller owns it.
     /// @param shaderStage Stage the module implements.
     /// @return `*this`, for chaining.
-    /// @throws std::runtime_error if a stage with one of those three bits set fits neither group; the
-    ///         two branches cover every such stage, so no value reaches the throw.
+    /// @throws std::runtime_error if `shaderStage` contains `VK_SHADER_STAGE_ANY_HIT_BIT_KHR` or
+    ///         `VK_SHADER_STAGE_INTERSECTION_BIT_KHR`.
     RayTracingPipelineBuilder& AddShaderModule(const VkShaderModule& shaderModule, VkShaderStageFlagBits shaderStage);
     /// Sets the maximum ray recursion depth the pipeline is created with.
     /// @param nDepth Maximum recursion depth, written to `maxPipelineRayRecursionDepth`.
@@ -383,7 +402,7 @@ public:
     }
 };
 
-/// Builder for a `VkPipelineRasterizationStateCreateInfo` with fixed defaults and four setters.
+/// Builder for a `VkPipelineRasterizationStateCreateInfo` with fixed defaults and seven setters.
 ///
 /// Defaults: depth clamp off, rasterizer discard off, `VK_POLYGON_MODE_FILL`, line width 1.0,
 /// `VK_CULL_MODE_BACK_BIT`, `VK_FRONT_FACE_CLOCKWISE`, and depth bias off with all three factors 0.
@@ -439,9 +458,33 @@ public:
         m_info.cullMode = uCullMode;
         return *this;
     }
+    /// Enables or disables depth bias.
+    /// @param isEnabled True to set `depthBiasEnable`; false to clear it.
+    /// @return `*this`, for chaining.
+    RasterizationStateCIBuilder& SetDepthBiasEnable(bool isEnabled)
+    {
+        m_info.depthBiasEnable = isEnabled;
+        return *this;
+    }
+    /// Sets the constant depth-bias factor.
+    /// @param factor Constant factor added to every fragment's depth.
+    /// @return `*this`, for chaining.
+    RasterizationStateCIBuilder& SetDepthBiasConstantFactor(float factor)
+    {
+        m_info.depthBiasConstantFactor = factor;
+        return *this;
+    }
+    /// Sets the slope-scaled depth-bias factor.
+    /// @param factor Factor multiplied by the fragment's depth slope.
+    /// @return `*this`, for chaining.
+    RasterizationStateCIBuilder& SetDepthBiasSlopeFactor(float factor)
+    {
+        m_info.depthBiasSlopeFactor = factor;
+        return *this;
+    }
 };
 
-/// Builder for a `VkPipelineMultisampleStateCreateInfo` with fixed defaults and no setters.
+/// Builder for a `VkPipelineMultisampleStateCreateInfo` with fixed defaults and three setters.
 ///
 /// Defaults: one sample per pixel (`VK_SAMPLE_COUNT_1_BIT`), sample shading off with a minimum of 1.0,
 /// a null sample mask, alpha-to-coverage off and alpha-to-one off. `pNext` stays null.
@@ -458,6 +501,30 @@ public:
         m_info.pSampleMask = nullptr;
         m_info.alphaToCoverageEnable = VK_FALSE;
         m_info.alphaToOneEnable = VK_FALSE;
+    }
+    /// Sets the number of samples per pixel.
+    /// @param rasterizationSamples Sample-count bit the pipeline rasterizes with.
+    /// @return `*this`, for chaining.
+    MultisampleStateCIBuilder& SetRasterizationSamples(VkSampleCountFlagBits rasterizationSamples)
+    {
+        m_info.rasterizationSamples = rasterizationSamples;
+        return *this;
+    }
+    /// Enables or disables sample shading.
+    /// @param isEnabled True to set `sampleShadingEnable`; false to clear it.
+    /// @return `*this`, for chaining.
+    MultisampleStateCIBuilder& SetSampleShadingEnable(bool isEnabled)
+    {
+        m_info.sampleShadingEnable = isEnabled;
+        return *this;
+    }
+    /// Sets the minimum fraction of sample shading.
+    /// @param minSampleShading Minimum fraction, between 0.0 and 1.0.
+    /// @return `*this`, for chaining.
+    MultisampleStateCIBuilder& SetMinSampleShading(float minSampleShading)
+    {
+        m_info.minSampleShading = minSampleShading;
+        return *this;
     }
 };
 
@@ -567,7 +634,7 @@ public:
     }
 };
 
-/// Builder for a `VkPipelineDepthStencilStateCreateInfo` with fixed defaults and three depth setters.
+/// Builder for a `VkPipelineDepthStencilStateCreateInfo` with fixed defaults and six depth/stencil setters.
 ///
 /// Defaults: depth test and depth writes on with `VK_COMPARE_OP_LESS_OR_EQUAL`, depth bounds test off,
 /// and the stencil test off with both stencil states zeroed. `pNext` stays null.
@@ -583,6 +650,7 @@ public:
         m_info.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
         // depth clamp?
         m_info.depthBoundsTestEnable = VK_FALSE;
+        m_info.stencilTestEnable = VK_FALSE;
         m_info.front = {};
         m_info.back = {};
     }
@@ -608,6 +676,30 @@ public:
     DepthStencilCIBuilder& setDepthCompareOp(VkCompareOp compareOp)
     {
         m_info.depthCompareOp = compareOp;
+        return *this;
+    }
+    /// Enables or disables the stencil test.
+    /// @param isEnabled True to set `stencilTestEnable`; false to clear it.
+    /// @return `*this`, for chaining.
+    DepthStencilCIBuilder& setStencilTestEnabled(bool isEnabled)
+    {
+        m_info.stencilTestEnable = isEnabled;
+        return *this;
+    }
+    /// Sets the front-face stencil operations, compare operation and masks.
+    /// @param stencil Front-face stencil state.
+    /// @return `*this`, for chaining.
+    DepthStencilCIBuilder& setFrontStencil(const VkStencilOpState& stencil)
+    {
+        m_info.front = stencil;
+        return *this;
+    }
+    /// Sets the back-face stencil operations, compare operation and masks.
+    /// @param stencil Back-face stencil state.
+    /// @return `*this`, for chaining.
+    DepthStencilCIBuilder& setBackStencil(const VkStencilOpState& stencil)
+    {
+        m_info.back = stencil;
         return *this;
     }
 };

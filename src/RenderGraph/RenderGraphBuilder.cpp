@@ -929,6 +929,9 @@ std::string MakePipelineKey(QueueType queueType, const std::vector<std::uint64_t
             AppendPipelineKey(key, pStencil->passOp);
             AppendPipelineKey(key, pStencil->depthFailOp);
             AppendPipelineKey(key, static_cast<uint32_t>(pStencil->compareOp));
+            AppendPipelineKey(key, pStencil->compareMask);
+            AppendPipelineKey(key, pStencil->writeMask);
+            AppendPipelineKey(key, pStencil->reference);
         }
     }
     AppendPipelineKey(key, pso.blendState.attachmentCount);
@@ -1607,6 +1610,22 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
     result.execute = rgn.execute;
     if (shaderReflections.size() > 0)
     {
+        // Validate the graphics pipeline state before any resource or descriptor is touched, so a bad
+        // PSODesc fails at Build naming the node rather than at pipeline creation or, for the blend
+        // attachment count, as an out-of-bounds read. The attachment-count contract and optional-feature
+        // prerequisites apply to graphics nodes that have shaders: a shaderless graphics node builds no
+        // pipeline, so its PSODesc is a no-op and reaches neither check.
+        const PSODescFeatureSupport psodFeatureSupport{
+            .depthClamp = m_services.device->IsDepthClampEnabled(),
+            .fillModeNonSolid = m_services.device->IsFillModeNonSolidEnabled(),
+            .sampleRateShading = m_services.device->IsSampleRateShadingEnabled(),
+        };
+        if (rgn.queueType == QueueType::GRAPHICS)
+        {
+            PSODescVulkanState validatedState{};
+            BuildPSODescVulkanState(rgn.psoDesc, rgn.name, validatedState, psodFeatureSupport);
+        }
+
         ShaderReflection mergedReflection = MergeShaderReflections(shaderReflections);
 
         if (m_services.descriptorHeap == nullptr)
@@ -1689,6 +1708,24 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
                 depthAttachmentFormat =
                     resourceUse.format != VK_FORMAT_UNDEFINED ? resourceUse.format : VK_FORMAT_D32_SFLOAT;
             }
+        }
+
+        // A dynamic-rendering pipeline's color blend state has to cover every color attachment the
+        // rendering info declares (VUID-VkGraphicsPipelineCreateInfo-renderPass-06055). The node's
+        // attachmentCount is caller input, so name the mismatch here rather than letting Vulkan reject a
+        // pipeline or - before the bound check above - letting a count above the arrays read past them.
+        // This runs only for nodes with shaders, inside `shaderReflections.size() > 0`: shaderless
+        // graphics nodes are no-ops and build no pipeline.
+        if (rgn.queueType == QueueType::GRAPHICS &&
+            rgn.psoDesc.blendState.attachmentCount != static_cast<uint32_t>(colorAttachmentFormats.size()))
+        {
+            throw std::runtime_error("Node '" + rgn.name + "' declares " +
+                                     std::to_string(colorAttachmentFormats.size()) +
+                                     " colour attachment(s), but PSODesc::blendState.attachmentCount is " +
+                                     std::to_string(rgn.psoDesc.blendState.attachmentCount) +
+                                     "; they must match because the dynamic-rendering pipeline's blend state "
+                                     "must cover every colour attachment "
+                                     "(VUID-VkGraphicsPipelineCreateInfo-renderPass-06055).");
         }
 
         // Specialization constants. The ids are validated against the node's merged reflection first:
@@ -1774,7 +1811,7 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
         {
             result.bindingPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
             result.pipeline = CreatePipelineFromPSODesc(rgn.psoDesc, m_vkDevice, shaderModules, renderingInfo,
-                                                        pSpecializationInfo, vkPipelineCache);
+                                                        pSpecializationInfo, vkPipelineCache, psodFeatureSupport);
         }
         else if (result.pipeline == VK_NULL_HANDLE && rgn.queueType == QueueType::COMPUTE)
         {

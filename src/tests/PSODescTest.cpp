@@ -3,7 +3,9 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
+#include <vector>
 
 #include "RenderGraph/PSODesc.h"
 
@@ -162,4 +164,292 @@ TEST_CASE("PSODesc: a vertex type outside the enum throws rather than building a
     VkPipelineRenderingCreateInfo renderingInfo{};
     renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     CHECK_THROWS_AS(CreatePipelineFromPSODesc(desc, VK_NULL_HANDLE, {}, renderingInfo), std::invalid_argument);
+}
+
+// #350, #356. `PSODesc` fields were part of the pipeline cache key but were never applied to the created
+// pipeline: multisampling stayed at one sample, depth bias stayed off and stencil stayed disabled. The
+// conversion below is where the keyed fields and the Vulkan state now meet, so it is tested without a
+// device: every case below fails if a field is dropped from the conversion again.
+
+TEST_CASE("PSODesc: sample counts map to Vulkan sample-count bits and invalid counts throw", "[PSODesc]")
+{
+    CHECK(ToVkSampleCount(1) == VK_SAMPLE_COUNT_1_BIT);
+    CHECK(ToVkSampleCount(2) == VK_SAMPLE_COUNT_2_BIT);
+    CHECK(ToVkSampleCount(4) == VK_SAMPLE_COUNT_4_BIT);
+    CHECK(ToVkSampleCount(8) == VK_SAMPLE_COUNT_8_BIT);
+    CHECK(ToVkSampleCount(16) == VK_SAMPLE_COUNT_16_BIT);
+    CHECK(ToVkSampleCount(32) == VK_SAMPLE_COUNT_32_BIT);
+    CHECK(ToVkSampleCount(64) == VK_SAMPLE_COUNT_64_BIT);
+
+    CHECK_THROWS_AS(ToVkSampleCount(0), std::invalid_argument);
+    CHECK_THROWS_AS(ToVkSampleCount(3), std::invalid_argument);
+    CHECK_THROWS_AS(ToVkSampleCount(128), std::invalid_argument);
+    CHECK_THROWS_WITH(ToVkSampleCount(3),
+                      Catch::Matchers::ContainsSubstring("sampleCount") && Catch::Matchers::ContainsSubstring("3"));
+}
+
+TEST_CASE("PSODesc: stencil operations map to Vulkan stencil ops and invalid ones throw", "[PSODesc]")
+{
+    CHECK(ToVkStencilOp(static_cast<uint8_t>(VK_STENCIL_OP_KEEP)) == VK_STENCIL_OP_KEEP);
+    CHECK(ToVkStencilOp(static_cast<uint8_t>(VK_STENCIL_OP_ZERO)) == VK_STENCIL_OP_ZERO);
+    CHECK(ToVkStencilOp(static_cast<uint8_t>(VK_STENCIL_OP_REPLACE)) == VK_STENCIL_OP_REPLACE);
+    CHECK(ToVkStencilOp(static_cast<uint8_t>(VK_STENCIL_OP_INCREMENT_AND_CLAMP)) == VK_STENCIL_OP_INCREMENT_AND_CLAMP);
+    CHECK(ToVkStencilOp(static_cast<uint8_t>(VK_STENCIL_OP_DECREMENT_AND_CLAMP)) == VK_STENCIL_OP_DECREMENT_AND_CLAMP);
+    CHECK(ToVkStencilOp(static_cast<uint8_t>(VK_STENCIL_OP_INVERT)) == VK_STENCIL_OP_INVERT);
+    CHECK(ToVkStencilOp(static_cast<uint8_t>(VK_STENCIL_OP_INCREMENT_AND_WRAP)) == VK_STENCIL_OP_INCREMENT_AND_WRAP);
+    CHECK(ToVkStencilOp(static_cast<uint8_t>(VK_STENCIL_OP_DECREMENT_AND_WRAP)) == VK_STENCIL_OP_DECREMENT_AND_WRAP);
+
+    CHECK_THROWS_AS(ToVkStencilOp(static_cast<uint8_t>(VK_STENCIL_OP_DECREMENT_AND_WRAP) + 1), std::invalid_argument);
+    CHECK_THROWS_AS(ToVkStencilOp(200), std::invalid_argument);
+    CHECK_THROWS_WITH(ToVkStencilOp(8),
+                      Catch::Matchers::ContainsSubstring("VkStencilOp") && Catch::Matchers::ContainsSubstring("8"));
+}
+
+TEST_CASE("PSODesc: the default descriptor converts to the documented Vulkan defaults", "[PSODesc]")
+{
+    PSODesc desc{};
+    PSODescVulkanState state{};
+    BuildPSODescVulkanState(desc, {}, state);
+
+    CHECK(state.vertexInput.vertexBindingDescriptionCount == 1);
+    CHECK(state.vertexInput.pVertexBindingDescriptions == &state.vertexInputLayout.binding);
+    CHECK(state.vertexInput.vertexAttributeDescriptionCount == 3);
+    CHECK(state.vertexInput.pVertexAttributeDescriptions == state.vertexInputLayout.attributes.data());
+    CHECK(state.inputAssembly.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+    CHECK(state.inputAssembly.primitiveRestartEnable == VK_FALSE);
+    CHECK(state.rasterization.cullMode == VK_CULL_MODE_BACK_BIT);
+    CHECK(state.rasterization.depthBiasEnable == VK_FALSE);
+    CHECK(state.rasterization.depthBiasConstantFactor == 0.0F);
+    CHECK(state.rasterization.depthBiasSlopeFactor == 0.0F);
+    CHECK(state.multisample.rasterizationSamples == VK_SAMPLE_COUNT_1_BIT);
+    CHECK(state.multisample.sampleShadingEnable == VK_FALSE);
+    CHECK(state.colorBlending.attachmentCount == 0);
+    CHECK(state.depthStencil.depthTestEnable == VK_TRUE);
+    CHECK(state.depthStencil.depthWriteEnable == VK_TRUE);
+    CHECK(state.depthStencil.depthCompareOp == VK_COMPARE_OP_LESS_OR_EQUAL);
+    CHECK(state.depthStencil.stencilTestEnable == VK_FALSE);
+}
+
+TEST_CASE("PSODesc: Vulkan state applies every PSODesc field", "[PSODesc]")
+{
+    PSODesc desc{};
+    desc.multisampleState = {.sampleCount = 4, .sampleShadingEnable = true, .minSampleShading = 0.25F};
+    desc.rasterState.depthBias = true;
+    desc.rasterState.depthBiasConstant = -17;
+    desc.rasterState.depthBiasSlope = 2.5F;
+    desc.depthStencilState.stencilEnable = true;
+    desc.depthStencilState.front = StencilOpState{.failOp = static_cast<uint8_t>(VK_STENCIL_OP_REPLACE),
+                                                  .passOp = static_cast<uint8_t>(VK_STENCIL_OP_KEEP),
+                                                  .depthFailOp = static_cast<uint8_t>(VK_STENCIL_OP_INVERT),
+                                                  .compareOp = CompareOp::EQUAL,
+                                                  .compareMask = 0x0F,
+                                                  .writeMask = 0xF0,
+                                                  .reference = 0x5A};
+    desc.depthStencilState.back = StencilOpState{.failOp = static_cast<uint8_t>(VK_STENCIL_OP_ZERO),
+                                                 .passOp = static_cast<uint8_t>(VK_STENCIL_OP_INCREMENT_AND_WRAP),
+                                                 .depthFailOp = static_cast<uint8_t>(VK_STENCIL_OP_DECREMENT_AND_CLAMP),
+                                                 .compareOp = CompareOp::ALWAYS,
+                                                 .compareMask = 0xFF,
+                                                 .writeMask = 0x01,
+                                                 .reference = 0x03};
+    desc.blendState.attachmentCount = 2;
+    desc.blendState.attachments[0] = ColorBlendAttachment{.blendEnable = true,
+                                                          .srcColor = BlendFactor::SRC_ALPHA,
+                                                          .dstColor = BlendFactor::ONE_MINUS_SRC_ALPHA,
+                                                          .colorOp = BlendOp::ADD,
+                                                          .srcAlpha = BlendFactor::ONE,
+                                                          .dstAlpha = BlendFactor::ZERO,
+                                                          .alphaOp = BlendOp::ADD,
+                                                          .colorWriteMask = VK_COLOR_COMPONENT_R_BIT};
+    desc.blendState.attachments[1] =
+        ColorBlendAttachment{.blendEnable = false, .colorWriteMask = VK_COLOR_COMPONENT_G_BIT};
+
+    PSODescVulkanState state{};
+    BuildPSODescVulkanState(desc, "StateNode", state, PSODescFeatureSupport{.sampleRateShading = true});
+
+    CHECK(state.multisample.rasterizationSamples == VK_SAMPLE_COUNT_4_BIT);
+    CHECK(state.multisample.sampleShadingEnable == VK_TRUE);
+    CHECK(state.multisample.minSampleShading == 0.25F);
+    CHECK(state.rasterization.depthBiasEnable == VK_TRUE);
+    CHECK(state.rasterization.depthBiasConstantFactor == -17.0F);
+    CHECK(state.rasterization.depthBiasSlopeFactor == 2.5F);
+    CHECK(state.depthStencil.stencilTestEnable == VK_TRUE);
+    CHECK(state.depthStencil.front.failOp == VK_STENCIL_OP_REPLACE);
+    CHECK(state.depthStencil.front.passOp == VK_STENCIL_OP_KEEP);
+    CHECK(state.depthStencil.front.depthFailOp == VK_STENCIL_OP_INVERT);
+    CHECK(state.depthStencil.front.compareOp == VK_COMPARE_OP_EQUAL);
+    CHECK(state.depthStencil.front.compareMask == 0x0F);
+    CHECK(state.depthStencil.front.writeMask == 0xF0);
+    CHECK(state.depthStencil.front.reference == 0x5A);
+    CHECK(state.depthStencil.back.failOp == VK_STENCIL_OP_ZERO);
+    CHECK(state.depthStencil.back.passOp == VK_STENCIL_OP_INCREMENT_AND_WRAP);
+    CHECK(state.depthStencil.back.depthFailOp == VK_STENCIL_OP_DECREMENT_AND_CLAMP);
+    CHECK(state.depthStencil.back.compareOp == VK_COMPARE_OP_ALWAYS);
+    CHECK(state.depthStencil.back.compareMask == 0xFF);
+    CHECK(state.depthStencil.back.writeMask == 0x01);
+    CHECK(state.depthStencil.back.reference == 0x03);
+    CHECK(state.colorBlending.attachmentCount == 2);
+    CHECK(state.colorBlending.pAttachments == state.colorBlendAttachments.data());
+    CHECK(state.colorBlendAttachments[0].blendEnable == VK_TRUE);
+    CHECK(state.colorBlendAttachments[0].srcColorBlendFactor == VK_BLEND_FACTOR_SRC_ALPHA);
+    CHECK(state.colorBlendAttachments[0].dstColorBlendFactor == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+    CHECK(state.colorBlendAttachments[0].colorWriteMask == VK_COLOR_COMPONENT_R_BIT);
+    CHECK(state.colorBlendAttachments[1].blendEnable == VK_FALSE);
+    CHECK(state.colorBlendAttachments[1].colorWriteMask == VK_COLOR_COMPONENT_G_BIT);
+}
+
+TEST_CASE("PSODesc: minSampleShading must be finite and inside the unit interval", "[PSODesc]")
+{
+    PSODescVulkanState state{};
+
+    PSODesc tooLarge{};
+    tooLarge.multisampleState.minSampleShading = 2.0F;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(tooLarge, "BadMinSample", state), std::invalid_argument);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(tooLarge, "BadMinSample", state),
+                      Catch::Matchers::ContainsSubstring("BadMinSample") &&
+                          Catch::Matchers::ContainsSubstring("minSampleShading") &&
+                          Catch::Matchers::ContainsSubstring("2.000000"));
+
+    PSODesc negative{};
+    negative.multisampleState.minSampleShading = -0.5F;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(negative, {}, state), std::invalid_argument);
+
+    PSODesc notFinite{};
+    notFinite.multisampleState.minSampleShading = std::numeric_limits<float>::quiet_NaN();
+    CHECK_THROWS_AS(BuildPSODescVulkanState(notFinite, "NaNMinSample", state), std::invalid_argument);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(notFinite, "NaNMinSample", state),
+                      Catch::Matchers::ContainsSubstring("NaNMinSample") &&
+                          Catch::Matchers::ContainsSubstring("minSampleShading") &&
+                          Catch::Matchers::ContainsSubstring("finite"));
+
+    PSODesc atLow{};
+    atLow.multisampleState.minSampleShading = 0.0F;
+    CHECK_NOTHROW(BuildPSODescVulkanState(atLow, {}, state));
+    PSODesc atHigh{};
+    atHigh.multisampleState.minSampleShading = 1.0F;
+    CHECK_NOTHROW(BuildPSODescVulkanState(atHigh, {}, state));
+}
+
+TEST_CASE("PSODesc: declarations needing an optional device feature are rejected when it is disabled", "[PSODesc]")
+{
+    PSODescVulkanState state{};
+    const PSODescFeatureSupport noFeatures{};
+
+    PSODesc clamp{};
+    clamp.rasterState.depthClamp = true;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(clamp, "ClampNode", state, noFeatures), std::runtime_error);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(clamp, "ClampNode", state, noFeatures),
+                      Catch::Matchers::ContainsSubstring("ClampNode") &&
+                          Catch::Matchers::ContainsSubstring("depthClamp") &&
+                          Catch::Matchers::ContainsSubstring("feature"));
+
+    PSODesc wireframe{};
+    wireframe.rasterState.fillMode = FillMode::WIREFRAME;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(wireframe, "WireNode", state, noFeatures), std::runtime_error);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(wireframe, "WireNode", state, noFeatures),
+                      Catch::Matchers::ContainsSubstring("WireNode") &&
+                          Catch::Matchers::ContainsSubstring("WIREFRAME") &&
+                          Catch::Matchers::ContainsSubstring("fillModeNonSolid"));
+
+    PSODesc sampleShading{};
+    sampleShading.multisampleState.sampleShadingEnable = true;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(sampleShading, "ShadeNode", state, noFeatures), std::runtime_error);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(sampleShading, "ShadeNode", state, noFeatures),
+                      Catch::Matchers::ContainsSubstring("ShadeNode") &&
+                          Catch::Matchers::ContainsSubstring("sampleShadingEnable") &&
+                          Catch::Matchers::ContainsSubstring("sampleRateShading"));
+
+    const PSODescFeatureSupport allFeatures{.depthClamp = true, .fillModeNonSolid = true, .sampleRateShading = true};
+    PSODesc enabled{};
+    enabled.rasterState.depthClamp = true;
+    enabled.rasterState.fillMode = FillMode::WIREFRAME;
+    enabled.multisampleState.sampleShadingEnable = true;
+    enabled.multisampleState.minSampleShading = 0.5F;
+    CHECK_NOTHROW(BuildPSODescVulkanState(enabled, "EnabledNode", state, allFeatures));
+    CHECK(state.rasterization.depthClampEnable == VK_TRUE);
+    CHECK(state.rasterization.polygonMode == VK_POLYGON_MODE_LINE);
+    CHECK(state.multisample.sampleShadingEnable == VK_TRUE);
+    CHECK(state.multisample.minSampleShading == 0.5F);
+}
+
+TEST_CASE("PSODesc: invalid sample counts and stencil operations throw from the conversion", "[PSODesc]")
+{
+    PSODesc desc{};
+    desc.multisampleState.sampleCount = 3;
+    PSODescVulkanState state{};
+    CHECK_THROWS_AS(BuildPSODescVulkanState(desc, "BadSamples", state), std::invalid_argument);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(desc, "BadSamples", state),
+                      Catch::Matchers::ContainsSubstring("BadSamples") &&
+                          Catch::Matchers::ContainsSubstring("sampleCount") && Catch::Matchers::ContainsSubstring("3"));
+
+    PSODesc badStencil{};
+    badStencil.depthStencilState.stencilEnable = true;
+    badStencil.depthStencilState.front.failOp = static_cast<uint8_t>(VK_STENCIL_OP_DECREMENT_AND_WRAP) + 1;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(badStencil, "BadStencil", state), std::invalid_argument);
+    CHECK_THROWS_WITH(
+        BuildPSODescVulkanState(badStencil, "BadStencil", state),
+        Catch::Matchers::ContainsSubstring("BadStencil") && Catch::Matchers::ContainsSubstring("VkStencilOp"));
+}
+
+TEST_CASE("PSODesc: blend attachment count above the limit is rejected by name", "[PSODesc]")
+{
+    PSODesc desc{};
+    desc.blendState.attachmentCount = MAX_COLOR_ATTACHMENTS + 1;
+    PSODescVulkanState state{};
+    CHECK_THROWS_AS(BuildPSODescVulkanState(desc, "TooManyBlends", state), std::runtime_error);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(desc, "TooManyBlends", state),
+                      Catch::Matchers::ContainsSubstring("TooManyBlends") &&
+                          Catch::Matchers::ContainsSubstring("attachmentCount") &&
+                          Catch::Matchers::ContainsSubstring("9") && Catch::Matchers::ContainsSubstring("8"));
+
+    desc.blendState.attachmentCount = MAX_COLOR_ATTACHMENTS;
+    CHECK_NOTHROW(BuildPSODescVulkanState(desc, "AtTheLimit", state));
+    CHECK(state.colorBlending.attachmentCount == MAX_COLOR_ATTACHMENTS);
+}
+
+TEST_CASE("PSODesc: CreatePipelineFromPSODesc rejects bad blend counts and module counts before Vulkan", "[PSODesc]")
+{
+    const std::vector<VkShaderModule> twoModules{VkShaderModule{}, VkShaderModule{}};
+    const std::vector<VkShaderModule> noModules;
+
+    VkPipelineRenderingCreateInfo renderingInfo{};
+    renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+    renderingInfo.colorAttachmentCount = 2;
+
+    PSODesc mismatched{};
+    mismatched.blendState.attachmentCount = 1;
+    CHECK_THROWS_AS(CreatePipelineFromPSODesc(mismatched, VK_NULL_HANDLE, twoModules, renderingInfo),
+                    std::runtime_error);
+    CHECK_THROWS_WITH(CreatePipelineFromPSODesc(mismatched, VK_NULL_HANDLE, twoModules, renderingInfo),
+                      Catch::Matchers::ContainsSubstring("attachmentCount") &&
+                          Catch::Matchers::ContainsSubstring("1") && Catch::Matchers::ContainsSubstring("2"));
+
+    PSODesc matched{};
+    matched.blendState.attachmentCount = 1;
+    renderingInfo.colorAttachmentCount = 1;
+    CHECK_THROWS_AS(CreatePipelineFromPSODesc(matched, VK_NULL_HANDLE, noModules, renderingInfo),
+                    std::invalid_argument);
+    CHECK_THROWS_WITH(
+        CreatePipelineFromPSODesc(matched, VK_NULL_HANDLE, noModules, renderingInfo),
+        Catch::Matchers::ContainsSubstring("setShaderModules") && Catch::Matchers::ContainsSubstring("2"));
+
+    PSODesc tooMany{};
+    tooMany.blendState.attachmentCount = MAX_COLOR_ATTACHMENTS + 1;
+    renderingInfo.colorAttachmentCount = 0;
+    CHECK_THROWS_WITH(CreatePipelineFromPSODesc(tooMany, VK_NULL_HANDLE, twoModules, renderingInfo),
+                      Catch::Matchers::ContainsSubstring("MAX_COLOR_ATTACHMENTS"));
+}
+
+TEST_CASE("PSODesc: CreatePipelineFromPSODesc rejects a disabled optional feature before Vulkan", "[PSODesc]")
+{
+    const std::vector<VkShaderModule> twoModules{VkShaderModule{}, VkShaderModule{}};
+    VkPipelineRenderingCreateInfo renderingInfo{};
+    renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+    renderingInfo.colorAttachmentCount = 0;
+
+    PSODesc desc{};
+    desc.rasterState.depthClamp = true;
+    CHECK_THROWS_AS(CreatePipelineFromPSODesc(desc, VK_NULL_HANDLE, twoModules, renderingInfo), std::runtime_error);
+    CHECK_THROWS_WITH(CreatePipelineFromPSODesc(desc, VK_NULL_HANDLE, twoModules, renderingInfo),
+                      Catch::Matchers::ContainsSubstring("depthClamp"));
 }

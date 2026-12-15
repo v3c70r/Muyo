@@ -3,8 +3,8 @@
 #include <vulkan/vulkan_core.h>
 
 #include <array>
-#include <cassert>
 #include <stdexcept>
+#include <string>
 
 #include "Debug.h"
 
@@ -28,7 +28,13 @@ PipelineStateBuilder& PipelineStateBuilder::SetShaderModule(VkShaderModule shade
 PipelineStateBuilder& PipelineStateBuilder::setShaderModules(const std::vector<VkShaderModule>& shaderModules,
                                                              const VkSpecializationInfo* pSpecializationInfo)
 {
-    assert(shaderModules.size() == 2);
+    if (shaderModules.size() != 2)
+    {
+        throw std::invalid_argument(
+            "PipelineStateBuilder::setShaderModules expects exactly 2 shader modules "
+            "(vertex then fragment), but got " +
+            std::to_string(shaderModules.size()) + ".");
+    }
     m_vShaderStageInfos.reserve(shaderModules.size());
 
     VkPipelineShaderStageCreateInfo vertShaderStageInfo = {};
@@ -80,6 +86,13 @@ PipelineStateBuilder& PipelineStateBuilder::setViewport(const VkViewport& viewpo
 
 VkPipeline PipelineStateBuilder::Build(VkDevice device, VkPipelineCache pipelineCache)
 {
+    if (!m_bDescriptorHeap && m_pipelineLayout == VK_NULL_HANDLE)
+    {
+        throw std::runtime_error(
+            "PipelineStateBuilder::Build: neither a pipeline layout nor the descriptor-heap "
+            "flag was set; call setPipelineLayout() or setDescriptorHeap() before Build().");
+    }
+
     VkPipeline res = VK_NULL_HANDLE;
     VkGraphicsPipelineCreateInfo pipelineInfo = {};
     pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
@@ -147,7 +160,13 @@ ComputePipelineBuilder& ComputePipelineBuilder::AddShaderModule(const VkShaderMo
                                                                 VkShaderStageFlagBits shaderStage)
 {
     // only a single stage for compute pipeline
-    assert(shaderStage == VK_SHADER_STAGE_COMPUTE_BIT);
+    if (shaderStage != VK_SHADER_STAGE_COMPUTE_BIT)
+    {
+        throw std::invalid_argument(
+            "ComputePipelineBuilder::AddShaderModule expects VK_SHADER_STAGE_COMPUTE_BIT, "
+            "but got stage value " +
+            std::to_string(static_cast<int>(shaderStage)) + ".");
+    }
 
     m_shaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     m_shaderStageInfo.stage = shaderStage;
@@ -160,13 +179,26 @@ ComputePipelineBuilder& ComputePipelineBuilder::AddShaderModule(const VkShaderMo
 RayTracingPipelineBuilder& RayTracingPipelineBuilder::AddShaderModule(const VkShaderModule& shaderModule,
                                                                       VkShaderStageFlagBits shaderStage)
 {
+    // An any-hit or intersection stage is only valid as part of a hit group. This builder adds one stage
+    // per call and cannot form a group over several stages, so it rejects the stage by name instead of
+    // listing a stage that no group references.
+    if ((shaderStage & (VK_SHADER_STAGE_ANY_HIT_BIT_KHR | VK_SHADER_STAGE_INTERSECTION_BIT_KHR)) != 0)
+    {
+        const char* stageName = (shaderStage & VK_SHADER_STAGE_ANY_HIT_BIT_KHR) != 0 ? "any-hit" : "intersection";
+        throw std::runtime_error(std::string("RayTracingPipelineBuilder::AddShaderModule: ") + stageName +
+                                 " shaders are not supported; they must be added as part of a hit group, "
+                                 "which this one-stage-per-call builder does not build.");
+    }
+
     VkPipelineShaderStageCreateInfo shaderStageInfo = {};
     shaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     shaderStageInfo.stage = shaderStage;
     shaderStageInfo.module = shaderModule;
     shaderStageInfo.pName = "main";
 
-    uint32_t stageIndex = (uint32_t)m_vRTShaderGroupInfos.size();
+    // A group's shader index is an index into the stage list. It must be the index this stage is about to
+    // occupy, not the number of groups added so far: the two diverge as soon as a stage gets no group.
+    const uint32_t stageIndex = (uint32_t)m_vShaderStageInfos.size();
 
     m_vShaderStageInfos.push_back(shaderStageInfo);
 
@@ -175,35 +207,22 @@ RayTracingPipelineBuilder& RayTracingPipelineBuilder::AddShaderModule(const VkSh
         (VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR | VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR))
     {
         VkRayTracingShaderGroupCreateInfoKHR info = {};
+        info.sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR;
+        info.pNext = nullptr;
+        info.generalShader = VK_SHADER_UNUSED_KHR;
+        info.closestHitShader = VK_SHADER_UNUSED_KHR;
+        info.anyHitShader = VK_SHADER_UNUSED_KHR;
+        info.intersectionShader = VK_SHADER_UNUSED_KHR;
+        info.pShaderGroupCaptureReplayHandle = nullptr;
         if (shaderStage & (VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR))
         {
-            info = {VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
-                    nullptr,
-                    VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR,
-                    stageIndex,            // generalShader
-                    VK_SHADER_UNUSED_KHR,  // closestHitShader
-                    VK_SHADER_UNUSED_KHR,  // anyHitShader
-                    VK_SHADER_UNUSED_KHR,  // intersectionShader
-                    nullptr};
-        }
-        else if (shaderStage & VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR)
-        {
-            info = {VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
-                    nullptr,
-                    VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR,
-                    VK_SHADER_UNUSED_KHR,  // generalShader
-                    stageIndex,            // closestHitShader
-                    VK_SHADER_UNUSED_KHR,  // anyHitShader
-                    VK_SHADER_UNUSED_KHR,  // intersectionShader
-                    nullptr};
+            info.type = VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR;
+            info.generalShader = stageIndex;
         }
         else
         {
-            // Any hit / intersection groups are not built yet; a shader stage that reaches here is
-            // input to the builder, so fail loudly in Release rather than silently keeping the
-            // default-initialised group.
-            throw std::runtime_error("PipelineStateBuilder: unsupported ray-tracing shader stage " +
-                                     std::to_string(static_cast<int>(shaderStage)));
+            info.type = VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR;
+            info.closestHitShader = stageIndex;
         }
         m_vRTShaderGroupInfos.push_back(info);
     }
