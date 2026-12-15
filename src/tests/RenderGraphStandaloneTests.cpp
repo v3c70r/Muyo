@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "Debug.h"
+#include "DeviceEvidence.h"
 #include "RenderGraph/RenderGraphBuilder.h"
 #include "RenderGraph/RenderGraphExecutionPlan.h"
 #include "RenderGraph/RenderGraphExecutor.h"
@@ -33,18 +34,26 @@ namespace
 using namespace Muyo;
 using namespace Muyo::RenderGraph;
 
-/// Prints, once, the device this binary actually ran on, in the shape the engine suite uses
-/// (AGENTS.md section 4): a green run on a software rasteriser is not evidence about a driver, and a
-/// single-family device does not take the cross-queue path. Both of those are facts about the run, so
-/// the run states them instead of leaving them to be assumed.
+/// Prints the device a fixture actually ran on, in the shape the engine suite uses (AGENTS.md section 4):
+/// a green run on a software rasteriser is not evidence about a driver, and a single-family device does
+/// not take the cross-queue path. Both of those are facts about the run, so the run states them instead
+/// of leaving them to be assumed.
+///
+/// Every device fixture reports here. The first claim prints the opening line; a later claim prints again
+/// only when the selected device moved (#157's mid-run fallback) or the validation scope changed, so a
+/// fixture after a fallback says on its own stderr line that it moved and names both devices instead of
+/// letting the opening claim stand for a run that finished somewhere else.
 void LogTestDevice(VkRenderDevice& device)
 {
-    static bool bLogged = false;
-    if (bLogged) return;
-    bLogged = true;
-
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(device.GetPhysicalDevice(), &properties);
+    const TestSupport::DeviceClaim claim{.deviceName = properties.deviceName,
+                                         .bValidationLayerEnabled = device.IsValidationLayerEnabled(),
+                                         .bDebugMessengerInstalled = device.HasDebugMessenger()};
+    static TestSupport::DeviceClaimLog claimLog;
+    const auto change = claimLog.Observe(claim);
+    if (!change) return;
+
     VkPhysicalDeviceDriverProperties driverProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
     properties2.pNext = &driverProperties;
@@ -67,7 +76,7 @@ void LogTestDevice(VkRenderDevice& device)
                       ? ", compute=" + std::to_string(device.GetComputeQueueFamily()) +
                             " (dedicated compute family present, the COMPUTE segment runs on it)"
                       : " (single queue family, the COMPUTE segment runs on the graphics family)")
-              << std::endl;
+              << TestSupport::FormatDeviceClaimChange(*change, claim) << std::endl;
 }
 
 /// A headless device, its VMA allocator and a clean teardown, all constructed here rather than taken
@@ -82,6 +91,7 @@ struct StandaloneDevice
         device.Initialize({}, {});
         device.CreateDevice({}, {});
         device.CreateCommandPools();
+        LogTestDevice(device);
         allocator.Initalize(&device);
     }
     ~StandaloneDevice()
