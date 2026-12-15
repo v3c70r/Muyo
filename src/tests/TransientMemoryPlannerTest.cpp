@@ -13,11 +13,14 @@ namespace
 /// A buffer-class request. Every buffer shares one class shape, so the only inputs that vary are the
 /// requirements and the interval.
 TransientMemoryRequest BufferRequest(std::string handle, VkDeviceSize size, VkDeviceSize alignment,
-                                     std::size_t firstUse, std::size_t lastUse, uint32_t typeBits = 0xFFu)
+                                     std::size_t firstUse, std::size_t lastUse, uint32_t typeBits = 0xFFu,
+                                     GraphMemoryUsage memoryUsage = GraphMemoryUsage::Unknown)
 {
+    BufferResourceDesc desc{};
+    desc.memoryProperties = memoryUsage;
     TransientMemoryRequest request;
     request.handle = std::move(handle);
-    request.classKey = ClassOf(BufferResourceDesc{}, typeBits);
+    request.classKey = ClassOf(desc, typeBits);
     request.size = size;
     request.alignment = alignment;
     request.memoryTypeBits = typeBits;
@@ -216,6 +219,28 @@ TEST_CASE("TransientMemoryPlanner: resources with disjoint memory types do not s
 
     CHECK(plan.blocks.size() == 2);
     CHECK_FALSE(plan.SharesMemory());
+    CHECK(VerifyTransientMemoryPlan(plan, requests).empty());
+}
+
+TEST_CASE("TransientMemoryPlanner: buffers declaring different memory usage do not share a block",
+          "[TransientMemoryPlanner]")
+{
+    // Same shape and the same allowed memory types, so only the graph memory usage separates them: a
+    // CpuToGpu upload buffer and a GpuOnly target are different contracts even where the device offers
+    // both the same memory types. The class carries the graph-owned usage (#293), so the planner cannot
+    // alias them; an implementation that dropped the field would put both in one block and pass the
+    // intervals-only checks above.
+    CHECK(BufferResourceDesc{}.memoryProperties == GraphMemoryUsage::Unknown);
+    const std::vector<TransientMemoryRequest> requests = {
+        BufferRequest("Upload", 4096, 256, 0, 1, 0b11u, GraphMemoryUsage::CpuToGpu),
+        BufferRequest("Target", 4096, 256, 2, 3, 0b11u, GraphMemoryUsage::GpuOnly),
+    };
+
+    const TransientMemoryPlan plan = PlanTransientMemory(requests);
+
+    REQUIRE(plan.blocks.size() == 2);
+    CHECK_FALSE(plan.SharesMemory());
+    CHECK(plan.blocks[0].classKey.memoryUsage != plan.blocks[1].classKey.memoryUsage);
     CHECK(VerifyTransientMemoryPlan(plan, requests).empty());
 }
 

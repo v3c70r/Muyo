@@ -1048,7 +1048,7 @@ void RenderGraphBuilder::Impl::EnsureRootArena(uint32_t slot)
     if (arena.buffer != VK_NULL_HANDLE) return;
     m_services.resourceAllocator->AllocateBuffer(
         kRootCapacity, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-        VMA_MEMORY_USAGE_CPU_TO_GPU, arena.buffer, arena.allocation);
+        GraphMemoryUsage::CpuToGpu, arena.buffer, arena.allocation);
     arena.mapped = static_cast<std::byte*>(m_services.resourceAllocator->MapMemory(arena.allocation));
     arena.address = m_services.device->GetBufferDeviceAddress(arena.buffer);
 }
@@ -1965,7 +1965,7 @@ void RenderGraphBuilder::Impl::BuildRayTracingPipeline(CompiledRenderGraphNode& 
     {
         sbt = m_services.resourceAllocator->CreateBuffer(
             sbtSize, VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-            VMA_MEMORY_USAGE_CPU_TO_GPU, "SBT_" + logicalNode.name, GraphBufferPool::ShaderBindingTable);
+            GraphMemoryUsage::CpuToGpu, "SBT_" + logicalNode.name, GraphBufferPool::ShaderBindingTable);
     }
     IGraphBuffer* pSBT = sbt.get();
     const VkDeviceAddress sbtAddress = m_services.device->GetBufferDeviceAddress(pSBT->buffer());
@@ -2218,17 +2218,19 @@ void ValidateUseAgainstResource(const std::string& nodeName, const ResourceUse& 
         }
         if (desc.has_value())
         {
-            // A two-value allowlist on purpose. The VMA `AUTO*` modes resolve at allocation time, and this check
-            // runs before anything is allocated - so it cannot know whether VMA would pick host-visible memory.
-            // A buffer whose host visibility the barrier will rely on should say `CPU_TO_GPU`, which puts the
-            // property in the declaration rather than in the allocator's choice.
+            // A two-value allowlist on purpose. The `Auto*` modes resolve at allocation time, and this check
+            // runs before anything is allocated - so it cannot know whether the allocator would pick host-visible
+            // memory. A buffer whose host visibility the barrier will rely on should say `CpuToGpu`, which puts
+            // the property in the declaration rather than in the allocator's choice. This two-value set is the
+            // graph's contract even where an allocator maps another value to host-visible memory.
             const auto& bufferDesc = std::get<BufferResourceDesc>(*desc);
-            if (bufferDesc.memoryProperties != VMA_MEMORY_USAGE_CPU_TO_GPU &&
-                bufferDesc.memoryProperties != VMA_MEMORY_USAGE_CPU_ONLY)
+            if (bufferDesc.memoryProperties != GraphMemoryUsage::CpuToGpu &&
+                bufferDesc.memoryProperties != GraphMemoryUsage::CpuOnly)
             {
                 throw std::runtime_error("Node '" + nodeName + "' declares HOST_WRITE of buffer '" + use.handle +
-                                         "', which was declared with device-only memory. A host write needs "
-                                         "VMA_MEMORY_USAGE_CPU_TO_GPU or CPU_ONLY.");
+                                         "', but its declared memory usage is not one of the graph's host-visible "
+                                         "usages. A host write needs GraphMemoryUsage::CpuToGpu or "
+                                         "GraphMemoryUsage::CpuOnly.");
             }
         }
     }
@@ -2709,6 +2711,9 @@ RenderGraphBuilder::Impl::TransientSlotStorage RenderGraphBuilder::Impl::CreateT
             resource->Adopt(buffer);
             requirements = m_services.resourceAllocator->QueryBufferRequirements(buffer);
             classKey = ClassOf(input.desc, requirements.memoryTypeBits);
+            // TODO(#381): an Auto* memory usage on a transient buffer reaches AllocateAliasingBlock, where
+            // VMA's generic allocation path cannot resolve it and aborts; reject it at declaration or supply
+            // the resource's create info to the block allocation instead.
             storage.buffers.emplace(input.handle, std::move(resource));
         }
         else
@@ -2725,7 +2730,7 @@ RenderGraphBuilder::Impl::TransientSlotStorage RenderGraphBuilder::Impl::CreateT
             classKey = ClassOf(input.desc, requirements.memoryTypeBits);
             // Images have no memory usage in their declaration, and a render target's storage is
             // device-local by definition, so the block's usage is not something the caller chose here.
-            classKey.memoryUsage = VMA_MEMORY_USAGE_GPU_ONLY;
+            classKey.memoryUsage = GraphMemoryUsage::GpuOnly;
             storage.images.emplace(input.handle, std::move(resource));
         }
 

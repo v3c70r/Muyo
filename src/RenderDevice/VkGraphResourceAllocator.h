@@ -24,11 +24,13 @@ public:
     /// @param allocator Allocator that owns the memory.
     /// @param size      Size in bytes.
     /// @param usage     Vulkan buffer usage flags.
-    /// @param memoryUsage Intended memory usage.
+    /// @param memoryUsage Graph memory usage; mapped one-to-one to `VmaMemoryUsage`.
     /// @param name      Debug name; may be empty.
     /// @param pool      Allocation pool.
+    /// @note Aborts via `VK_ASSERT` if the allocation fails.
     VkGraphBuffer(VkRenderDevice& device, VkMemoryAllocator& allocator, size_t size, VkBufferUsageFlags usage,
-                  VmaMemoryUsage memoryUsage, const std::string& name, PoolType pool = PoolType::Default);
+                  RenderGraph::GraphMemoryUsage memoryUsage, const std::string& name,
+                  PoolType pool = PoolType::Default);
     /// Destroy the buffer and its memory.
     ~VkGraphBuffer() override;
 
@@ -51,7 +53,7 @@ public:
     VkBufferUsageFlags GetBufferUsage() const override { return m_usage; }
     /// Returns the memory usage the buffer was created with.
     /// @return The memory usage.
-    VmaMemoryUsage GetMemoryUsage() const override { return m_memoryUsage; }
+    RenderGraph::GraphMemoryUsage GetMemoryUsage() const override { return m_memoryUsage; }
     /// Map the buffer's memory.
     /// @return A host pointer to its storage.
     void* Map() override;
@@ -83,7 +85,7 @@ private:
     size_t m_nSize = 0;                                       ///< Declared size in bytes.
     size_t m_nCapacity = 0;                                   ///< Allocated capacity in bytes.
     VkBufferUsageFlags m_usage = 0;                           ///< Vulkan usage flags.
-    VmaMemoryUsage m_memoryUsage = VMA_MEMORY_USAGE_UNKNOWN;  ///< Memory usage.
+    RenderGraph::GraphMemoryUsage m_memoryUsage = RenderGraph::GraphMemoryUsage::Unknown;  ///< Memory usage.
     PoolType m_pool = PoolType::Default;                      ///< Allocation pool.
     std::string m_name;                                       ///< Debug name.
     void* m_pMapped = nullptr;  ///< The host mapping `Map` returned, or null when unmapped.
@@ -100,11 +102,11 @@ public:
     /// @param device      Device to allocate on and label.
     /// @param allocator   Allocator that owns the memory.
     /// @param imageInfo   Image create info; copied, so the caller's object need not outlive the image.
-    /// @param memoryUsage Intended memory usage, as VMA interprets it.
+    /// @param memoryUsage Graph memory usage; mapped one-to-one to `VmaMemoryUsage`.
     /// @param name        Debug name; may be empty.
-    /// @note Aborts via `VK_ASSERT` if `vkCreateImageView` fails for the view created with the image.
+    /// @note Aborts via `VK_ASSERT` if the memory allocation or `vkCreateImageView` fails.
     VkGraphImage(VkRenderDevice& device, VkMemoryAllocator& allocator, const VkImageCreateInfo& imageInfo,
-                 VmaMemoryUsage memoryUsage, const std::string& name);
+                 RenderGraph::GraphMemoryUsage memoryUsage, const std::string& name);
     /// Destroy the view, the image and its memory.
     ~VkGraphImage() override;
 
@@ -163,6 +165,17 @@ private:
 /// This is where the graph's resources really come from in this repository: one block of code that knows
 /// about VMA, so `muyo_rg` itself does not. A consumer with another memory manager implements
 /// `RenderGraph::IGraphResourceAllocator` instead.
+///
+/// The graph speaks `RenderGraph::GraphMemoryUsage`; this class maps each value one-to-one to the
+/// `VmaMemoryUsage` of the same name (`Unknown` to `VMA_MEMORY_USAGE_UNKNOWN`, `GpuOnly` to
+/// `VMA_MEMORY_USAGE_GPU_ONLY`, and so on through `AutoPreferHost`). The table is in
+/// `docs/RenderGraph.md` ("Memory usage"). The mapping is mechanical rather than a widening of the
+/// graph's contract: the graph still treats only `CpuToGpu` and `CpuOnly` as host-visible, so VMA's
+/// `GPU_TO_CPU` - which does guarantee `HOST_VISIBLE` - is not accepted for a host write or a transient
+/// upload. VMA's `Auto*` modes are accepted only where VMA has the resource's create info, so
+/// `CreateBuffer`, `CreateImage` and `AllocateBuffer` pass them through while `AllocateAliasingBlock` -
+/// generic memory with no create info - is rejected by VMA for an `Auto*` usage; a transient buffer with
+/// an `Auto*` usage therefore aborts at `Build()` rather than failing as a named declaration error (#381).
 class VkGraphResourceAllocator final : public RenderGraph::IGraphResourceAllocator
 {
 public:
@@ -174,21 +187,24 @@ public:
     /// Creates a graph-owned buffer and the memory it owns.
     /// @param size        Buffer size in bytes.
     /// @param usage       Vulkan buffer usage flags.
-    /// @param memoryUsage Intended memory usage, as VMA interprets it.
+    /// @param memoryUsage Graph memory usage; mapped one-to-one to `VmaMemoryUsage`.
     /// @param debugName   Name used for the Vulkan debug label; may be empty.
     /// @param pool        Allocation pool the buffer needs: `GraphBufferPool::ShaderBindingTable` selects the
     ///                   shader-binding-table pool and any other value the default path.
     /// @return A buffer and the memory it owns.
+    /// @note Aborts via `VK_ASSERT` if the allocation fails.
     std::unique_ptr<RenderGraph::IGraphBuffer> CreateBuffer(size_t size, VkBufferUsageFlags usage,
-                                                            VmaMemoryUsage memoryUsage, const std::string& debugName,
+                                                            RenderGraph::GraphMemoryUsage memoryUsage,
+                                                            const std::string& debugName,
                                                             RenderGraph::GraphBufferPool pool) override;
     /// Creates a graph-owned image together with its memory and a 2D view of it.
     /// @param imageInfo   Image create info; copied, so the caller's object need not outlive the image.
-    /// @param memoryUsage Intended memory usage, as VMA interprets it.
+    /// @param memoryUsage Graph memory usage; mapped one-to-one to `VmaMemoryUsage`.
     /// @param debugName   Name used for the Vulkan debug label; may be empty.
     /// @return An image, its memory and its view.
+    /// @note Aborts via `VK_ASSERT` if the allocation or view creation fails.
     std::unique_ptr<RenderGraph::IGraphImage> CreateImage(const VkImageCreateInfo& imageInfo,
-                                                          VmaMemoryUsage memoryUsage,
+                                                          RenderGraph::GraphMemoryUsage memoryUsage,
                                                           const std::string& debugName) override;
     /// Creates a buffer with no memory bound to it, for the graph to bind into an aliasing block itself.
     /// @param size  Buffer size in bytes.
@@ -216,10 +232,14 @@ public:
     /// Allocates memory with no resource bound to it, for the graph to bind aliased resources into.
     /// @param requirements Combined requirements of everything that will alias the block: the largest size and
     ///                    alignment, and the `memoryTypeBits` they share.
-    /// @param memoryUsage  Intended usage of the block, as VMA interprets it.
+    /// @param memoryUsage  Graph memory usage; mapped one-to-one to `VmaMemoryUsage`. VMA's `Auto*` modes
+    ///                     are not valid for a block: VMA requires the resource's create info, which a
+    ///                     block does not have, so they assert in a debug build and fail the allocation
+    ///                     (aborting via `VK_ASSERT`) in a release build (#381).
     /// @return An aliasing block. Free it with `FreeAliasingBlock` once everything bound to it is destroyed.
+    /// @note Aborts via `VK_ASSERT` if `vmaAllocateMemory` fails.
     RenderGraph::GraphMemoryBlock AllocateAliasingBlock(const VkMemoryRequirements& requirements,
-                                                        VmaMemoryUsage memoryUsage) override;
+                                                        RenderGraph::GraphMemoryUsage memoryUsage) override;
     /// Bind a buffer into an aliasing block.
     /// @param buffer The unbound buffer to bind.
     /// @param block  The aliasing block, from `AllocateAliasingBlock`.
@@ -238,11 +258,12 @@ public:
     /// Allocate a buffer and the memory it owns.
     /// @param size        Size in bytes.
     /// @param usage       Vulkan buffer usage flags.
-    /// @param memoryUsage Intended memory usage, as VMA interprets it.
+    /// @param memoryUsage Graph memory usage; mapped one-to-one to `VmaMemoryUsage`.
     /// @param[out] buffer Receives the buffer.
     /// @param[out] memory Receives the block owning its memory.
-    void AllocateBuffer(size_t size, VkBufferUsageFlags usage, VmaMemoryUsage memoryUsage, VkBuffer& buffer,
-                        RenderGraph::GraphMemoryBlock& memory) override;
+    /// @note Aborts via `VK_ASSERT` if the allocation fails.
+    void AllocateBuffer(size_t size, VkBufferUsageFlags usage, RenderGraph::GraphMemoryUsage memoryUsage,
+                        VkBuffer& buffer, RenderGraph::GraphMemoryBlock& memory) override;
     /// Free a buffer and its memory. Both arguments keep their values, which are stale once the call returns.
     /// @param buffer The buffer to destroy.
     /// @param memory The block that owns its memory.

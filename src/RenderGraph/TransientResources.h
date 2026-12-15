@@ -32,7 +32,7 @@ public:
     ///                      a host mapping or has to travel by transfer.
     /// @param allocator     Allocator that created the buffer and owns the block it is bound into.
     /// @param device        Device used for the staging copy and for debug labels.
-    TransientBufferResource(size_t nSize, VkBufferUsageFlags nUsage, VmaMemoryUsage nMemoryUsage,
+    TransientBufferResource(size_t nSize, VkBufferUsageFlags nUsage, GraphMemoryUsage nMemoryUsage,
                             IGraphResourceAllocator& allocator, VkRenderDevice& device)
         : m_nAliasedSize(nSize), m_usage(nUsage), m_memoryUsage(nMemoryUsage), m_allocator(allocator), m_device(device)
     {
@@ -70,7 +70,7 @@ public:
     /// @return The Vulkan usage flags the buffer was created with.
     VkBufferUsageFlags GetBufferUsage() const override { return m_usage; }
     /// @return The declared memory usage.
-    VmaMemoryUsage GetMemoryUsage() const override { return m_memoryUsage; }
+    GraphMemoryUsage GetMemoryUsage() const override { return m_memoryUsage; }
     /// @return `ResourceKind::BUFFER`.
     ResourceKind GetResourceKind() const override { return ResourceKind::BUFFER; }
     /// @return `VK_OBJECT_TYPE_BUFFER`.
@@ -124,8 +124,9 @@ public:
         if (pData == nullptr || size == 0) return;
 
         // Host-visible storage is written through the block's mapping, which is the only mapping an
-        // aliased buffer has.
-        if (m_memoryUsage == VMA_MEMORY_USAGE_CPU_TO_GPU || m_memoryUsage == VMA_MEMORY_USAGE_CPU_ONLY)
+        // aliased buffer has. The graph's host-visible promise is CpuToGpu/CpuOnly (GraphMemoryUsage), so
+        // no other value takes this path even when an allocator maps it to host-visible memory.
+        if (m_memoryUsage == GraphMemoryUsage::CpuToGpu || m_memoryUsage == GraphMemoryUsage::CpuOnly)
         {
             std::memcpy(Map(), pData, size);
             Unmap();
@@ -143,7 +144,7 @@ public:
 
         VkBuffer stagingBuffer = VK_NULL_HANDLE;
         GraphMemoryBlock stagingMemory{};
-        m_allocator.AllocateBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, stagingBuffer,
+        m_allocator.AllocateBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, GraphMemoryUsage::CpuToGpu, stagingBuffer,
                                    stagingMemory);
         void* pMappedMemory = m_allocator.MapMemory(stagingMemory);
         std::memcpy(pMappedMemory, pData, size);
@@ -198,7 +199,7 @@ private:
     /// The declared usage flags.
     VkBufferUsageFlags m_usage = 0;
     /// The declared memory usage.
-    VmaMemoryUsage m_memoryUsage = VMA_MEMORY_USAGE_UNKNOWN;
+    GraphMemoryUsage m_memoryUsage = GraphMemoryUsage::Unknown;
     /// Allocator that created the buffer and owns the block.
     IGraphResourceAllocator& m_allocator;
     /// Device used for staging uploads and debug labels.

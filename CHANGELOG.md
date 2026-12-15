@@ -123,6 +123,19 @@ commit that deprecated it (#87).
   needs the same change. Its `ResolveResource`/`GetResource` reads compile unchanged without casts. A
   caller that passed a `const IGraphResource*` to `ImportResource` passes the mutable object it owns
   instead.
+- **Breaking: the graph's public interface no longer names VMA.** `BufferResourceDesc::memoryProperties`,
+  `IGraphBuffer::GetMemoryUsage`, `IGraphResourceAllocator` (`CreateBuffer`, `CreateImage`,
+  `AllocateAliasingBlock` and `AllocateBuffer`) and `TransientMemoryClass::memoryUsage` take and return
+  the graph-owned `RenderGraph::GraphMemoryUsage`, whose values map one-to-one to `VmaMemoryUsage` in
+  `VkGraphResourceAllocator`; the table is in `docs/RenderGraph.md` ("Memory usage"). A graph declaration
+  that spells `VMA_MEMORY_USAGE_*` switches to the matching `GraphMemoryUsage` value; a custom allocator
+  no longer includes `vk_mem_alloc.h`, and the graph's public headers compile without it. `VkGraphBuffer`
+  and `VkGraphImage` take the same graph-owned enum in `muyo_device`. The first-party consumers
+  `muyo-llm` and `muyo-renderer` (`helloVulkan`) have to move when they adopt this revision; the
+  narrow-interface guarantee row in `docs/Consumers.md` now names the VMA-free graph surface (#293). The
+  graph's host-visible promise stays the two-value set `CpuToGpu`/`CpuOnly`: `GpuToCpu` and `CpuCopy` map
+  one-to-one to VMA modes but are not accepted for `HOST_WRITE` or transient uploads, even though VMA's
+  `GPU_TO_CPU` guarantees `HOST_VISIBLE`.
 - **The API reference is generated with Doxygen 1.18.0.** The pin moves from the Ubuntu 24.04 package
   (1.9.8) to the official 1.18.0 Linux binary, fixed by URL and sha256 in both workflows. Symbol names
   in prose become links; no documented text changes. Reference anchors are normalised to a flat

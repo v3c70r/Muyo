@@ -3,7 +3,6 @@
 /// @brief What a build decided about transient memory: the blocks, the slots bound into them and the two byte
 ///        totals (RenderGraph).
 
-#include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
 #include <cstddef>
@@ -12,6 +11,7 @@
 #include <vector>
 
 #include "RenderGraphResourceHandle.h"
+#include "RenderGraphResources.h"
 
 namespace Muyo::RenderGraph
 {
@@ -34,11 +34,11 @@ namespace Muyo::RenderGraph
 ///
 /// One field is not shape and belongs here anyway: `memoryTypeBits`. Two resources whose allowed memory
 /// types are disjoint cannot share memory whatever their shape, and the case is reachable rather than
-/// theoretical - a buffer created `CPU_ONLY` and one created `GPU_ONLY` have disjoint type sets on a
-/// discrete device, and both are ordinary. Carrying the bits in the class keeps the planner total: such
-/// a pair lands in two blocks instead of producing a plan the allocator cannot satisfy, and the
-/// intersection check inside the planner becomes the safety net for a caller that built the class by
-/// hand rather than the mechanism for telling them apart.
+/// theoretical - a buffer created `GraphMemoryUsage::CpuOnly` and one created `GraphMemoryUsage::GpuOnly`
+/// have disjoint type sets on a discrete device, and both are ordinary. Carrying the bits in the class
+/// keeps the planner total: such a pair lands in two blocks instead of producing a plan the allocator
+/// cannot satisfy, and the intersection check inside the planner becomes the safety net for a caller that
+/// built the class by hand rather than the mechanism for telling them apart.
 struct TransientMemoryClass
 {
     /// Pixel format, for images. Unused for buffers.
@@ -56,7 +56,7 @@ struct TransientMemoryClass
     /// The memory usage its block will be allocated with. A block is one allocation, so everything in it
     /// is created with one usage - and two resources asking for different usages are asking for different
     /// contracts even when the device offers them the same memory types.
-    VmaMemoryUsage memoryUsage = VMA_MEMORY_USAGE_UNKNOWN;
+    GraphMemoryUsage memoryUsage = GraphMemoryUsage::Unknown;
     /// True for images, false for buffers. The discriminator: a buffer's other fields are all defaults.
     bool isImage = false;
 

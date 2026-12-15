@@ -3,7 +3,6 @@
 /// @brief The allocator interface the graph owns and the device implements: graph buffers, images,
 ///        acceleration structures and aliasing memory blocks (RenderGraph).
 
-#include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
 #include <cstddef>
@@ -65,16 +64,64 @@ inline VkImageUsageFlags EffectiveImageUsageFlags(VkPhysicalDevice physicalDevic
 /// An opaque handle to memory the injected allocator owns.
 ///
 /// The graph plans aliasing - which resources share a block and at what offsets - but it does not own the
-/// memory. A block therefore crosses the boundary as this handle rather than as a VMA type, and the concrete
-/// allocator is the only thing that interprets `pImpl`. The rest of `IGraphResourceAllocator` still speaks
-/// `VmaMemoryUsage`, so an implementation does include `vk_mem_alloc.h` today; the block handle keeps the
-/// *allocation* opaque while that VMA vocabulary remains part of the stated surface.
+/// memory. A block therefore crosses the boundary as this handle rather than as an allocator type, and the
+/// concrete allocator is the only thing that interprets `pImpl`. Together with `GraphMemoryUsage`, this
+/// keeps `IGraphResourceAllocator` implementable without including an allocator header such as
+/// `vk_mem_alloc.h` (#293).
 struct GraphMemoryBlock
 {
     void* pImpl = nullptr;  ///< Allocator-private identity; null means "no block".
     /// Reports whether this handle names no block.
     /// @return True when this handle names no block.
     bool IsNull() const { return pImpl == nullptr; }
+};
+
+/// The kind of memory a graph resource or aliasing block is allocated from.
+///
+/// A graph-owned vocabulary rather than VMA's memory-usage enum, so the graph's public headers can be
+/// included and `IGraphResourceAllocator` implemented without `vk_mem_alloc.h` (#293). The VMA-backed
+/// `VkGraphResourceAllocator` maps each value one-to-one to the VMA usage of the same name; the table is
+/// in `docs/RenderGraph.md` ("Memory usage"). A custom allocator decides what each value means for its
+/// own memory manager. The values are:
+///
+/// - `Unknown`: no intended usage; the allocator chooses from the rest of the declaration.
+/// - `GpuOnly`: device-local memory, not intended to be mapped by the host.
+/// - `CpuOnly`: host-visible, host-coherent memory; one of the graph's two host-visible usages.
+/// - `CpuToGpu`: host-visible memory preferring device-local; the graph's other host-visible usage.
+/// - `GpuToCpu`: memory intended for host reads, preferring host-cached; not one of the graph's
+///   host-visible usages.
+/// - `CpuCopy`: memory intended for copies, not preferring device-local; not one of the graph's
+///   host-visible usages.
+/// - `GpuLazilyAllocated`: lazily allocated device memory for transient attachments.
+/// - `Auto`: the allocator picks the best memory type for the resource.
+/// - `AutoPreferDevice`: like `Auto`, preferring device-local memory.
+/// - `AutoPreferHost`: like `Auto`, preferring host-visible memory; not a host-visibility promise.
+///
+/// `Unknown` is the default when a declaration states no usage. The graph's host-visible promise is the
+/// two-value set `CpuToGpu` and `CpuOnly`: a `ResourceIOType::HOST_WRITE` on a declared buffer with any
+/// other value is rejected when the node is added (throwing `std::runtime_error`), and a transient buffer
+/// with no `TRANSFER_DST` usage bit throws from `SetData()` unless its usage is one of those two. No other
+/// value carries that promise regardless of what an allocator maps it to: the VMA-backed allocator maps
+/// `GpuToCpu` to a mode that guarantees `HOST_VISIBLE` memory and `CpuCopy` to one that does not prefer
+/// device-local memory, yet the graph still does not treat either as host-visible.
+///
+/// Failure modes belong to the allocator implementation. The VMA-backed allocator aborts via `VK_ASSERT`
+/// when an allocation fails; `GpuLazilyAllocated` needs a lazily allocated memory type to exist on the
+/// device, and VMA's `Auto*` modes are accepted only where the allocator has the resource's create info -
+/// a transient buffer reaches `AllocateAliasingBlock` and aborts inside VMA instead of failing as a named
+/// declaration error (#381).
+enum class GraphMemoryUsage : uint8_t
+{
+    Unknown,             ///< No intended usage; the allocator chooses from the rest of the declaration.
+    GpuOnly,             ///< Device-local memory, not intended to be mapped by the host.
+    CpuOnly,             ///< Host-visible, host-coherent memory; one of the graph's two host-visible usages.
+    CpuToGpu,            ///< Host-visible memory preferring device-local; the graph's other host-visible usage.
+    GpuToCpu,            ///< Memory intended for host reads, preferring host-cached; not graph host-visible.
+    CpuCopy,             ///< Memory intended for copies, not preferring device-local; not graph host-visible.
+    GpuLazilyAllocated,  ///< Lazily allocated device memory for transient attachments.
+    Auto,                ///< The allocator picks the best memory type for the resource.
+    AutoPreferDevice,    ///< Like `Auto`, preferring device-local memory.
+    AutoPreferHost,      ///< Like `Auto`, preferring host-visible memory; not a host-visibility promise.
 };
 
 /// The one thing every resource answers: what kind of Vulkan object it is.
@@ -122,7 +169,7 @@ public:
     virtual VkBufferUsageFlags GetBufferUsage() const = 0;
     /// The memory usage the buffer was created with.
     /// @return The memory usage the buffer was created with.
-    virtual VmaMemoryUsage GetMemoryUsage() const = 0;
+    virtual GraphMemoryUsage GetMemoryUsage() const = 0;
     /// Map this resource's memory on the host.
     /// @return A host pointer to the start of its storage, or nullptr when it has none.
     virtual void* Map() = 0;
@@ -219,19 +266,19 @@ public:
     /// Create a buffer and the memory it owns.
     /// @param size        Buffer size in bytes.
     /// @param usage       Vulkan buffer usage flags.
-    /// @param memoryUsage Intended memory usage.
+    /// @param memoryUsage Intended memory usage (`GraphMemoryUsage`).
     /// @param debugName   Name used for the Vulkan debug label; may be empty.
     /// @param pool        Allocation pool the buffer needs.
     /// @return The buffer, owned by the caller.
     virtual std::unique_ptr<IGraphBuffer> CreateBuffer(size_t size, VkBufferUsageFlags usage,
-                                                       VmaMemoryUsage memoryUsage, const std::string& debugName,
+                                                       GraphMemoryUsage memoryUsage, const std::string& debugName,
                                                        GraphBufferPool pool = GraphBufferPool::Default) = 0;
     /// Create an image and the memory it owns.
     /// @param imageInfo   Image create info, without a memory binding.
-    /// @param memoryUsage Intended memory usage.
+    /// @param memoryUsage Intended memory usage (`GraphMemoryUsage`).
     /// @param debugName   Name used for the Vulkan debug label; may be empty.
     /// @return The image, owned by the caller.
-    virtual std::unique_ptr<IGraphImage> CreateImage(const VkImageCreateInfo& imageInfo, VmaMemoryUsage memoryUsage,
+    virtual std::unique_ptr<IGraphImage> CreateImage(const VkImageCreateInfo& imageInfo, GraphMemoryUsage memoryUsage,
                                                      const std::string& debugName) = 0;
 
     // ── Aliasing ─────────────────────────────────────────────────────────────
@@ -260,10 +307,10 @@ public:
     virtual VkMemoryRequirements QueryImageRequirements(VkImage image) const = 0;
     /// Allocate memory with no resource bound to it.
     /// @param requirements Combined requirements of everything that will alias this block.
-    /// @param memoryUsage  Intended usage of the block.
+    /// @param memoryUsage  Intended usage of the block (`GraphMemoryUsage`).
     /// @return The block. Free it with `FreeAliasingBlock` once everything bound to it is destroyed.
     virtual GraphMemoryBlock AllocateAliasingBlock(const VkMemoryRequirements& requirements,
-                                                   VmaMemoryUsage memoryUsage) = 0;
+                                                   GraphMemoryUsage memoryUsage) = 0;
     /// Bind an already-created buffer to a byte offset of an aliasing block.
     /// @param buffer Buffer to bind.
     /// @param block  The block.
@@ -282,10 +329,10 @@ public:
     /// Allocate a buffer and the memory it owns, through out-parameters.
     /// @param size        Size in bytes.
     /// @param usage       Vulkan buffer usage flags.
-    /// @param memoryUsage Intended memory usage.
+    /// @param memoryUsage Intended memory usage (`GraphMemoryUsage`).
     /// @param[out] buffer Receives the buffer.
     /// @param[out] memory Receives the block owning its memory.
-    virtual void AllocateBuffer(size_t size, VkBufferUsageFlags usage, VmaMemoryUsage memoryUsage, VkBuffer& buffer,
+    virtual void AllocateBuffer(size_t size, VkBufferUsageFlags usage, GraphMemoryUsage memoryUsage, VkBuffer& buffer,
                                 GraphMemoryBlock& memory) = 0;
     /// Free a buffer and its memory.
     /// @param[in,out] buffer Buffer to destroy; left as a destroyed handle on return.

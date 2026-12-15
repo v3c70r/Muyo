@@ -309,11 +309,12 @@ target_include_directories(muyo_device SYSTEM PUBLIC
     $<BUILD_INTERFACE:${vma_SOURCE_DIR}/include>)
 
 
-# RenderGraphResourceDesc.h uses VmaMemoryUsage in a public struct, so VMA is part of muyo_rg's
-# stated public interface whether or not that is desirable - a consumer cannot compile the surface
-# without it. Removing the VMA vocabulary is #293; until then VMA has to be reachable, and
-# docs/RenderGraph.md says so under "Public surface".
-target_include_directories(muyo_rg SYSTEM PUBLIC $<BUILD_INTERFACE:${vma_SOURCE_DIR}/include>)
+# VMA is not part of `muyo_rg`'s own interface: the graph's public headers speak the graph-owned
+# `GraphMemoryUsage`, and allocation is injected as `RenderGraph::IGraphResourceAllocator` (#293). The
+# VMA-backed implementation lives in `muyo_device`, which names VMA in its own headers and exports the
+# include path; a consumer that implements its own allocator compiles the graph surface without
+# `vk_mem_alloc.h`, and `docs/RenderGraph.md` ("Public surface") says so. The `vma_free_header_probe`
+# target at the end of this file enforces it at build time.
 
 # The graph's own headers include each other by bare name, so `src/RenderGraph` is part of its interface,
 # and `src` is what makes `RenderGraph/...` resolvable to a consumer that links the target. The generated
@@ -448,8 +449,10 @@ if(MUYO_RG_INSTALL)
             LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
             RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 
-    # VMA and SPIRV-Reflect are part of `muyo_device`'s public interface (the graph's public headers name
-    # `VmaMemoryUsage` and `SpvReflectShaderModule`), so the package ships both as exported targets rather
+    # SPIRV-Reflect is part of both modules' public interfaces (`ShaderReflectionFetcher.h` and
+    # `ShaderAsset` name `SpvReflectShaderModule`), and VMA is part of `muyo_device`'s
+    # (`VkMemoryAllocator` and `VkGraphResourceAllocator` speak `VmaMemoryUsage` and `VmaAllocation`; the
+    # graph's own headers stopped naming it in #293). The package ships both as exported targets rather
     # than making the consumer find a copy of either. Vulkan is the one dependency left to the consumer,
     # and `muyo_rgConfig.cmake` reports it at configure time.
     install(TARGETS SPIRV-Reflect EXPORT muyo_rgTargets
@@ -639,5 +642,25 @@ if(Python3_Interpreter_FOUND)
     muyo_enable_deprecation_errors(doc_examples)
     add_dependencies(tests doc_examples)
 endif()
+
+# ── VMA-free public graph headers (#293) ─────────────────────────────────────
+# The graph's public headers must not pull in `vk_mem_alloc.h`: a consumer implements
+# `IGraphResourceAllocator` without VMA, and the interface speaks the graph-owned `GraphMemoryUsage`.
+# This compile-only probe includes every public graph header with a shadowing `vk_mem_alloc.h` that
+# `#error`s, so a VMA include returning to the surface fails the build instead of being caught only by a
+# manual check. `tests` and `rg_tests` depend on it, so it is compiled wherever either test binary is,
+# including every CI test configuration. The shadow header is generated in the build tree, so no source
+# file is named `vk_mem_alloc.h`. The target is an OBJECT library linked to `muyo_rg` for its usage
+# requirements only: it has no link step, and `BEFORE` makes the shadow win over the real VMA include
+# directory `muyo_device` exports for its own headers.
+set(MUYO_VMA_FREE_PROBE_INCLUDE_DIR "${CMAKE_BINARY_DIR}/vma-free-header-probe")
+file(MAKE_DIRECTORY "${MUYO_VMA_FREE_PROBE_INCLUDE_DIR}")
+file(WRITE "${MUYO_VMA_FREE_PROBE_INCLUDE_DIR}/vk_mem_alloc.h"
+     "#error \"muyo_rg public headers must not include vk_mem_alloc.h (#293)\"\n")
+add_library(vma_free_header_probe OBJECT src/tests/VmaFreeHeaderProbe.cpp)
+target_include_directories(vma_free_header_probe BEFORE PRIVATE "${MUYO_VMA_FREE_PROBE_INCLUDE_DIR}")
+target_link_libraries(vma_free_header_probe PRIVATE muyo_rg)
+muyo_enable_deprecation_errors(vma_free_header_probe)
+add_dependencies(tests rg_tests vma_free_header_probe)
 
 endif() # MUYO_TOP_LEVEL: tests and docs check
