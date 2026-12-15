@@ -171,9 +171,4 @@ private:
         VK_NULL_HANDLE;  // VkPhysicalDeviceAccelerationStructurePropertiesKHR::minAccelerationStructureScratchOffsetAlignment
 };
 
-/// Returns the process-wide allocator.
-/// @return The process-wide allocator used by the engine's resources. A library client that owns a
-///         `VkRenderDevice` should construct and inject its own `VkMemoryAllocator` instead.
-VkMemoryAllocator *GetMemoryAllocator();
-
 }  // namespace Muyo

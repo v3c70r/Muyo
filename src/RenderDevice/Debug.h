@@ -49,25 +49,10 @@ const char* GetValidationExtensionName();
 /// to `Initialize` and calls `InitializeDebugMessenger()`; `muyo_debug`'s `InitializeDeviceWithValidation` wraps them.
 const char* GetValidationLayerName();
 
-/// Names a Vulkan object on the process-wide device singleton.
+/// Names a Vulkan object on the supplied device.
 ///
-/// **Singleton-only.** This overload resolves `GetRenderDevice()` for both the device and the instance,
-/// so it names the object on whatever device the process-wide singleton happens to be. It exists for
-/// the engine's own resource classes, which use the singleton throughout. A library client - or any
-/// caller that owns a `VkRenderDevice` - must use the explicit overload below instead; the debug-marker
-/// path deliberately does not use this one (#274).
-/// @param objectHandle The object's handle reinterpreted as `uint64_t`; must belong to the singleton.
-/// @param objectType The object's `VkObjectType`.
-/// @param sName The name to attach.
-/// @return The Vulkan result, or `VK_ERROR_EXTENSION_NOT_PRESENT` when the instance has no
-///         `vkSetDebugUtilsObjectNameEXT`.
-VkResult setDebugUtilsObjectName(uint64_t objectHandle, VkObjectType objectType, const std::string& sName);
-
-/// Names a Vulkan object on an explicitly supplied device.
-///
-/// Used by `VkRenderDevice::CreateDevice` so a device created by a library client names its objects on
-/// its own instance rather than on the process-wide singleton. A caller that already has a device handle
-/// should prefer this form.
+/// Both handles are explicit, so a process with several devices names an object on the device that owns
+/// it. `VkRenderDevice::CreateDevice` and the device's resource classes use this form (#274).
 /// @param device Device that owns the object.
 /// @param instance The device's instance.
 /// @param objectHandle The object's handle reinterpreted as `uint64_t`.
@@ -81,9 +66,8 @@ VkResult setDebugUtilsObjectName(VkDevice device, VkInstance instance, uint64_t 
 /// Begins a debug-utils label on a queue. Does nothing when the device has no
 /// `vkQueueBeginDebugUtilsLabelEXT` entry point.
 ///
-/// The owning device is a parameter rather than a lookup: a client-constructed `VkRenderDevice` owns a
-/// device the process-wide singleton does not know about, and resolving the singleton here labelled the
-/// wrong device (or nothing, before the singleton was initialized) (#274).
+/// The owning device is a parameter rather than a lookup: a caller can own a device the device layer did
+/// not create, and a process can hold more than one device (#274).
 /// @param device Device that owns @p queue.
 /// @param queue Queue to label.
 /// @param name Label text; consumed by the call.

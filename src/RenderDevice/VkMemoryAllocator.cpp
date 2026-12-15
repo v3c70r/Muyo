@@ -194,9 +194,9 @@ void VkMemoryAllocator::CreateUnboundBuffer(VkDeviceSize nSize, VkBufferUsageFla
     bufferInfo.usage = nBufferUsageFlags;
     bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
-    // The device comes from VMA rather than from the engine's global accessor: this file owns the
-    // allocator, and a buffer created on a device the allocator does not use is the wrong kind of
-    // failure to debug.
+    // The device comes from the allocator itself rather than from a caller-supplied handle: this file
+    // owns the allocator, and a buffer created on a device the allocator does not use is the wrong kind
+    // of failure to debug.
     VmaAllocatorInfo allocatorInfo = {};
     vmaGetAllocatorInfo(m_allocator, &allocatorInfo);
     VK_ASSERT(vkCreateBuffer(allocatorInfo.device, &bufferInfo, nullptr, &buffer));
@@ -226,8 +226,5 @@ VkMemoryRequirements VkMemoryAllocator::QueryImageRequirements(VkImage image) co
     vkGetImageMemoryRequirements(allocatorInfo.device, image, &requirements);
     return requirements;
 }
-
-static VkMemoryAllocator allocator;
-VkMemoryAllocator* GetMemoryAllocator() { return &allocator; }
 
 }  // namespace Muyo

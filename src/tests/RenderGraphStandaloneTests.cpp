@@ -84,7 +84,7 @@ void LogTestDevice(VkRenderDevice& device)
 }
 
 /// A headless device, its VMA allocator and a clean teardown, all constructed here rather than taken
-/// from the engine's globals.
+/// from any process-wide state.
 struct StandaloneDevice
 {
     VkRenderDevice device;
@@ -114,7 +114,8 @@ struct StandaloneDevice
 ///
 /// The host opts in to validation (#58) through `muyo_device`'s own hooks, so a validation ERROR aborts
 /// the run in every build configuration. That is what makes "validation-clean" a property of the run
-/// rather than a claim about stderr, and it needs no engine header, no engine global and no `muyo` link.
+/// rather than a claim about stderr, and it needs no engine header, no process-wide device and no `muyo`
+/// link.
 ///
 /// It deliberately does **not** construct a `VkMemoryAllocator`: in a ray-tracing build that class
 /// creates its SBT/BVH pools during initialization, and those pools name ray-tracing usage bits that
@@ -286,6 +287,49 @@ TEST_CASE("RenderGraph standalone: FreeBuffer leaves the buffer and memory block
     allocator.FreeBuffer(buffer, memory);
     CHECK(memory.IsNull());
     CHECK(buffer == VK_NULL_HANDLE);
+}
+
+TEST_CASE("RenderDevice: two devices and their allocators coexist", "[RenderDevice][Standalone]")
+{
+    // The device layer has no process-wide device or allocator, so two independently constructed devices
+    // and their own VMA allocators must be able to allocate and map memory in the same process (#324).
+    StandaloneDevice first;
+    StandaloneDevice second;
+    REQUIRE(first.device.GetDevice() != VK_NULL_HANDLE);
+    REQUIRE(second.device.GetDevice() != VK_NULL_HANDLE);
+    CHECK(first.device.GetDevice() != second.device.GetDevice());
+
+    VkGraphResourceAllocator firstAllocator(first.device, first.allocator);
+    VkGraphResourceAllocator secondAllocator(second.device, second.allocator);
+
+    VkBuffer firstBuffer = VK_NULL_HANDLE;
+    GraphMemoryBlock firstMemory;
+    VkBuffer secondBuffer = VK_NULL_HANDLE;
+    GraphMemoryBlock secondMemory;
+    firstAllocator.AllocateBuffer(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GraphMemoryUsage::CpuToGpu, firstBuffer,
+                                  firstMemory);
+    secondAllocator.AllocateBuffer(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GraphMemoryUsage::CpuToGpu, secondBuffer,
+                                   secondMemory);
+    REQUIRE(firstBuffer != VK_NULL_HANDLE);
+    REQUIRE(secondBuffer != VK_NULL_HANDLE);
+    REQUIRE_FALSE(firstMemory.IsNull());
+    REQUIRE_FALSE(secondMemory.IsNull());
+
+    void* pFirst = firstAllocator.MapMemory(firstMemory, 0);
+    void* pSecond = secondAllocator.MapMemory(secondMemory, 0);
+    REQUIRE(pFirst != nullptr);
+    REQUIRE(pSecond != nullptr);
+    const uint32_t firstValue = 0x11111111u;
+    const uint32_t secondValue = 0x22222222u;
+    std::memcpy(pFirst, &firstValue, sizeof(firstValue));
+    std::memcpy(pSecond, &secondValue, sizeof(secondValue));
+    CHECK(*static_cast<const uint32_t*>(pFirst) == firstValue);
+    CHECK(*static_cast<const uint32_t*>(pSecond) == secondValue);
+    firstAllocator.UnmapMemory(firstMemory);
+    secondAllocator.UnmapMemory(secondMemory);
+
+    firstAllocator.FreeBuffer(firstBuffer, firstMemory);
+    secondAllocator.FreeBuffer(secondBuffer, secondMemory);
 }
 
 namespace

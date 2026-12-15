@@ -289,14 +289,4 @@ private:
     VkRenderDevice& m_device;        ///< Device resources are created on.
     VkMemoryAllocator& m_allocator;  ///< Allocator that owns the memory.
 };
-
-/// Create the device's graph resource allocator for `device`.
-///
-/// The convenience the graph's `RenderGraphBuilder(VkRenderDevice*)` constructor and the in-tree hosts
-/// use. A consumer that keeps its own `VkMemoryAllocator` should construct `VkGraphResourceAllocator`
-/// directly instead. Its memory comes from the allocator `GetMemoryAllocator` returns.
-/// @param device Device to allocate on.
-/// @return The allocator, owned by the caller.
-/// @throws std::runtime_error if `device` is null.
-std::unique_ptr<RenderGraph::IGraphResourceAllocator> CreateVkGraphResourceAllocator(VkRenderDevice* device);
 }  // namespace Muyo

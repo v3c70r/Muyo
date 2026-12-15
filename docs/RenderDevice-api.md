@@ -19,7 +19,7 @@ Coverage is enforced: `docs/check_api_coverage.py` fails the build when a public
 | [`VkExtFuncsLoader.h`](#vkextfuncsloader8h) | The `VkExt` entry points for acceleration structures, ray tracing, `VK_EXT_descriptor_heap` and `VK_EXT_custom_border_color`, and the functions that resolve them (device layer). |
 | [`VkGraphResourceAllocator.h`](#vkgraphresourceallocator8h) | The VMA-backed graph resources and the allocator that creates them (device layer). |
 | [`VkMemoryAllocator.h`](#vkmemoryallocator8h) | The VMA allocator wrapper, its allocation pools and the aliasing primitives (device layer). |
-| [`VkRenderDevice.h`](#vkrenderdevice8h) | The Vulkan 1.4 instance, logical device, queues, command pools and submission helpers behind `VkRenderDevice`, its process-wide singleton, and the extension and layer lookup helpers (device layer). |
+| [`VkRenderDevice.h`](#vkrenderdevice8h) | The Vulkan 1.4 instance, logical device, queues, command pools and submission helpers behind `VkRenderDevice`, and the extension and layer lookup helpers (device layer). |
 
 <a id="debug8h"></a>
 ## `Debug.h`
@@ -662,7 +662,7 @@ Wraps a `VmaAllocator` and, when the library is built with ray tracing, the shad
 <a id="vkrenderdevice8h"></a>
 ## `VkRenderDevice.h`
 
-The Vulkan 1.4 instance, logical device, queues, command pools and submission helpers behind `VkRenderDevice`, its process-wide singleton, and the extension and layer lookup helpers (device layer).
+The Vulkan 1.4 instance, logical device, queues, command pools and submission helpers behind `VkRenderDevice`, and the extension and layer lookup helpers (device layer).
 
 <a id="classmuyo11vkrenderdevice"></a>
 ### `class Muyo::VkRenderDevice`
@@ -673,7 +673,7 @@ Owns the Vulkan instance, the logical device with its queues and command pools, 
 
 Nothing is appended to what the host asks for: validation is enabled only when [Initialize](#classmuyo11vkrenderdevice1a588afd93cebdc0c2802b64bd4310e102) is given `VK_LAYER_KHRONOS_validation`, and a debug messenger exists only after the host calls [InitializeDebugMessenger](#classmuyo11vkrenderdevice1a39894fd5924d9a2133a0989abacec756) (#58).
 
-[GetRenderDevice()](RenderGraph-api.md#namespacemuyo1ad8261c5e63357faeb7661977e00ba388) returns one process-wide instance of this class. A library client that needs more than one device, or wants to own its lifetime, constructs its own; the class has no static members.
+The caller constructs and owns every device: there is no process-wide instance and no static state, so two devices can coexist in one process.
 
 Teardown reverses creation: [DestroyCommandPools](#classmuyo11vkrenderdevice1a96a7455709444507e2adb7708a34e29e), then [DestroyDevice](#classmuyo11vkrenderdevice1a9ab658981ad36dc6b1d91508aa215ced), then [Unintialize](#classmuyo11vkrenderdevice1a2a1f160bc8e1be89cad5de3e41f4652e).
 

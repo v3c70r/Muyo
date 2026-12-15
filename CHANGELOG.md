@@ -177,7 +177,8 @@ commit that deprecated it (#87).
   and the `GetMemoryAllocator()` lookup are gone (#272, #285).
 - **Breaking: `CreateShaderModule` and the debug-marker helpers take the owning `VkDevice`.** Call sites
   pass the device they already use. The convenience `setDebugUtilsObjectName(objectHandle, ...)` overload
-  remains, documented as singleton-only (#274, #276, #291).
+  was documented as singleton-only and is removed with the process-wide device in #324 (#274, #276,
+  #291).
 - **The legacy renderer path is gone.** `helloVulkan`'s frame is graph nodes, and `RenderPassManager`, the
   recorded-only legacy passes and `src/RenderPasses/` are deleted (#20, #51, #257–#264).
 - **The public surface and the error-reporting contract are stated.** Seventeen headers under
@@ -196,6 +197,18 @@ commit that deprecated it (#87).
 
 ### Removed
 
+- **Breaking: the process-wide device and allocator globals, and the convenience APIs built on them.**
+  `muyo_device` no longer has a process-wide `VkRenderDevice` or `VkMemoryAllocator`: `GetRenderDevice()`
+  and `GetMemoryAllocator()` are removed, along with the singleton-only
+  `setDebugUtilsObjectName(uint64_t, VkObjectType, const std::string&)` overload,
+  `CreateVkGraphResourceAllocator(VkRenderDevice*)`, and `RenderGraphBuilder(VkRenderDevice*, uint32_t)`.
+  A caller constructs and owns its device and `VkMemoryAllocator`, passes both to
+  `VkGraphResourceAllocator(device, allocator)`, uses
+  `RenderGraphBuilder(const RenderGraphServices&, uint32_t)`, and names objects through
+  `setDebugUtilsObjectName(device, instance, handle, type, name)`. The device/allocator injection
+  guarantee is unchanged; `muyo-llm` and `muyo-renderer` still use the removed spellings, so their
+  migration is the consumer follow-up #383 and the `docs/Consumers.md` row is a gap until then
+  (#324).
 - **Breaking: the engine resource model from the graph's public surface.** `muyo_rg` no longer subclasses
   `BufferResource` / `ImageResource`, `dynamic_cast`s to them, or reaches `GetMemoryAllocator()` and
   `GetRenderResourceManager()`. See the `Changed` entry (#272, #285).

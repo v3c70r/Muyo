@@ -182,14 +182,6 @@ void DebugUtilsMessenger::Uninitialize(const VkInstance& instance)
 
 // Debug Utils markers
 // // Call add callback by query the extension
-VkResult setDebugUtilsObjectName(uint64_t objectHandle, VkObjectType objectType, const std::string& sName)
-{
-    // Singleton-only convenience: documented as such in Debug.h. Engine resource classes reach it; no
-    // marker function does, because a client owns a device the singleton may not know (#274).
-    return setDebugUtilsObjectName(GetRenderDevice()->GetDevice(), GetRenderDevice()->GetInstance(), objectHandle,
-                                   objectType, sName);
-}
-
 VkResult setDebugUtilsObjectName(VkDevice device, VkInstance instance, uint64_t objectHandle, VkObjectType objectType,
                                  const std::string& sName)
 {
@@ -217,8 +209,8 @@ void beginMarker(VkDevice device, VkQueue queue, std::string&& name, uint64_t)
 
     // Note: the function pointer is re-resolved on every call. Caching it in a static binds it to
     // the device that happened to be current the first time and goes stale if the device is
-    // recreated (which tests do per case). Resolving it from the caller's device keeps a
-    // client-constructed VkRenderDevice off the process-wide singleton (#274).
+    // recreated (which tests do per case). Resolving it from the caller's device keeps each device
+    // independent of any other device in the process (#274).
     auto func = (PFN_vkQueueBeginDebugUtilsLabelEXT)vkGetDeviceProcAddr(device, "vkQueueBeginDebugUtilsLabelEXT");
     if (func != nullptr) func(queue, &labelInfo);
 }

@@ -159,8 +159,9 @@ one. The device headers are under `include/RenderDevice/`. The installed set is 
 `CMakeLists.txt` only does `find_package(muyo_rg 0.1 REQUIRED)` and links `Muyo::muyo_rg`; `main.cpp`
 constructs a public graph value, reads a descriptor-heap value from the installed device header,
 compiles the documented validation opt-in lines and compiles and links the compute-only allocator route
-(`VkGraphResourceAllocator`, `CreateVkGraphResourceAllocator`, `ResolveResource`), prints the version
-and exits 0 without creating a device (#338, #342, #343). `scripts/embed-probe/` is the same check for
+(`VkGraphResourceAllocator`, constructed from a caller-supplied device and allocator, and
+`ResolveResource`), prints the version and exits 0 without creating a device (#338, #342, #343, #324).
+`scripts/embed-probe/` is the same check for
 the `add_subdirectory` consumer shape: it links only `muyo_rg` and includes Muyo's public headers, with
 the Vulkan SDK on `CMAKE_PREFIX_PATH` and no Vulkan include named (#338). The `package` job in
 `.github/workflows/ci.yml` builds Release, installs to `$RUNNER_TEMP/muyo-install`, builds and runs the
@@ -369,25 +370,22 @@ target), so the calls you read here are calls that exist.
 
 <!-- example: graph_quick_start.cpp -->
 ```cpp
-#include <memory>
 #include "DescriptorHeapService.h"
 #include "RenderGraph/RenderGraphBuilder.h"
 #include "RenderGraph/RenderGraphNodeContext.h"
-#include "VkGraphResourceAllocator.h"
 #include "VkRenderDevice.h"
 
 // Declares, builds and executes one frame with a single opaque pass. The two buffers are the caller's,
 // behind the graph's resource interface; see "Bringing your own resources" below.
 void RenderOneFrame(Muyo::VkRenderDevice& device, Muyo::DescriptorHeapService& heap,
+                    Muyo::RenderGraph::IGraphResourceAllocator& allocator,
                     Muyo::RenderGraph::IGraphBuffer& vertices, Muyo::RenderGraph::IGraphBuffer& indices,
                     uint32_t indexCount, uint32_t width, uint32_t height)
 {
     // The graph is given its device, resource allocator and descriptor-heap service. It does not look them up.
-    const std::unique_ptr<Muyo::RenderGraph::IGraphResourceAllocator> allocator =
-        Muyo::CreateVkGraphResourceAllocator(&device);
     Muyo::RenderGraph::RenderGraphBuilder builder(Muyo::RenderGraph::RenderGraphServices{
         .device = &device,
-        .resourceAllocator = allocator.get(),
+        .resourceAllocator = &allocator,
         .descriptorHeap = &heap,
     });
 
@@ -428,11 +426,10 @@ void RenderOneFrame(Muyo::VkRenderDevice& device, Muyo::DescriptorHeapService& h
 `IGraphImage` for an image, with the layout its content is in so the first use transitions from there
 instead of discarding it through `VK_IMAGE_LAYOUT_UNDEFINED`. The graph only reads an imported resource,
 but the resolver returns the pointer it was given as mutable (as it does for graph-owned resources), so
-the caller passes the object it owns. "Bringing your own resources" below has the smallest one. There is
-also `RenderGraphBuilder(VkRenderDevice*)`, which creates the device's
-resource allocator itself and, when the device has the descriptor heap enabled and none is injected,
-a heap service with the default capacities; the services form above is the one that reads no global
-and lets a host size the heap.
+the caller passes the object it owns. "Bringing your own resources" below has the smallest one. The
+caller owns the device and the allocator: there is no constructor that creates one from process-wide
+state. When no descriptor heap is injected and the device has the heap enabled, the builder creates a
+heap service with the default capacities; injecting one lets a host size the heap.
 
 The allocator, the heap service and the builder are destroyed in the reverse order of construction,
 because each was built on the one before it.

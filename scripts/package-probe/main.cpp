@@ -12,8 +12,8 @@
 //
 // Three package-boundary guarantees are compiled or linked here as well: the Vulkan headers
 // `find_package(Vulkan)` resolved reach a consumer TU (#338), the compute-only allocator route
-// (`VkGraphResourceAllocator`, `CreateVkGraphResourceAllocator`, `ResolveResource`) is usable without a
-// renderer target (#342), and the documented validation opt-in uses installed headers only (#343).
+// (`VkGraphResourceAllocator`, `ResolveResource`) is usable without a renderer target (#342), and the
+// documented validation opt-in uses installed headers only (#343).
 #include <RenderDevice/Debug.h>
 #include <RenderDevice/VkGraphResourceAllocator.h>
 #include <RenderDevice/VkRenderDevice.h>
@@ -79,15 +79,17 @@ public:
 }
 
 // The compute-only allocator route (#342): compiled and linked against the installed package with no
-// renderer target. The probe creates no device, so these are not called; they keep the installed factory
-// and `ResolveResource` reachable from the package boundary.
-[[maybe_unused]] std::unique_ptr<rg::IGraphResourceAllocator> MakeGraphAllocator(Muyo::VkRenderDevice& device)
+// renderer target. The probe creates no device, so these are not called; they keep the allocator's
+// constructor and `ResolveResource` reachable from the package boundary. The caller supplies the device
+// and allocator it owns; there is no process-wide factory to resolve them (#324).
+[[maybe_unused]] std::unique_ptr<rg::IGraphResourceAllocator> MakeGraphAllocator(Muyo::VkRenderDevice& device,
+                                                                                Muyo::VkMemoryAllocator& allocator)
 {
-    return Muyo::CreateVkGraphResourceAllocator(&device);
+    return std::make_unique<Muyo::VkGraphResourceAllocator>(device, allocator);
 }
 
-[[maybe_unused]] const rg::IGraphResource* ResolveGraphResource(rg::RenderGraphBuilder& builder,
-                                                                const rg::ResourceHandle& handle)
+[[maybe_unused]] rg::IGraphResource* ResolveGraphResource(rg::RenderGraphBuilder& builder,
+                                                          const rg::ResourceHandle& handle)
 {
     return builder.ResolveResource(handle);
 }
