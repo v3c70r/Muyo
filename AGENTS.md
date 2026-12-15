@@ -507,10 +507,16 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build --target tests rg_tests -j"$(nproc)"
 ( cd build && ./tests >run.out 2>run.err && ./rg_tests >>run.out 2>>run.err )
 grep -E "All tests passed|test cases:" run.out            # reproduce the claimed counts
-grep -oE "#(VUID-[A-Za-z0-9-]+)" run.err | wc -l      # validation errors: expect 0.
-                                                          # No exclusion: the one deliberate VUID
-                                                          # (from the DebugCallback fork test) moved
-                                                          # to muyo-renderer in #318.
+grep -oE "#(VUID-[A-Za-z0-9-]+)" run.err | sort -u       # expect exactly one id:
+                                                          # #VUID-vkWaitForFences-pFences-parameter,
+                                                          # deliberately provoked by the DebugCallback
+                                                          # fork test's child process. The layer's
+                                                          # error line and the callback's FatalAbort
+                                                          # diagnostic both carry it, so the raw count
+                                                          # is 2 occurrences of that one id. Any other
+                                                          # id is a failure, as is any VUID from a run
+                                                          # that did not execute the fork test (its
+                                                          # non-Unix branch only WARNs).
 grep -c "\[WARNING\]" run.err                            # >0 proves the layer is delivering
 grep "\[test device\]" run.err                           # what this run actually proved
 ```
