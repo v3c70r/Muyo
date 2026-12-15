@@ -563,13 +563,15 @@ it, because a hit group needs more than one stage and the builder adds one stage
 
 ## Pipeline caching
 
-`Build()` compiles a `VkPipeline` for every graphics and compute node. The cache key is the **full
-pipeline state** — every active `PSODesc` field (see *Pipeline state*), the shader SPIR-V content, the
-attachment formats, the specialization values and the queue type — as a byte string, not a hash of a
+`Build()` compiles a `VkPipeline` for every graphics, compute and ray-tracing node. The cache key is the
+**full pipeline state** — every active `PSODesc` field (see *Pipeline state*), the shader SPIR-V content,
+the attachment formats, the specialization values and the queue type — as a byte string, not a hash of a
 subset. Two declarations that differ in anything the driver reads therefore get different pipelines;
 nothing descriptor- or layout-related is in the key, because the heap path passes
-`layout = VK_NULL_HANDLE` and binds no sets. Ray tracing pipelines are not cached: their shader
-binding table is per node.
+`layout = VK_NULL_HANDLE` and binds no sets. Ray-tracing pipelines are cached the same way (#253). What
+stays per node is their shader binding table: the graph retains it, leaves it untouched when the shader
+group handles are unchanged, and drains an in-flight execution before rewriting a changed handle set
+(#307).
 
 Without any extra object a builder caches its own pipelines for as long as it lives, which is what the
 renderer's app relies on: it keeps one builder and calls `Build()` per frame. To share pipelines
@@ -611,9 +613,9 @@ pays for nothing it does not use.
 ### Serializing the driver cache
 
 The pipeline cache also owns a `VkPipelineCache`, passed to every graphics, compute and ray-tracing
-creation, so the driver can reuse its own compiled state across runs. (A ray-tracing `VkPipeline` is still
-not kept in the graph's map — its shader binding table is per node — but the driver cache records that
-creation like any other.) The graph does not decide where those bytes live:
+creation, so the driver can reuse its own compiled state across runs. A cached ray-tracing `VkPipeline` is
+kept in the graph's cache like any other; only its shader binding table is per node. The graph does not
+decide where those bytes live:
 
 <!-- example: pipeline_cache_serialize.cpp -->
 ```cpp

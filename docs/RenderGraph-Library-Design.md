@@ -242,11 +242,12 @@ separately from a mechanical target split:
   `VK_EXT_debug_utils`, and creates no messenger. The minimal call is a headless, unvalidated device.
 - `VkRenderDevice::InitializeDebugMessenger` is the hook a host can give itself. The device never
   installs the callback on its own, and `Unintialize` destroys it if it was installed.
-- The in-tree test hosts keep their previous behaviour by opting in through
-  `Muyo::InitializeDeviceWithValidation` (`src/Debug/Validation.h`, compiled into `muyo_debug`), and the
-  renderer's host does the same with its own copy. That is policy outside the library, not in it: an
-  inference service linking `muyo_device` may pass an empty layer list and pay nothing for diagnostics it
-  did not ask for.
+- The in-tree device test host opts in with the two-call form - `VkRenderDevice::Initialize` with
+  `GetValidationExtensionName()`/`GetValidationLayerName()`, then `InitializeDebugMessenger()` - and a
+  host that links `muyo_debug` can call `Muyo::InitializeDeviceWithValidation` (`src/Debug/Validation.h`)
+  instead (`muyo-llm` does); the renderer's host keeps its own copy. That is policy outside the library,
+  not in it: an inference service linking `muyo_device` may pass an empty layer list and pay nothing for
+  diagnostics it did not ask for.
 
 The device still selects a physical device, but a null surface is a supported argument to
 `CreateDevice`: no present-capable queue family is selected and `GetPresentQueue()` stays null, so a

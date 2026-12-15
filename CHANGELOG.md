@@ -349,6 +349,11 @@ commit that deprecated it (#87).
   static slot does too (#351).
 - **`DescriptorHeapService::Initialize` clamped `inFlightCount` 0 to 1 while documenting "at least 1".**
   It now rejects 0 with a named error naming the field (#352).
+- **The RenderGraph guide said ray-tracing pipelines were not cached.** They are cached on the same
+  full-state key as graphics and compute pipelines (#253); what stays per node is the shader binding
+  table, which is retained and rewritten only for a changed handle set after draining an in-flight
+  execution (#307). The guide's pipeline-caching section and its driver-cache paragraph now say so
+  (#365).
 - **An embedder that linked `muyo_rg` compiled against an older system `<vulkan/vulkan.h>`.** `muyo_device`
   now exports the Vulkan include directory `find_package(Vulkan)` resolved as a PUBLIC usage requirement
   (and `muyo_rg` inherits it through its PUBLIC link), so a subdirectory consumer's translation units see
