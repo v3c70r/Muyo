@@ -528,6 +528,7 @@ add_executable(tests
     src/tests/PipelineStateBuilderTest.cpp
     src/tests/RenderGraphBarrierTest.cpp
     src/tests/RenderGraphLaneLayoutTest.cpp
+    src/tests/RenderGraphNodeShapeTest.cpp
     src/tests/RenderGraphTraceTest.cpp
     src/tests/ScopedMarkerMacroTest.cpp
     src/tests/TransientMemoryPlannerTest.cpp

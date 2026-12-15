@@ -1999,47 +1999,6 @@ bool IsAttachmentUsage(ResourceUsage usage)
            usage == ResourceUsage::RESOLVE_ATTACHMENT || usage == ResourceUsage::INPUT_ATTACHMENT;
 }
 
-/// Check a node's shader/execute shape against its queue type (#132).
-///
-/// A wrong count here compiles a pipeline with a stage missing, which fails much later at draw with a
-/// descriptor or push-constant mismatch far from the cause.
-/// @param nodeName Node name, for the message.
-/// @param info     Its declaration.
-void ValidateNodeShape(const std::string& nodeName, const RenderGraphNodeCreateInfo& info)
-{
-    if (info.queueType != QueueType::CPU && !info.execute)
-    {
-        throw std::runtime_error("Node '" + nodeName +
-                                 "' is a GPU node with no execute callback, so it would record nothing.");
-    }
-    switch (info.queueType)
-    {
-        case QueueType::GRAPHICS:
-            // A node with no shader is a no-op used for mapping or dependency tests; when it declares a
-            // graphics pipeline it has to have exactly the vertex and fragment stages.
-            if (!info.shaderNames.empty() && info.shaderNames.size() != 2)
-            {
-                throw std::runtime_error(
-                    "Graphics node '" + nodeName + "' declares " + std::to_string(info.shaderNames.size()) +
-                    " shader(s); a graphics pipeline needs exactly a vertex and a fragment stage.");
-            }
-            break;
-        case QueueType::COMPUTE:
-            if (!info.shaderNames.empty() && info.shaderNames.size() != 1)
-            {
-                throw std::runtime_error("Compute node '" + nodeName + "' declares " +
-                                         std::to_string(info.shaderNames.size()) +
-                                         " shader(s); a compute pipeline takes exactly one.");
-            }
-            break;
-        case QueueType::RAY_TRACING:
-        case QueueType::COPY:
-        case QueueType::CPU:
-        case QueueType::COUNT:
-            break;
-    }
-}
-
 /// The allocation usage a semantic role requires, and the kinds that admit it.
 ///
 /// A role selects a barrier policy, but it also promises something about the allocation: `STORAGE_IMAGE`
@@ -2284,6 +2243,60 @@ void ValidateUseAgainstResource(const std::string& nodeName, const ResourceUse& 
 }
 }  // namespace
 
+/// Check a node's shader/execute shape against its queue type (#132), and reject shader names on the
+/// queue types that create no pipeline (#375).
+///
+/// A wrong count here compiles a pipeline with a stage missing, which fails much later at draw with a
+/// descriptor or push-constant mismatch far from the cause. A `CPU` or `COPY` node creates no pipeline, so
+/// shader names on it would be ignored by `Execute`; before #375 they also acquired static heap descriptors
+/// nothing read.
+void ValidateNodeShape(const RenderGraphNodeCreateInfo& nodeCreateInfo)
+{
+    const std::string& nodeName = nodeCreateInfo.nodeName;
+    if (nodeCreateInfo.queueType != QueueType::CPU && !nodeCreateInfo.execute)
+    {
+        throw std::runtime_error("Node '" + nodeName +
+                                 "' is a GPU node with no execute callback, so it would record nothing.");
+    }
+    switch (nodeCreateInfo.queueType)
+    {
+        case QueueType::GRAPHICS:
+            // A node with no shader is a no-op used for mapping or dependency tests; when it declares a
+            // graphics pipeline it has to have exactly the vertex and fragment stages.
+            if (!nodeCreateInfo.shaderNames.empty() && nodeCreateInfo.shaderNames.size() != 2)
+            {
+                throw std::runtime_error(
+                    "Graphics node '" + nodeName + "' declares " + std::to_string(nodeCreateInfo.shaderNames.size()) +
+                    " shader(s); a graphics pipeline needs exactly a vertex and a fragment stage.");
+            }
+            break;
+        case QueueType::COMPUTE:
+            if (!nodeCreateInfo.shaderNames.empty() && nodeCreateInfo.shaderNames.size() != 1)
+            {
+                throw std::runtime_error("Compute node '" + nodeName + "' declares " +
+                                         std::to_string(nodeCreateInfo.shaderNames.size()) +
+                                         " shader(s); a compute pipeline takes exactly one.");
+            }
+            break;
+        case QueueType::COPY:
+        case QueueType::CPU:
+        {
+            const size_t nShaderCount = nodeCreateInfo.shaderNames.size() + nodeCreateInfo.rtShaderNames.size();
+            if (nShaderCount != 0)
+            {
+                const char* sQueue = nodeCreateInfo.queueType == QueueType::CPU ? "CPU" : "COPY";
+                throw std::runtime_error(std::string(sQueue) + " node '" + nodeName + "' declares " +
+                                         std::to_string(nShaderCount) + " shader(s); a " + sQueue +
+                                         " node creates no pipeline, so shaderNames and rtShaderNames must be empty.");
+            }
+            break;
+        }
+        case QueueType::RAY_TRACING:
+        case QueueType::COUNT:
+            break;
+    }
+}
+
 /// Check that an image role fits the image's format (#143).
 ///
 /// Extents are checked separately; this is the format half. A depth role on a colour format (and the
@@ -2344,7 +2357,7 @@ void RenderGraphBuilder::Impl::AddNode(const RenderGraphNodeCreateInfo& nodeCrea
                                  "' already exists in the render graph.");
     }
 
-    ValidateNodeShape(nodeName, nodeCreateInfo);
+    ValidateNodeShape(nodeCreateInfo);
 
     // `async` is accepted on every device, but only a dedicated compute family makes it concurrent. On a
     // single family the node still gets its own compute segment, on the graphics family, so the timeline

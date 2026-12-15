@@ -90,6 +90,8 @@ commit that deprecated it (#87).
 - **The heap service reports its configuration.** `DescriptorHeapService::GetConfig()` returns the
   capacities and in-flight count the last `Initialize` succeeded with, so a host or the graph can compare
   a requirement against the configured heap (#340).
+- **Declaration-only node-shape validation.** `ValidateNodeShape()` checks a `RenderGraphNodeCreateInfo`'s
+  queue/shader shape without constructing a builder or device; `AddNode()` runs the same function (#375).
 
 ### Changed
 
@@ -306,6 +308,11 @@ commit that deprecated it (#87).
   classified each use from the declared `ResourceKind` while `Execute()` resolves the imported resource's
   kind; a re-point to another kind therefore counted a slot `Execute()` would skip. The ledger now resolves
   imported uses the same way (#340 follow-up).
+- **CPU and COPY nodes accepted shader names and consumed descriptor slots.** Those queue types create no
+  pipeline, but `AddNode()` accepted `shaderNames`/`rtShaderNames` on them and `CompileRenderGraphNode()`
+  acquired static heap descriptors that `Execute()` never used. `ValidateNodeShape()` now rejects shader
+  names on CPU and COPY nodes at `AddNode()`, naming the node and queue type; shaderless CPU/COPY nodes
+  still compile and execute as before (#375).
 - **GLSL descriptor-heap shaders could not dynamically index a heap buffer array.** glslang emits
   `ShaderNonUniform` + `StorageBufferArrayNonUniformIndexing` for a dynamically indexed
   `layout(descriptor_heap)` array, and module creation required
