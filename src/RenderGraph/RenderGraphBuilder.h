@@ -115,11 +115,9 @@ public:
 ///
 /// The split follows the design document: the graph owns the **policy** - transient lifetimes, barriers,
 /// scheduling, descriptor content - while the **mechanism** belongs to the host. The device, the memory
-/// and the descriptors are the host's, so they arrive by construction. A caller that supplies all three
-/// runs a graph without the engine's globals, which is what lets a compute-only consumer use it without
-/// the renderer. `RenderGraphBuilder(VkRenderDevice*)` is the convenience form: it creates the device's
-/// resource allocator itself and, when the device has the descriptor heap enabled and none is injected,
-/// a heap service with the default capacities.
+/// and the descriptors are the host's, so they arrive by construction. The graph has no process-wide
+/// fallback: the caller supplies the device and the resource allocator; when `descriptorHeap` is null and
+/// the device has the descriptor heap enabled, the builder creates a default heap service it owns.
 ///
 /// A host may also supply the shader **bytes** instead of relying on the graph's file lookup: see
 /// `shaderSource`. The graph owns pipeline creation, so it still compiles the pipelines, but no longer
@@ -213,16 +211,6 @@ public:
     ///                 above one slot; a caller that needs per-execution content imports it and
     ///                 re-points the handle between executions (#83).
     explicit RenderGraphBuilder(const RenderGraphServices& services, uint32_t inFlightCount = 1);
-    /// Convenience: creates the device's VMA-backed resource allocator for `renderDevice`.
-    ///
-    /// This is what the in-tree callers that used to fall back to the engine resource manager now get.
-    /// It reads no global: the allocator is constructed from the device and owned by the builder, so the
-    /// graph still receives its allocator by construction (#272). Prefer the services constructor when
-    /// you already own an allocator, because a second builder over the same device cannot share one
-    /// created here.
-    /// @param renderDevice Device used to create pipelines, command buffers and synchronisation.
-    /// @param inFlightCount See the services constructor; the default serialises executions.
-    explicit RenderGraphBuilder(VkRenderDevice* renderDevice, uint32_t inFlightCount = 1);
     /// Releases the pipelines this builder created and its command buffers. A pipeline borrowed from an
     /// injected `PipelineCache` is not released: that cache owns it and may still serve another builder.
     ~RenderGraphBuilder();

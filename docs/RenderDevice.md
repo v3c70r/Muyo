@@ -371,9 +371,9 @@ StagingBuffer CreateStagingBuffer(Muyo::VkMemoryAllocator& memory, const void* d
 ```
 
 `PoolType` selects the SBT or BVH pool for the allocations that need their alignment;
-`AllocateImage` is the image counterpart of `AllocateBuffer`. `GetMemoryAllocator()` returns a
-process-wide allocator that the engine-style hosts use; a client that owns its `VkRenderDevice`
-constructs its own.
+`AllocateImage` is the image counterpart of `AllocateBuffer`. The caller constructs and owns the
+allocator: there is no process-wide instance. `VkMemoryAllocator` takes its device in `Initalize` and must
+outlive every resource and graph allocator that uses it.
 
 ### Aliasing: several resources, one block
 
@@ -626,23 +626,27 @@ The render graph does not know VMA. It allocates through `RenderGraph::IGraphRes
 #include <memory>
 #include "RenderGraph/RenderGraphResources.h"
 #include "VkGraphResourceAllocator.h"
+#include "VkMemoryAllocator.h"
 #include "VkRenderDevice.h"
 
-// The allocator a RenderGraphBuilder is given through RenderGraphServices::resourceAllocator.
-std::unique_ptr<Muyo::RenderGraph::IGraphResourceAllocator> MakeGraphAllocator(Muyo::VkRenderDevice& device)
+// The allocator a RenderGraphBuilder is given through RenderGraphServices::resourceAllocator. The caller
+// owns the memory; it must outlive the returned allocator, which must outlive every builder that uses it.
+std::unique_ptr<Muyo::RenderGraph::IGraphResourceAllocator> MakeGraphAllocator(Muyo::VkRenderDevice& device,
+                                                                              Muyo::VkMemoryAllocator& memory)
 {
-    return Muyo::CreateVkGraphResourceAllocator(&device);
+    return std::make_unique<Muyo::VkGraphResourceAllocator>(device, memory);
 }
 ```
 
-`CreateVkGraphResourceAllocator(device)` uses the process-wide `VkMemoryAllocator()`; a host that
-owns its allocator constructs `VkGraphResourceAllocator(device, allocator)` instead. The allocator
-is device-scoped and must outlive every builder that uses it. Memory usage crosses the boundary as the
-graph-owned `GraphMemoryUsage`; `VkGraphResourceAllocator` maps each value one-to-one to VMA's
-`VmaMemoryUsage`. The mapping is mechanical, not a widening of the graph's contract: VMA's `GPU_TO_CPU`
-guarantees `HOST_VISIBLE`, yet the graph still treats only `CpuToGpu` and `CpuOnly` as host-visible
-(`RenderGraph.md`, "Memory usage", has the mapping table and the `Auto*` failure modes). A consumer with
-its own memory manager implements the interface and never includes this header or `vk_mem_alloc.h`.
+`VkGraphResourceAllocator` creates its resources on the supplied `VkRenderDevice` and allocates through
+the supplied `VkMemoryAllocator`; both are borrowed and must outlive it, and the allocator must outlive
+every builder that uses it. Both are device-scoped, and there is no process-wide instance or factory.
+Memory usage crosses the boundary as the graph-owned `GraphMemoryUsage`; `VkGraphResourceAllocator` maps
+each value one-to-one to VMA's `VmaMemoryUsage`. The mapping is mechanical, not a widening of the graph's
+contract: VMA's `GPU_TO_CPU` guarantees `HOST_VISIBLE`, yet the graph still treats only `CpuToGpu` and
+`CpuOnly` as host-visible (`RenderGraph.md`, "Memory usage", has the mapping table and the `Auto*` failure
+modes). A consumer with its own memory manager implements the interface and never includes this header or
+`vk_mem_alloc.h`.
 
 ## Extension entry points
 
@@ -665,11 +669,11 @@ commands.
 own checks; `VK_ASSERT(result)` is the form for a `VkResult`. None of the three is removed by
 `NDEBUG`.
 
-To name a Vulkan object for the validation layer and a capture tool, use the overload that takes
-the device: `setDebugUtilsObjectName(device, instance, handle, type, name)`. The single-device
-convenience overload resolves the process-wide device and is for the engine-style hosts only. For a
-timed range in a capture, `ScopedMarker` (in `muyo_debug`) opens a debug label on a queue or a
-command buffer and closes it at the end of the scope:
+To name a Vulkan object for the validation layer and a capture tool, call the overload that takes the
+owning device: `setDebugUtilsObjectName(device, instance, handle, type, name)`. There is no
+singleton-resolving overload, so a process with several devices always names the object on the device that
+owns it. For a timed range in a capture, `ScopedMarker` (in `muyo_debug`) opens a debug label on a queue
+or a command buffer and closes it at the end of the scope:
 
 <!-- example: scoped_marker.cpp -->
 ```cpp

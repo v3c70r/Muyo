@@ -136,11 +136,6 @@ The messenger is destroyed by [VkRenderDevice::Unintialize](RenderDevice-api.md#
 
 - `std::invalid_argument` — if `pDevice` is null; std::runtime_error if the validation layer or an instance extension is unavailable, the loader is older than Vulkan 1.4, or no physical device is found.
 
-<a id="namespacemuyo11rendergraph1a2f5d9e88059ad732444bd42d0ab80196"></a>
-### `constexpr std::uint32_t VERSION`
-
-The whole version as one comparable integer (`MUYO_RG_VERSION`), in Vulkan's layout.
-
 <a id="namespacemuyo1ae4116e5723146f329c7df513c72d39ed"></a>
 ### `bool Muyo::HasInstanceExtension(const std::vector<VkExtensionProperties> &vSupportedExtensions, const char *sName)`
 
@@ -154,6 +149,11 @@ True when one of `vSupportedExtensions` is the instance extension named `sName`.
 **Returns** — True when an entry's name equals `sName`.
 
 Free rather than a member of the private `HWInfo` so it can be exercised against a synthetic list. The inverted `strcmp` this replaced was invisible precisely because nothing could test the negative case, so the asserts guarding startup could never fire.
+
+<a id="namespacemuyo11rendergraph1a2f5d9e88059ad732444bd42d0ab80196"></a>
+### `constexpr std::uint32_t VERSION`
+
+The whole version as one comparable integer (`MUYO_RG_VERSION`), in Vulkan's layout.
 
 <a id="namespacemuyo11rendergraph1a65b8bfb4fc5d12472ae7554e31e2e687"></a>
 ### `enum class PrimitiveTopology`
@@ -208,18 +208,6 @@ Stable string name identifying a resource, node or imported object in the graph.
 
 The same name used in `AddResource` / `ImportResource` is how nodes refer to it in their [ResourceUse](#structmuyo11rendergraph11resourceuse) lists.
 
-<a id="namespacemuyo11rendergraph1ad1369f2891a02e0e1bc9cbd7dd962f7b"></a>
-### `bool Muyo::RenderGraph::FormatSupportsOptimalTilingColorAttachment(VkPhysicalDevice physicalDevice, VkFormat format)`
-
-Reports whether a format can be a colour attachment with optimal tiling.
-
-| Parameter | Description |
-| --- | --- |
-| `physicalDevice` | Physical device to ask. |
-| `format` | Image format. |
-
-**Returns** — True when the format supports an optimal-tiling colour attachment.
-
 <a id="namespacemuyo1a4daee61112fdbc920c71b9bd0eec0fa3"></a>
 ### `bool Muyo::HasLayer(const std::vector<VkLayerProperties> &vSupportedLayers, const char *sName)`
 
@@ -231,6 +219,18 @@ True when one of `vSupportedLayers` is the layer named `sName`.
 | `sName` | Layer name to look for. |
 
 **Returns** — True when an entry's name equals `sName`.
+
+<a id="namespacemuyo11rendergraph1ad1369f2891a02e0e1bc9cbd7dd962f7b"></a>
+### `bool Muyo::RenderGraph::FormatSupportsOptimalTilingColorAttachment(VkPhysicalDevice physicalDevice, VkFormat format)`
+
+Reports whether a format can be a colour attachment with optimal tiling.
+
+| Parameter | Description |
+| --- | --- |
+| `physicalDevice` | Physical device to ask. |
+| `format` | Image format. |
+
+**Returns** — True when the format supports an optimal-tiling colour attachment.
 
 <a id="namespacemuyo11rendergraph1a052dcd6b4d94382e0c5f35b4c8ee182e"></a>
 ### `enum class ResourceIOType`
@@ -405,16 +405,18 @@ Builds the `VkImageCreateInfo` a graph-owned image is created with.
 
 One place builds it, so the graph's persistent and transient paths cannot disagree about usage flags, extent, mip count or layer count - a disagreement the aliasing classes key as two different images.
 
-<a id="namespacemuyo1a00759f85ca7187a9f90d9d2ec520cf11"></a>
-### `VkResult Muyo::setDebugUtilsObjectName(uint64_t objectHandle, VkObjectType objectType, const std::string &sName)`
+<a id="namespacemuyo1aaf2ea8359085b13323135a3483441e0b"></a>
+### `VkResult Muyo::setDebugUtilsObjectName(VkDevice device, VkInstance instance, uint64_t objectHandle, VkObjectType objectType, const std::string &sName)`
 
-Names a Vulkan object on the process-wide device singleton.
+Names a Vulkan object on the supplied device.
 
-**Singleton-only.** This overload resolves [GetRenderDevice()](#namespacemuyo1ad8261c5e63357faeb7661977e00ba388) for both the device and the instance, so it names the object on whatever device the process-wide singleton happens to be. It exists for the engine's own resource classes, which use the singleton throughout. A library client - or any caller that owns a [VkRenderDevice](RenderDevice-api.md#classmuyo11vkrenderdevice) - must use the explicit overload below instead; the debug-marker path deliberately does not use this one (#274).
+Both handles are explicit, so a process with several devices names an object on the device that owns it. [VkRenderDevice::CreateDevice](RenderDevice-api.md#classmuyo11vkrenderdevice1a56e2c80549ee1e983a5e28d3333a3251) and the device's resource classes use this form (#274).
 
 | Parameter | Description |
 | --- | --- |
-| `objectHandle` | The object's handle reinterpreted as `uint64_t`; must belong to the singleton. |
+| `device` | Device that owns the object. |
+| `instance` | The device's instance. |
+| `objectHandle` | The object's handle reinterpreted as `uint64_t`. |
 | `objectType` | The object's `VkObjectType`. |
 | `sName` | The name to attach. |
 
@@ -436,6 +438,22 @@ Owns the per-node GPU objects and the metadata an executor needs. It is immutabl
 | <a id="classmuyo11rendergraph11compiledrendergraph1a7ee70bde8bd3d86b84f9d0eb3f2458f2"></a> `void RebuildExecutionPlan(const RenderGraphQueueFamilies &families)` | Recompute the scheduling plan from the current nodes.<br><br>Called by [RenderGraphBuilder::Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) after the nodes are compiled.<br><br>Parameters: `families` - Queue family indices used to decide which resources cross a queue family. |
 | <a id="classmuyo11rendergraph11compiledrendergraph1a676d5691551138ce0ae6e75e5ae66ef6"></a> `const RenderGraphExecutionPlan & GetExecutionPlan() const` | The scheduling plan for the current nodes.<br><br>Returns: The plan. Read-only during execution. |
 | <a id="classmuyo11rendergraph11compiledrendergraph1a197a05767806ff713d3374f4b0684729"></a> `void Destroy(VkDevice device)` | Destroy every node's GPU objects and clear the node list.<br><br>Safe to call repeatedly.<br><br>Parameters: `device` - Device the objects were created on. |
+
+<a id="namespacemuyo1a126eb8a0bd35dfdc2c0eddf9d845996b"></a>
+### `void Muyo::beginMarker(VkDevice device, VkQueue queue, std::string &&name, uint64_t color)`
+
+Begins a debug-utils label on a queue.
+
+Does nothing when the device has no `vkQueueBeginDebugUtilsLabelEXT` entry point.
+
+The owning device is a parameter rather than a lookup: a caller can own a device the device layer did not create, and a process can hold more than one device (#274).
+
+| Parameter | Description |
+| --- | --- |
+| `device` | Device that owns `queue`. |
+| `queue` | Queue to label. |
+| `name` | Label text; consumed by the call. |
+| `color` | Unused; the label is colourless. |
 
 <a id="namespacemuyo1ac49e4c7b50106d9340e358bc82faa5f5"></a>
 ### `LaneLayout Muyo::BuildLaneLayout(const RenderGraph::RenderGraphTrace &trace, const LaneViewport &viewport)`
@@ -459,23 +477,6 @@ Device-free and pure, so the geometry is asserted without a window, an ImGui con
 Which kind of barrier a recorded barrier is.
 
 An enum rather than a `const char*` because the first version used a bare pointer, and comparing it with `==` against a literal silently compared two `const char*` values from different translation units - which is exactly the kind of quiet false negative this record exists to prevent.
-
-<a id="namespacemuyo1aaf2ea8359085b13323135a3483441e0b"></a>
-### `VkResult Muyo::setDebugUtilsObjectName(VkDevice device, VkInstance instance, uint64_t objectHandle, VkObjectType objectType, const std::string &sName)`
-
-Names a Vulkan object on an explicitly supplied device.
-
-Used by [VkRenderDevice::CreateDevice](RenderDevice-api.md#classmuyo11vkrenderdevice1a56e2c80549ee1e983a5e28d3333a3251) so a device created by a library client names its objects on its own instance rather than on the process-wide singleton. A caller that already has a device handle should prefer this form.
-
-| Parameter | Description |
-| --- | --- |
-| `device` | Device that owns the object. |
-| `instance` | The device's instance. |
-| `objectHandle` | The object's handle reinterpreted as `uint64_t`. |
-| `objectType` | The object's `VkObjectType`. |
-| `sName` | The name to attach. |
-
-**Returns** — The Vulkan result, or `VK_ERROR_EXTENSION_NOT_PRESENT` when the instance has no `vkSetDebugUtilsObjectNameEXT`.
 
 <a id="namespacemuyo11rendergraph1a626d238ba25511527fc8cb2e6cdeafd9"></a>
 ### `constexpr VkPrimitiveTopology Muyo::RenderGraph::ToVkInputAssembly(PrimitiveTopology topology)`
@@ -503,6 +504,16 @@ Process-wide rather than passed through every call: markers are emitted from dee
 | --- | --- |
 | `pTool` | Backend to install. `nullptr` restores the no-op default. |
 
+<a id="namespacemuyo1aba8614707c60f65eb5188bb86db5d46a"></a>
+### `void Muyo::endMarker(VkDevice device, VkQueue queue)`
+
+Ends the innermost debug-utils label on a queue.
+
+| Parameter | Description |
+| --- | --- |
+| `device` | Device that owns `queue`. |
+| `queue` | Queue whose label is closed. |
+
 <a id="namespacemuyo1afc9dd11f9b133c38784f8b764cfc1710"></a>
 ### `ICaptureTool & Muyo::GetCaptureTool()`
 
@@ -522,19 +533,17 @@ Reports whether a usable capture backend is installed.
 
 **Returns** — True when a backend other than the no-op default is installed *and* reports itself available.
 
-<a id="namespacemuyo1a126eb8a0bd35dfdc2c0eddf9d845996b"></a>
-### `void Muyo::beginMarker(VkDevice device, VkQueue queue, std::string &&name, uint64_t color)`
+<a id="namespacemuyo1a3ddc90dba0476a05affd7d480d61c2e7"></a>
+### `void Muyo::beginMarker(VkDevice device, VkCommandBuffer cmd, std::string &&name, uint64_t color)`
 
-Begins a debug-utils label on a queue.
+Begins a debug-utils label on a command buffer.
 
-Does nothing when the device has no `vkQueueBeginDebugUtilsLabelEXT` entry point.
-
-The owning device is a parameter rather than a lookup: a client-constructed [VkRenderDevice](RenderDevice-api.md#classmuyo11vkrenderdevice) owns a device the process-wide singleton does not know about, and resolving the singleton here labelled the wrong device (or nothing, before the singleton was initialized) (#274).
+Does nothing when the device has no `vkCmdBeginDebugUtilsLabelEXT` entry point.
 
 | Parameter | Description |
 | --- | --- |
-| `device` | Device that owns `queue`. |
-| `queue` | Queue to label. |
+| `device` | Device that owns `cmd`. |
+| `cmd` | Command buffer being recorded. |
 | `name` | Label text; consumed by the call. |
 | `color` | Unused; the label is colourless. |
 
@@ -558,39 +567,37 @@ Images compare the full create info the allocator would use, including the attac
 
 Why one segment must run after another.
 
+<a id="namespacemuyo1a2cc25571b19b7b79d9672de9a3698f75"></a>
+### `void Muyo::endMarker(VkDevice device, VkCommandBuffer cmd)`
+
+Ends the innermost debug-utils label on a command buffer.
+
+| Parameter | Description |
+| --- | --- |
+| `device` | Device that owns `cmd`. |
+| `cmd` | Command buffer whose label is closed. |
+
 <a id="namespacemuyo11rendergraph1a31e348e4b58493fa3f394f3310da5f75"></a>
 ### `enum class FillMode`
 
 Polygon fill mode.
 
-<a id="namespacemuyo1aba8614707c60f65eb5188bb86db5d46a"></a>
-### `void Muyo::endMarker(VkDevice device, VkQueue queue)`
+<a id="namespacemuyo1ab4db704046772ec36c42e855f35f9b30"></a>
+### `void Muyo::VKAssertFailed(VkResult result, const std::source_location &location)`
 
-Ends the innermost debug-utils label on a queue.
+Reports a failed Vulkan call and terminates the process.
 
 | Parameter | Description |
 | --- | --- |
-| `device` | Device that owns `queue`. |
-| `queue` | Queue whose label is closed. |
+| `result` | The failed result. |
+| `location` | The call site to report. |
+
+**Note** — Aborts via `std::abort()` after printing `result` and `location` to `std::cerr`; never returns.
 
 <a id="namespacemuyo11rendergraph1a71093d1913e92fdc97b197f44f941863"></a>
 ### `using ResourceVersion = uint64_t`
 
 Monotonic version counter used to track resource writes across nodes.
-
-<a id="namespacemuyo1a3ddc90dba0476a05affd7d480d61c2e7"></a>
-### `void Muyo::beginMarker(VkDevice device, VkCommandBuffer cmd, std::string &&name, uint64_t color)`
-
-Begins a debug-utils label on a command buffer.
-
-Does nothing when the device has no `vkCmdBeginDebugUtilsLabelEXT` entry point.
-
-| Parameter | Description |
-| --- | --- |
-| `device` | Device that owns `cmd`. |
-| `cmd` | Command buffer being recorded. |
-| `name` | Label text; consumed by the call. |
-| `color` | Unused; the label is colourless. |
 
 <a id="namespacemuyo11rendergraph1a4fbf1a6cb7d3939acaa9d4adb1bebef5"></a>
 ### `constexpr VkPolygonMode Muyo::RenderGraph::ToVkPolygonMode(FillMode fillMode)`
@@ -607,16 +614,6 @@ Maps [FillMode](#namespacemuyo11rendergraph1a31e348e4b58493fa3f394f3310da5f75) t
 
 - `std::invalid_argument` — when `fillMode` is not one of its enumerators.
 
-<a id="namespacemuyo1a2cc25571b19b7b79d9672de9a3698f75"></a>
-### `void Muyo::endMarker(VkDevice device, VkCommandBuffer cmd)`
-
-Ends the innermost debug-utils label on a command buffer.
-
-| Parameter | Description |
-| --- | --- |
-| `device` | Device that owns `cmd`. |
-| `cmd` | Command buffer whose label is closed. |
-
 <a id="namespacemuyo11rendergraph1ab1968e9c8bb69040af7aab78e82afe35"></a>
 ### `constexpr bool Muyo::RenderGraph::IsWrite(ResourceIOType io)`
 
@@ -632,6 +629,20 @@ One place instead of five: every check that asks "is this a write" has to answer
 ### `enum class CullMode`
 
 Face culling mode.
+
+<a id="namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511"></a>
+### `void Muyo::VK_ASSERT(VkResult result, const std::source_location &location=std::source_location::current())`
+
+Assert that a Vulkan call succeeded, in **every** build configuration.
+
+Deliberately not `assert`: `NDEBUG` removes asserts, so a release build would ignore the failure and continue with whatever the call left behind - a null handle, an unallocated buffer - and the symptom would surface somewhere unrelated, with no diagnostic. Reports the failing result and the call site (obtained by default from `std::source_location::current()`), then aborts.
+
+Aborting rather than throwing keeps the ~70 call sites free of exception-safety requirements; every failure it guards (device or memory creation) is unrecoverable anyway. A function rather than a macro so qualified calls such as `Muyo::VK_ASSERT(...)` keep working.
+
+| Parameter | Description |
+| --- | --- |
+| `result` | Result of the Vulkan call. |
+| `location` | Call site, supplied by the default argument. |
 
 <a id="namespacemuyo11rendergraph1af1a240c466edb65ad4ccc683a6411b64"></a>
 ### `enum class GraphMemoryUsage`
@@ -668,18 +679,6 @@ Hashes the SPIR-V words of a shader.
 
 This is the same function (and the same offset basis) the pipeline key uses for its shader hashes. It must stay so: changing either the iteration order or the constant changes every pipeline key and turns a shared cache into a cold one. The module cache and the pipeline cache therefore agree on what "the same shader" means.
 
-<a id="namespacemuyo1ab4db704046772ec36c42e855f35f9b30"></a>
-### `void Muyo::VKAssertFailed(VkResult result, const std::source_location &location)`
-
-Reports a failed Vulkan call and terminates the process.
-
-| Parameter | Description |
-| --- | --- |
-| `result` | The failed result. |
-| `location` | The call site to report. |
-
-**Note** — Aborts via `std::abort()` after printing `result` and `location` to `std::cerr`; never returns.
-
 <a id="namespacemuyo11rendergraph1a57789d5a5cffe523a0524e5b565423e5"></a>
 ### `constexpr const char * Muyo::RenderGraph::NameOf(ResourceIOType io)`
 
@@ -708,24 +707,28 @@ Maps [CullMode](#namespacemuyo11rendergraph1aa47d4d8d02c2b68ad04a47a1b268d4c1) t
 
 - `std::invalid_argument` — when `cullMode` is not one of its enumerators.
 
-<a id="namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511"></a>
-### `void Muyo::VK_ASSERT(VkResult result, const std::source_location &location=std::source_location::current())`
-
-Assert that a Vulkan call succeeded, in **every** build configuration.
-
-Deliberately not `assert`: `NDEBUG` removes asserts, so a release build would ignore the failure and continue with whatever the call left behind - a null handle, an unallocated buffer - and the symptom would surface somewhere unrelated, with no diagnostic. Reports the failing result and the call site (obtained by default from `std::source_location::current()`), then aborts.
-
-Aborting rather than throwing keeps the ~70 call sites free of exception-safety requirements; every failure it guards (device or memory creation) is unrecoverable anyway. A function rather than a macro so qualified calls such as `Muyo::VK_ASSERT(...)` keep working.
-
-| Parameter | Description |
-| --- | --- |
-| `result` | Result of the Vulkan call. |
-| `location` | Call site, supplied by the default argument. |
-
 <a id="namespacemuyo11rendergraph1ac37bed406c48f3287cf9af7f5316eb7d"></a>
 ### `enum class FrontFace`
 
 Winding considered to be the front face.
+
+<a id="namespacemuyo1a79743688b2f8ddec457973058321e386"></a>
+### `void Muyo::FatalError(std::string message, const std::source_location &location=std::source_location::current())`
+
+Reports a failed precondition and throws, in **every** build configuration.
+
+The companion to [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511) for conditions that are falsifiable by *input* - a layer or instance extension that was requested and is not there, a machine with no Vulkan device - rather than by construction. Plain `assert` is wrong for those: `NDEBUG` removes it, so a release build proceeds and fails somewhere unrelated, or not at all. Reports the message and the call site, then throws.
+
+Throws rather than aborting, unlike [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511): these are reachable at startup from a configuration mistake, where unwinding lets the caller report which request was wrong and lets a test assert on the message. [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511) keeps aborting because its ~70 call sites guard failed Vulkan calls (device, memory, command buffers) that are unrecoverable and that must not impose exception-safety requirements on every caller.
+
+| Parameter | Description |
+| --- | --- |
+| `message` | What was expected and what was found. |
+| `location` | Call site, supplied by the default argument. |
+
+**Throws**
+
+- `std::runtime_error` — always, with `message` followed by the call site as " (at file:line)".
 
 <a id="namespacemuyo11rendergraph1a07f1cc7992e03f85897df7708ca27d8b"></a>
 ### `std::unique_ptr<IGraphResource> Muyo::RenderGraph::AllocateResource(const ResourceDesc &desc, IGraphResourceAllocator &allocator, VkPhysicalDevice physicalDevice, const ResourceHandle &handle)`
@@ -771,24 +774,6 @@ Names a resource kind, for diagnostics.
 
 An overload of [NameOf](#namespacemuyo11rendergraph1a57789d5a5cffe523a0524e5b565423e5) rather than a second `NameOfKind`, because every diagnostic that names a kind wants the same word and the existing overloads already cover a usage and an IO type.
 
-<a id="namespacemuyo1a79743688b2f8ddec457973058321e386"></a>
-### `void Muyo::FatalError(std::string message, const std::source_location &location=std::source_location::current())`
-
-Reports a failed precondition and throws, in **every** build configuration.
-
-The companion to [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511) for conditions that are falsifiable by *input* - a layer or instance extension that was requested and is not there, a machine with no Vulkan device - rather than by construction. Plain `assert` is wrong for those: `NDEBUG` removes it, so a release build proceeds and fails somewhere unrelated, or not at all. Reports the message and the call site, then throws.
-
-Throws rather than aborting, unlike [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511): these are reachable at startup from a configuration mistake, where unwinding lets the caller report which request was wrong and lets a test assert on the message. [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511) keeps aborting because its ~70 call sites guard failed Vulkan calls (device, memory, command buffers) that are unrecoverable and that must not impose exception-safety requirements on every caller.
-
-| Parameter | Description |
-| --- | --- |
-| `message` | What was expected and what was found. |
-| `location` | Call site, supplied by the default argument. |
-
-**Throws**
-
-- `std::runtime_error` — always, with `message` followed by the call site as " (at file:line)".
-
 <a id="namespacemuyo1abe8e3c1c37469c3adc85195369232e56"></a>
 ### `void Muyo::FatalAbort(std::string message, const std::source_location &location=std::source_location::current())`
 
@@ -821,13 +806,6 @@ Comparison operation used by depth/stencil state.
 ### `using RenderGraphNodeCallback = std::function<void(RenderGraphNodeContext &)>`
 
 Callback a node provides to record its GPU or host work.
-
-<a id="namespacemuyo1aa1ea3ede3e8bc38ec8980aac2d1923fc"></a>
-### `VkMemoryAllocator * Muyo::GetMemoryAllocator()`
-
-Returns the process-wide allocator.
-
-**Returns** — The process-wide allocator used by the engine's resources. A library client that owns a [VkRenderDevice](RenderDevice-api.md#classmuyo11vkrenderdevice) should construct and inject its own [VkMemoryAllocator](RenderDevice-api.md#classmuyo11vkmemoryallocator) instead.
 
 <a id="namespacemuyo11rendergraph1a9c23d8219d60d48d80dbc030b07bb81c"></a>
 ### `constexpr VkCompareOp Muyo::RenderGraph::ToVkCompareOp(CompareOp compareOp)`
@@ -1059,23 +1037,6 @@ This is what a person reads in a log and what the debug panel's text tab shows, 
 
 **Returns** — A multi-line block.
 
-<a id="namespacemuyo1ac2313b0bf9409b28282cf26022cd73be"></a>
-### `std::unique_ptr<RenderGraph::IGraphResourceAllocator> Muyo::CreateVkGraphResourceAllocator(VkRenderDevice *device)`
-
-Create the device's graph resource allocator for `device`.
-
-The convenience the graph's `RenderGraphBuilder(VkRenderDevice*)` constructor and the in-tree hosts use. A consumer that keeps its own [VkMemoryAllocator](RenderDevice-api.md#classmuyo11vkmemoryallocator) should construct [VkGraphResourceAllocator](RenderDevice-api.md#classmuyo11vkgraphresourceallocator) directly instead. Its memory comes from the allocator [GetMemoryAllocator](#namespacemuyo1aa1ea3ede3e8bc38ec8980aac2d1923fc) returns.
-
-| Parameter | Description |
-| --- | --- |
-| `device` | Device to allocate on. |
-
-**Returns** — The allocator, owned by the caller.
-
-**Throws**
-
-- `std::runtime_error` — if `device` is null.
-
 <a id="namespacemuyo11rendergraph1ab87949e827a652da14f353f2de458c71"></a>
 ### `TraceGraph Muyo::RenderGraph::ToGraph(const RenderGraphTrace &trace)`
 
@@ -1184,21 +1145,12 @@ Build a graphics pipeline from a [PSODesc](#structmuyo11rendergraph11psodesc) us
 
 **Note** — Aborts via [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511) if `vkCreateGraphicsPipelines` returns a result other than `VK_SUCCESS`.
 
-<a id="namespacemuyo1ad8261c5e63357faeb7661977e00ba388"></a>
-### `VkRenderDevice * Muyo::GetRenderDevice()`
-
-Returns the process-wide [VkRenderDevice](RenderDevice-api.md#classmuyo11vkrenderdevice) instance, the same object on every call.
-
-**Returns** — The process-wide device singleton. It applies no validation or debug-messenger policy: call `Initialize` with the layers and extensions the host wants, and `InitializeDebugMessenger` if it wants the callback (#58).
-
-A library client that needs more than one device, or wants ownership of the lifetime, constructs its own [VkRenderDevice](RenderDevice-api.md#classmuyo11vkrenderdevice); the singleton is a convenience for the engine's hosts and must not be required by the device layer's own logic.
-
 <a id="namespacemuyo1a8645ad062527c1de7560040baff898f0"></a>
 ### `VkShaderModule Muyo::CreateShaderModule(VkDevice device, const std::vector<char> &code)`
 
 Creates a shader module from SPIR-V code on an explicitly supplied device.
 
-The owning device is a parameter rather than a lookup: `muyo_device` can be used by a client that constructs its own [VkRenderDevice](RenderDevice-api.md#classmuyo11vkrenderdevice), and resolving the process-wide singleton here created the module on the wrong device - or on none, before the singleton was initialized (#276).
+The owning device is a parameter rather than a lookup: `muyo_device` can be used by a client that constructs its own [VkRenderDevice](RenderDevice-api.md#classmuyo11vkrenderdevice), independent of any other device in the process (#276).
 
 | Parameter | Description |
 | --- | --- |
@@ -1492,7 +1444,7 @@ A capture backend is host policy, and the graph must not reach one: `src/Debug/S
 
 The services a graph is *given*, rather than looking up as globals (#53).
 
-The split follows the design document: the graph owns the **policy** - transient lifetimes, barriers, scheduling, descriptor content - while the **mechanism** belongs to the host. The device, the memory and the descriptors are the host's, so they arrive by construction. A caller that supplies all three runs a graph without the engine's globals, which is what lets a compute-only consumer use it without the renderer. `RenderGraphBuilder(VkRenderDevice*)` is the convenience form: it creates the device's resource allocator itself and, when the device has the descriptor heap enabled and none is injected, a heap service with the default capacities.
+The split follows the design document: the graph owns the **policy** - transient lifetimes, barriers, scheduling, descriptor content - while the **mechanism** belongs to the host. The device, the memory and the descriptors are the host's, so they arrive by construction. The graph has no process-wide fallback: the caller supplies the device and the resource allocator; when [descriptorHeap](#structmuyo11rendergraph11rendergraphservices1a4c64e065fcb95b2b2128a00e25992179) is null and the device has the descriptor heap enabled, the builder creates a default heap service it owns.
 
 A host may also supply the shader **bytes** instead of relying on the graph's file lookup: see [shaderSource](#structmuyo11rendergraph11rendergraphservices1a5d45eca51a3a10257e227a4b77cfe4d4). The graph owns pipeline creation, so it still compiles the pipelines, but no longer owns the decision of where a shader lives.
 
@@ -1529,7 +1481,6 @@ builder.Execute();
 | Member | Description |
 | --- | --- |
 | <a id="classmuyo11rendergraph11rendergraphbuilder1a582917614e6d83eedd9593210b779e19"></a> `RenderGraphBuilder(const RenderGraphServices &services, uint32_t inFlightCount=1)` | Creates a builder over services the caller owns.<br><br>Parameters: `services` - The device, resource allocator and descriptor allocator the graph uses. Each is required; a missing one is reported by name rather than dereferenced later, and the check throws so it survives `NDEBUG`.; `inFlightCount` - How many executions may be in flight at once. The default of 1 serialises them. Above 1, each slot owns its command buffers, root arena and a complete copy of the graph's transients (see [GetTransientMemoryPlan()](#classmuyo11rendergraph11rendergraphbuilder1a18731d02f2bedac0be73d02d187a54a4)), and imported resources are bound per execution from that slot's descriptor ring. A graph-owned `Persistent` resource is shared by every execution and is therefore rejected above one slot; a caller that needs per-execution content imports it and re-points the handle between executions (#83). |
-| <a id="classmuyo11rendergraph11rendergraphbuilder1a07e0995489bf4b8cdb08d283c8781d8d"></a> `RenderGraphBuilder(VkRenderDevice *renderDevice, uint32_t inFlightCount=1)` | Convenience: creates the device's VMA-backed resource allocator for `renderDevice`.<br><br>This is what the in-tree callers that used to fall back to the engine resource manager now get. It reads no global: the allocator is constructed from the device and owned by the builder, so the graph still receives its allocator by construction (#272). Prefer the services constructor when you already own an allocator, because a second builder over the same device cannot share one created here.<br><br>Parameters: `renderDevice` - Device used to create pipelines, command buffers and synchronisation.; `inFlightCount` - See the services constructor; the default serialises executions. |
 | <a id="classmuyo11rendergraph11rendergraphbuilder1a1536c22878a32315f24a5ae22d5abbae"></a> `~RenderGraphBuilder()` | Releases the pipelines this builder created and its command buffers.<br><br>A pipeline borrowed from an injected [PipelineCache](#classmuyo11rendergraph11pipelinecache) is not released: that cache owns it and may still serve another builder. |
 | <a id="classmuyo11rendergraph11rendergraphbuilder1aaae7c785f1593656ef07dd5fd74b3631"></a> `const CompiledRenderGraph & GetCompiledGraph() const` | The graph the last successful [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) compiled.<br><br>Returns: The compiled graph; empty before the first [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) and after a failed one. Exposed for diagnostics and tests that inspect the compiled pipelines. |
 | <a id="classmuyo11rendergraph11rendergraphbuilder1ad402cafec965ea661fc4015588ffb919"></a> `void WaitIdle()` | Block until every submitted execution has completed.<br><br>Does not record or submit work; use it before reading back an imported resource written by a non-blocking [Execute()](#classmuyo11rendergraph11rendergraphbuilder1a090ee54a7d2a2976e099d5145971440a). |

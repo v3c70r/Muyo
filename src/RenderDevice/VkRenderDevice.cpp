@@ -15,13 +15,6 @@
 namespace Muyo
 {
 
-// One process-wide device for the engine's hosts. It applies no debug/validation policy of its own: the
-// host chooses the instance layers/extensions and calls InitializeDebugMessenger if it wants the
-// callback (#58). A library client may construct its own VkRenderDevice instead.
-static VkRenderDevice renderDevice;
-
-VkRenderDevice* GetRenderDevice() { return &renderDevice; }
-
 bool HasInstanceExtension(const std::vector<VkExtensionProperties>& vSupportedExtensions, const char* sName)
 {
     for (const auto& extensionProperty : vSupportedExtensions)

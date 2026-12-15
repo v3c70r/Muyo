@@ -1,7 +1,6 @@
 /// @file
 /// @brief The Vulkan 1.4 instance, logical device, queues, command pools and submission helpers
-///        behind `VkRenderDevice`, its process-wide singleton, and the extension and layer lookup
-///        helpers (device layer).
+///        behind `VkRenderDevice`, and the extension and layer lookup helpers (device layer).
 #pragma once
 #include <vulkan/vulkan.h>
 
@@ -66,8 +65,8 @@ const char* FindUnsupportedDeviceExtension(const std::vector<const char*>& vRequ
 /// `VK_LAYER_KHRONOS_validation`, and a debug messenger exists only after the host calls
 /// `InitializeDebugMessenger` (#58).
 ///
-/// `GetRenderDevice()` returns one process-wide instance of this class. A library client that needs more
-/// than one device, or wants to own its lifetime, constructs its own; the class has no static members.
+/// The caller constructs and owns every device: there is no process-wide instance and no static state, so
+/// two devices can coexist in one process.
 ///
 /// Teardown reverses creation: `DestroyCommandPools`, then `DestroyDevice`, then `Unintialize`.
 class VkRenderDevice
@@ -623,14 +622,4 @@ private:  // Members
 protected:
     VkInstance m_instance = VK_NULL_HANDLE;
 };
-
-/// Returns the process-wide `VkRenderDevice` instance, the same object on every call.
-/// @return The process-wide device singleton. It applies no validation or debug-messenger policy: call
-///         `Initialize` with the layers and extensions the host wants, and `InitializeDebugMessenger` if
-///         it wants the callback (#58).
-///
-/// A library client that needs more than one device, or wants ownership of the lifetime, constructs its
-/// own `VkRenderDevice`; the singleton is a convenience for the engine's hosts and must not be required
-/// by the device layer's own logic.
-VkRenderDevice* GetRenderDevice();
 }  // namespace Muyo

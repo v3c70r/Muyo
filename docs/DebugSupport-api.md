@@ -224,7 +224,7 @@ Opens a Vulkan debug label and a capture-tool marker, and closes both on destruc
 
 The Vulkan label closes first, then the capture marker, so the two scopes nest the same way they were opened. `T` is `VkQueue` or `VkCommandBuffer`.
 
-The owning `VkDevice` is supplied by the caller rather than resolved from [GetRenderDevice()](RenderGraph-api.md#namespacemuyo1ad8261c5e63357faeb7661977e00ba388): `muyo_device` is usable by a library client that owns its own device, and a marker that resolves the process-wide singleton labels the wrong device or none (#274).
+The owning `VkDevice` is supplied by the caller: `muyo_device` is usable by a library client that owns its own device, and a marker that resolved a process-wide device would label the wrong one or none (#274).
 
 This lives in the engine rather than `muyo_device` because it composes two concerns: the Vulkan label belongs to the device layer, and the capture backend is host policy (`CaptureTool.h`). Keeping it out of `Debug.h` is what lets a consumer link `muyo_device` alone without unresolved [ScopedCaptureMarker](#classmuyo11scopedcapturemarker) symbols; the graph and the engine include this header explicitly (#275).
 

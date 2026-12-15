@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <stdexcept>
 #include <utility>
 
 #include "Debug.h"
@@ -362,14 +361,5 @@ VkImageView VkGraphResourceAllocator::CreateImageView(const VkImageViewCreateInf
 void VkGraphResourceAllocator::DestroyImageView(VkImageView view)
 {
     if (view != VK_NULL_HANDLE) vkDestroyImageView(m_device.GetDevice(), view, nullptr);
-}
-
-std::unique_ptr<RenderGraph::IGraphResourceAllocator> CreateVkGraphResourceAllocator(VkRenderDevice* device)
-{
-    if (device == nullptr)
-    {
-        throw std::runtime_error("CreateVkGraphResourceAllocator: the render device is null.");
-    }
-    return std::make_unique<VkGraphResourceAllocator>(*device, *GetMemoryAllocator());
 }
 }  // namespace Muyo

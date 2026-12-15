@@ -31,7 +31,6 @@
 #include "TransientMemoryPlanner.h"
 #include "TransientResources.h"
 #include "VkExtFuncsLoader.h"
-#include "VkGraphResourceAllocator.h"
 #include "vulkan/vulkan_core.h"
 
 namespace
@@ -660,9 +659,6 @@ struct RenderGraphBuilder::Impl
     CompiledRenderGraph m_compiledGraph;
 
     DependencyGraph<std::string> m_dependencyGraph;
-    /// Allocator owned by the convenience constructor. Declared before `m_services` because that
-    /// constructor initialises it first and points the services at it.
-    std::unique_ptr<IGraphResourceAllocator> m_ownedResourceAllocator;
     /// The injected services, declared **before** the members whose construction dereferences them: a
     /// member initialiser list runs in declaration order, so putting this first is what lets
     /// `RequireServices` reject a missing one by name before anything dereferences it.
@@ -737,17 +733,6 @@ RenderGraphBuilder::Impl::Impl(const RenderGraphServices& services, uint32_t inF
     Initialise();
 }
 
-RenderGraphBuilder::Impl::Impl(VkRenderDevice* renderDevice, uint32_t inFlightCount)
-    : m_ownedResourceAllocator(CreateVkGraphResourceAllocator(renderDevice))
-    , m_services(RequireServices(
-          RenderGraphServices{.device = renderDevice, .resourceAllocator = m_ownedResourceAllocator.get()}))
-    , m_shaderAssetManager(m_services.device->GetDevice())
-    , m_vkDevice(m_services.device->GetDevice())
-    , m_executor(m_services.device, inFlightCount)
-{
-    Initialise();
-}
-
 void RenderGraphBuilder::Impl::Initialise()
 {
     if (m_services.descriptorHeap == nullptr && m_services.device->IsDescriptorHeapEnabled())
@@ -806,11 +791,6 @@ RenderGraphBuilder::Impl::~Impl()
 
 RenderGraphBuilder::RenderGraphBuilder(const RenderGraphServices& services, uint32_t inFlightCount)
     : m_impl(std::make_unique<Impl>(services, inFlightCount))
-{
-}
-
-RenderGraphBuilder::RenderGraphBuilder(VkRenderDevice* renderDevice, uint32_t inFlightCount)
-    : m_impl(std::make_unique<Impl>(renderDevice, inFlightCount))
 {
 }
 
