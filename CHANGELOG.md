@@ -175,6 +175,25 @@ commit that deprecated it (#87).
 
 ### Fixed
 
+- **A resource's barrier state remembered only its last reader, so a reader at another stage could
+  see stale data and a later writer could overtake an earlier reader.** The state now keeps the pending
+  write and the union of readers since it, and derives a reader's barrier source from both; a write after
+  several readers waits for all of their stages and access masks (WAR), and a release barrier covers
+  every access in its queue-family domain rather than the last one. A reader at a different stage is a
+  barrier even without a pending write, and while a write is pending every reader gets its own barrier
+  immediately before it rather than relying on one barrier's second synchronization scope reaching past
+  the intervening nodes: #344's RTX 3090 trace has one all-commands barrier before the first of three
+  readers, and the specification's second scope covers the later two but the run reports them stale. The
+  device-free barrier-derivation cases that moved to `muyo-renderer` with the renderer split (#318) are
+  restored in `src/tests`, with multi-reader cases that fail on the previous revision (#344, #359;
+  hardware verification pending on the review machine).
+- **A queue-family release barrier could name the HOST stage and fail validation.** A GPU node's
+  `HOST_WRITE` use was accumulated into the release source scope, so with distinct queue families the
+  barrier carried `HOST_BIT`/`HOST_WRITE_BIT` (`VUID-VkBufferMemoryBarrier2-srcStageMask-03851` /
+  `srcAccessMask-03917`). The release source now carries only queue-family accesses: host writes are
+  ordered by the in-family barrier and queue submission, and a host-only producer releases with an empty
+  source scope. A cross-family acquire whose first consumer use is host-side has no valid barrier and is
+  reported by name instead.
 - **A failed `DescriptorHeapService::Initialize` left the service half-initialized.** The device, config and
   in-flight count were committed before the later descriptor-size and heap-maximum checks, so a throwing
   `Initialize` left `IsInitialized()` true and `GetConfig()` naming the rejected config. `Initialize` now

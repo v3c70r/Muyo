@@ -12,21 +12,57 @@
 
 namespace Muyo::RenderGraph
 {
-/// What the graph has recorded about a resource's most recent access.
+/// Stage and access bits that describe host operations. They may appear in an in-family barrier, which orders
+/// the host write against device work, but never in a queue-family transfer barrier: a barrier with distinct
+/// families must not name HOST_BIT (VUID-VkBufferMemoryBarrier2-srcStageMask-03851, and
+/// VUID-VkImageMemoryBarrier2-srcStageMask-03854 for images), and HOST_* access without that stage violates
+/// VUID-VkBufferMemoryBarrier2-srcAccessMask-03917.
+inline constexpr VkPipelineStageFlags2 kHostStageBits = VK_PIPELINE_STAGE_2_HOST_BIT;
+inline constexpr VkAccessFlags2 kHostAccessBits = VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_HOST_WRITE_BIT;
+
+/// What the graph has recorded about a resource's accesses in the current execution.
 ///
 /// One of these is kept per resource for the duration of one `Execute`. It is a plain struct, and the
-/// derivation below is a free function, so the barrier a pair of uses produces can be checked without a
+/// derivation below is a free function, so the barrier a sequence of uses produces can be checked without a
 /// device - which is the only way to test that the *masks* are right rather than that a run happened to
 /// validate.
+///
+/// `last*` describe the most recent use. The `writer*`/`reader*` pair is the history the next barrier is
+/// derived from: the most recent write and the union of every reader since it. Keeping only the last use left
+/// two holes (#359): a reader at a different stage from the previous reader was not ordered against the
+/// write, and a write after several readers did not wait for the earlier ones. A write replaces the history;
+/// a read joins the reader union. `performed*` is the union of every queue-family access in the current
+/// domain, which is what a release barrier's first scope must cover; host accesses are excluded because a
+/// cross-family release barrier cannot name HOST.
 struct BarrierPriorState
 {
     bool bSeen = false;             ///< A GPU use of this resource has been recorded in this execution.
-    VkAccessFlags2 lastAccess = 0;  ///< Access mask of that use; the barrier's source scope.
-    VkPipelineStageFlags2 lastStages = VK_PIPELINE_STAGE_2_NONE;  ///< Its stages; the source stage scope.
+    VkAccessFlags2 lastAccess = 0;  ///< Access mask of the most recent use.
+    VkPipelineStageFlags2 lastStages =
+        VK_PIPELINE_STAGE_2_NONE;  ///< Its stages, filtered to the device's enabled stages.
     VkImageLayout lastLayout = VK_IMAGE_LAYOUT_UNDEFINED;         ///< The layout it left the resource in.
     ResourceIOType lastIo = ResourceIOType::READ;                 ///< Its direction, for the WAR/WAW test.
     bool bWrittenByHost = false;        ///< The last writer was a CPU node, so the write needs flushing.
     int32_t pendingAcquireFamily = -1;  ///< Producer queue family when an ownership handover is pending.
+
+    /// @name History since the most recent write (or since the resource entered this queue family)
+    /// A write replaces the history (and clears the reader union); a read is ORed into `reader*`. The history
+    /// is the source scope for the next barrier: the pending write is the availability source for readers, and
+    /// the reader union is the WAR/layout-ordering source for the next write. A hand-built state that leaves
+    /// these fields empty is derived from `last*` instead.
+    /// @{
+    VkPipelineStageFlags2 writerStages = VK_PIPELINE_STAGE_2_NONE;  ///< The most recent write's stages.
+    VkAccessFlags2 writerAccess = 0;                                ///< The most recent write's access mask.
+    VkPipelineStageFlags2 readerStages = VK_PIPELINE_STAGE_2_NONE;  ///< Union of readers since that write.
+    VkAccessFlags2 readerAccess = 0;                                ///< Union of those readers' access masks.
+    /// @}
+
+    /// Union of every queue-family access recorded in the current queue-family domain, with host stage/access
+    /// bits excluded: a release barrier with distinct families must not name HOST, and host writes are ordered
+    /// by queue submission and the in-family barrier before the next device use. A release barrier's first
+    /// scope covers this union, not only the final use.
+    VkPipelineStageFlags2 performedStages = VK_PIPELINE_STAGE_2_NONE;
+    VkAccessFlags2 performedAccess = 0;
 };
 
 /// The masks, layouts and queue-family indices one barrier between two uses needs.
@@ -49,10 +85,11 @@ struct BarrierMasks
 /// Derive the barrier between a resource's last recorded access and the next use.
 ///
 /// The stage masks come from the uses themselves: `ResolvedResourceUse::stages` is the destination scope,
-/// and the previous use's stages are the source scope. That is the whole point of the table in
-/// `ResourceUseResolver.h` - a colour attachment write is ordered at `COLOR_ATTACHMENT_OUTPUT` and a
-/// vertex-buffer read at `VERTEX_INPUT`, rather than both at `ALL_COMMANDS`. The three cases where the
-/// previous stages are not known or are not the source are handled explicitly:
+/// and the recorded history since the previous write is the source scope - the pending write unioned with
+/// every reader since it. That is the whole point of the table in `ResourceUseResolver.h` - a colour
+/// attachment write is ordered at `COLOR_ATTACHMENT_OUTPUT` and a vertex-buffer read at `VERTEX_INPUT`,
+/// rather than both at `ALL_COMMANDS`. The three cases where the recorded stages are not known or are not
+/// the source are handled explicitly:
 ///
 /// - **First use in an execution.** The contents are discarded (the image goes from `UNDEFINED`), so
 ///   there is nothing to wait for: `TOP_OF_PIPE`, no source access.
@@ -60,11 +97,22 @@ struct BarrierMasks
 ///   access is `HOST_WRITE` - which is also what the destination-stage VUIDs require of a mask that
 ///   includes `HOST_WRITE`.
 /// - **Ownership handover pending.** The producing queue's stages are not recorded in this execution
-///   (the release barrier carried them), so the acquire waits on `ALL_COMMANDS`.
+///   (the release barrier carried them), so the acquire waits on `ALL_COMMANDS`. A host-side first use in
+///   the consumer family has no valid acquire barrier - HOST cannot appear in a cross-family barrier - and is
+///   reported instead of emitted.
 ///
 /// A barrier is recorded when any of the following is true, and skipped otherwise: the first use, a
-/// pending acquire, a host write to flush, a change of access mask, a change of layout, or a write on
-/// either side (a WAW or WAR hazard remains even when the masks are identical).
+/// pending acquire, a host write to flush, a pending write for a reader, a change of stage mask, a change of
+/// access mask, a change of layout, or a write on either side (a WAW or WAR hazard remains even when the
+/// masks are identical).
+///
+/// A reader with a pending write gets its own barrier even when an earlier reader's barrier would already
+/// cover it under the specification's second synchronization scope. That scope does cover every later command
+/// submitted to the queue, so one barrier after the write would be sufficient there; but #344's RTX 3090 run
+/// is exactly a write followed by three readers relying on that reach and observing stale data, so the graph
+/// does not depend on one barrier's second scope extending past the intervening nodes. The redundant barrier
+/// is legal Vulkan and keeps the dependency adjacent to each reader. Hardware verification is pending on the
+/// review machine.
 ///
 /// Stage bits are also masked against the stages the device actually enables. The table names a union of
 /// the stages that can touch a resource, and a stage bit whose feature is not enabled may not appear in a
@@ -80,7 +128,8 @@ struct BarrierMasks
 ///                        destination.
 /// @param supportedStages Stage bits this device enables; see `RenderGraphBuilder::SupportedStages()`.
 /// @return The masks and layouts of the barrier, and whether one is needed.
-/// @throws std::runtime_error if every stage the use needs is one this device does not enable.
+/// @throws std::runtime_error if every stage the use needs is one this device does not enable, or if a
+///         pending handover's first use in the consumer family is host-side.
 inline BarrierMasks DeriveBarrierMasks(const BarrierPriorState& prior, const ResolvedResourceUse& use,
                                        uint32_t queueFamily,
                                        VkPipelineStageFlags2 supportedStages = ~VkPipelineStageFlags2{0})
@@ -88,6 +137,21 @@ inline BarrierMasks DeriveBarrierMasks(const BarrierPriorState& prior, const Res
     BarrierMasks masks{};
 
     const bool bAcquire = prior.pendingAcquireFamily >= 0;
+    const bool bCrossFamilyAcquire = bAcquire && prior.pendingAcquireFamily != static_cast<int32_t>(queueFamily);
+    if (bCrossFamilyAcquire && ((use.stages & kHostStageBits) != 0 || (use.access & kHostAccessBits) != 0))
+    {
+        throw std::runtime_error(
+            "Queue handover of '" + use.handle +
+            "' starts with a host-side use in the consumer family. A cross-family barrier cannot name the HOST "
+            "stage or host access (VUID-VkBufferMemoryBarrier2-srcStageMask-03851, "
+            "VUID-VkImageMemoryBarrier2-srcStageMask-03854, and the access-mask VUIDs); order a device use "
+            "first or keep the resource in one family.");
+    }
+    // A state recorded by the execution carries the history; a state built by hand with only the legacy
+    // `last*` fields carries none and derives from those instead.
+    const bool bHasHistory = prior.writerStages != VK_PIPELINE_STAGE_2_NONE ||
+                             prior.readerStages != VK_PIPELINE_STAGE_2_NONE ||
+                             prior.performedStages != VK_PIPELINE_STAGE_2_NONE;
 
     if (bAcquire)
     {
@@ -103,8 +167,18 @@ inline BarrierMasks DeriveBarrierMasks(const BarrierPriorState& prior, const Res
     }
     else if (prior.bSeen)
     {
-        masks.srcStage = prior.lastStages;
-        masks.srcAccess = prior.lastAccess;
+        if (bHasHistory)
+        {
+            // The pending write is the availability source; the readers since it must also finish before this
+            // use (and before a layout transition). Both are in the first scope.
+            masks.srcStage = prior.writerStages | prior.readerStages;
+            masks.srcAccess = prior.writerAccess | prior.readerAccess;
+        }
+        else
+        {
+            masks.srcStage = prior.lastStages;
+            masks.srcAccess = prior.lastAccess;
+        }
     }
     else
     {
@@ -132,10 +206,16 @@ inline BarrierMasks DeriveBarrierMasks(const BarrierPriorState& prior, const Res
     masks.srcQueueFamily = bAcquire ? static_cast<uint32_t>(prior.pendingAcquireFamily) : VK_QUEUE_FAMILY_IGNORED;
     masks.dstQueueFamily = bAcquire ? queueFamily : VK_QUEUE_FAMILY_IGNORED;
 
-    // A write on either side leaves a hazard even when the access and layout are unchanged.
-    const bool bHazard = prior.lastIo != ResourceIOType::READ || use.io != ResourceIOType::READ;
-    masks.bNeeded = bAcquire || prior.bWrittenByHost || !prior.bSeen || (prior.lastAccess != use.access) ||
-                    (prior.lastLayout != use.imageLayout) || bHazard;
+    // A write on either side leaves a hazard even when the access and layout are unchanged. A reader with a
+    // pending write gets its own barrier (#344, see the doc comment), and a stage change is a barrier even
+    // without a write because the previous barrier's destination scope named the previous reader's stages
+    // only (#359). `masks.dstStage` is already filtered, and so are the stored stages, so a stage the device
+    // does not enable cannot make this comparison fire.
+    const bool bWriteOnEitherSide = prior.lastIo != ResourceIOType::READ || use.io != ResourceIOType::READ;
+    const bool bWriterPending = bHasHistory && prior.writerStages != VK_PIPELINE_STAGE_2_NONE;
+    const bool bStageChanged = prior.lastStages != masks.dstStage;
+    masks.bNeeded = bAcquire || prior.bWrittenByHost || !prior.bSeen || bWriterPending || bWriteOnEitherSide ||
+                    (prior.lastAccess != use.access) || bStageChanged || (prior.lastLayout != use.imageLayout);
 
     return masks;
 }
@@ -156,6 +236,15 @@ struct QueueTransferBarriers
 /// The destination scope is empty because the acquire barrier on the consumer side names it; waiting on
 /// `ALL_COMMANDS` on both sides would make the handover wait for work neither side has.
 ///
+/// The source scope covers every access recorded in the producer's queue-family domain (`performed*`), not
+/// only the most recent use: the release operation is what makes the source queue's writes available to the
+/// destination family, so an earlier write or reader dropped from that scope would not be ordered by the
+/// handover (#359). It names only queue-family ("device") accesses: HOST stage/access are stripped because a
+/// release barrier with distinct families must not name them (VUID-VkBufferMemoryBarrier2-srcStageMask-03851 /
+/// -srcAccessMask-03917). Host writes are ordered by queue submission and by the in-family barrier before the
+/// next device use, so a host-only producer releases with an empty source scope. A state built by hand
+/// without the history falls back to its last use, filtered the same way.
+///
 /// Free and device-free so the recorded barrier can be asserted without a device - the same reason
 /// `DeriveBarrierMasks` is. Nothing here reads the handle: a test may pass `VK_NULL_HANDLE` and check the
 /// masks and indices, which are the part that regressed in #153.
@@ -174,14 +263,20 @@ inline void AppendReleaseTransfer(QueueTransferBarriers& out, const std::string&
                                   VkImage image, VkBuffer buffer, VkImageAspectFlags aspect,
                                   const BarrierPriorState& prior, uint32_t srcFamily, uint32_t dstFamily)
 {
+    const bool bHasHistory = prior.performedStages != VK_PIPELINE_STAGE_2_NONE || prior.performedAccess != 0;
+    // `performed*` already excludes host accesses; masking the fallback as well covers a hand-built state whose
+    // `last*` fields carried them, and keeps this function's output valid regardless of how the state was made.
+    const VkPipelineStageFlags2 srcStage = (bHasHistory ? prior.performedStages : prior.lastStages) & ~kHostStageBits;
+    const VkAccessFlags2 srcAccess = (bHasHistory ? prior.performedAccess : prior.lastAccess) & ~kHostAccessBits;
+
     switch (kind)
     {
         case ResourceKind::IMAGE:
         {
             VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-            barrier.srcStageMask = prior.lastStages;
+            barrier.srcStageMask = srcStage;
             barrier.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
-            barrier.srcAccessMask = prior.lastAccess;
+            barrier.srcAccessMask = srcAccess;
             barrier.dstAccessMask = 0;
             barrier.oldLayout = prior.lastLayout;
             barrier.newLayout = prior.lastLayout;
@@ -196,9 +291,9 @@ inline void AppendReleaseTransfer(QueueTransferBarriers& out, const std::string&
         case ResourceKind::ACCELERATION_STRUCTURE:
         {
             VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-            barrier.srcStageMask = prior.lastStages;
+            barrier.srcStageMask = srcStage;
             barrier.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
-            barrier.srcAccessMask = prior.lastAccess;
+            barrier.srcAccessMask = srcAccess;
             barrier.dstAccessMask = 0;
             barrier.srcQueueFamilyIndex = srcFamily;
             barrier.dstQueueFamilyIndex = dstFamily;
@@ -398,6 +493,15 @@ inline void ApplyHostWrites(const std::vector<ResolvedResourceUse>& uses,
         BarrierPriorState& state = states[use.handle];
         state.bWrittenByHost = true;
         state.bSeen = false;
+        // The host write is the pending writer: the first GPU use takes the `bWrittenByHost` branch, and a
+        // later reader after that first use still needs a barrier whose source names the host. Prior GPU
+        // history belongs to content the host write has just overwritten.
+        state.writerStages = VK_PIPELINE_STAGE_2_HOST_BIT;
+        state.writerAccess = VK_ACCESS_2_HOST_WRITE_BIT;
+        state.readerStages = VK_PIPELINE_STAGE_2_NONE;
+        state.readerAccess = 0;
+        state.performedStages = VK_PIPELINE_STAGE_2_NONE;
+        state.performedAccess = 0;
     }
 }
 
@@ -423,6 +527,15 @@ inline void SeedImportedImageLayout(BarrierPriorState& state, VkImageLayout curr
     state.lastIo = ResourceIOType::READ;
     state.bWrittenByHost = false;
     state.pendingAcquireFamily = -1;
+    // The content predates the execution, so treat its producer as a pending write whose availability the
+    // caller's external wait supplied: every reader gets a barrier sourced from ALL_COMMANDS/0, and the
+    // stated layout is the first barrier's old layout.
+    state.writerStages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    state.writerAccess = 0;
+    state.readerStages = VK_PIPELINE_STAGE_2_NONE;
+    state.readerAccess = 0;
+    state.performedStages = VK_PIPELINE_STAGE_2_NONE;
+    state.performedAccess = 0;
 }
 
 /// Record a use as the resource's new prior state.
@@ -439,13 +552,60 @@ inline void SeedImportedImageLayout(BarrierPriorState& state, VkImageLayout curr
 inline BarrierPriorState RecordAccess(BarrierPriorState prior, const ResolvedResourceUse& use,
                                       VkPipelineStageFlags2 supportedStages = ~VkPipelineStageFlags2{0})
 {
+    const VkPipelineStageFlags2 stages = use.stages & supportedStages;
+
+    // A use that consumes a pending acquire starts a new history on the consumer family: the producer's
+    // accesses were handed over by the release/acquire pair, and this family's release barrier must cover
+    // only what happened here.
+    const bool bConsumedAcquire = prior.pendingAcquireFamily >= 0;
+    if (bConsumedAcquire)
+    {
+        prior.writerStages = VK_PIPELINE_STAGE_2_NONE;
+        prior.writerAccess = 0;
+        prior.readerStages = VK_PIPELINE_STAGE_2_NONE;
+        prior.readerAccess = 0;
+        prior.performedStages = VK_PIPELINE_STAGE_2_NONE;
+        prior.performedAccess = 0;
+    }
+
     prior.bSeen = true;
     prior.lastAccess = use.access;
-    prior.lastStages = use.stages & supportedStages;
+    prior.lastStages = stages;
     prior.lastLayout = use.imageLayout;
     prior.lastIo = use.io;
     prior.bWrittenByHost = false;
     prior.pendingAcquireFamily = -1;
+
+    // A release barrier's source scope is the queue-family accesses only: a cross-family barrier must not name
+    // the HOST stage or HOST access (VUID-VkBufferMemoryBarrier2-srcStageMask-03851 / -srcAccessMask-03917).
+    // A host write is ordered by queue submission and by the in-family barrier before the next device use.
+    prior.performedStages |= stages & ~kHostStageBits;
+    prior.performedAccess |= use.access & ~kHostAccessBits;
+
+    if (IsWrite(use.io))
+    {
+        // The new write is the availability source for readers, and this barrier's first scope already
+        // covered every prior reader; the reader union starts again from this write.
+        prior.writerStages = stages;
+        prior.writerAccess = use.access;
+        prior.readerStages = VK_PIPELINE_STAGE_2_NONE;
+        prior.readerAccess = 0;
+    }
+    else
+    {
+        // A reader joins the union since the last write. The pending writer (if any) stays the availability
+        // source; the union is the WAR/layout-ordering source for the next write or transition.
+        if (bConsumedAcquire)
+        {
+            // The write whose content this reader consumed came through the acquire, not from this family.
+            // Keep it as the pending writer, with the imported seed's ALL_COMMANDS/0 marker, so every later
+            // reader on this family still gets a barrier whose source names that content (#344).
+            prior.writerStages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            prior.writerAccess = 0;
+        }
+        prior.readerStages |= stages;
+        prior.readerAccess |= use.access;
+    }
     return prior;
 }
 /// The barriers one node's uses add up to.
