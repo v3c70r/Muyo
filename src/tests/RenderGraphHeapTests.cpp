@@ -251,14 +251,14 @@ struct HeapCopyPush
     uint32_t outputIndex;
 };
 
-/// The eager form of `ResolveResource`'s IGraphBuffer view: the callback/readback side of the public
-/// surface takes non-const `IGraphBuffer*`, while `ResolveResource` returns const (#341).
+/// Resolve a handle to its mutable buffer view: `ResolveResource` returns the resource mutable, so no
+/// `const_cast` is needed (#341).
 IGraphBuffer* ResolveMutableBuffer(RenderGraphBuilder& builder, const ResourceHandle& handle)
 {
-    const IGraphResource* pResource = builder.ResolveResource(handle);
+    IGraphResource* pResource = builder.ResolveResource(handle);
     REQUIRE(pResource != nullptr);
     REQUIRE(pResource->GetResourceKind() == ResourceKind::BUFFER);
-    return const_cast<IGraphBuffer*>(static_cast<const IGraphBuffer*>(pResource));
+    return static_cast<IGraphBuffer*>(pResource);
 }
 
 /// A node callback that records the two heap indices as the shader's push block and dispatches one workgroup.
@@ -503,7 +503,7 @@ TEST_CASE("Descriptor heap: a buffer range above the device limit fails at Build
     {
         const uint64_t nLimit = fixture.properties.limits.maxStorageBufferRange;
         const uint64_t nOversize = nLimit + 1;
-        const FakeImportedBuffer oversizeBuffer(
+        FakeImportedBuffer oversizeBuffer(
             static_cast<size_t>(nOversize),
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
         RenderGraphBuilder builder(services);
