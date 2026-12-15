@@ -48,6 +48,16 @@ commit that deprecated it (#87).
 - **Test coverage for a client-owned device.** Device debug markers and `CreateShaderModule` are
   exercised on a `VkRenderDevice` the test constructs itself, with the process-wide singleton left
   uninitialised (#274, #276, #291).
+- **Library-side coverage restored for the six library-subject tests that moved in #318.** The
+  `DescriptorHeapServiceTests`, `DeviceCapabilityTests`, `DebugCallbackTests`, `RenderGraphHeapTests`,
+  `RenderGraphPipelineCacheTests` and `RenderGraphShaderCacheTests` cases run again in `tests` and
+  `rg_tests` without renderer types (#321): device-free capability lookups, cache constructor
+  contracts and `PushData` errors in `tests`; descriptor-heap service and graph-binding coverage
+  (descriptor content cache, rotating imports, per-execution re-pointing, root data and push coverage),
+  device capability/aliasing/marker/`CreateShaderModule` cases, the validation-abort fork test and the
+  shared pipeline/shader caches in `rg_tests`. Device cases use library-only fixtures and embedded
+  SPIR-V words, and heap cases skip with a named reason when the descriptor-heap extensions/features
+  (or the ray-tracing features in an RT build) are absent.
 - **An installable CMake package.** `cmake --install` writes `Muyo::muyo_rg` and `Muyo::muyo_device`
   (plus the VMA and SPIRV-Reflect targets they use) to `<prefix>/lib/cmake/muyo_rg/`, so a consumer can
   `find_package(muyo_rg 0.1 REQUIRED)` and link `Muyo::muyo_rg` without the source tree. The installed

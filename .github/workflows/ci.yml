@@ -438,12 +438,16 @@ jobs:
             vulkaninfo 2>/dev/null | grep -m1 "KHRONOS_validation" || echo "no validation layer line"
             echo "queue counts: $(vulkaninfo 2>/dev/null | grep -c queueCount) families reported below"
             vulkaninfo 2>/dev/null | grep -E "queueCount" || true
-            # No exclusion is subtracted. The one deliberate VUID this used to forgive
-            # (`VUID-vkWaitForFences-pFences-parameter`) came from the fork test in `DebugCallbackTests`,
-            # which moved to muyo-renderer with the renderer suite (#318); every VUID seen here is
-            # unexpected.
+            # Exactly one deliberate VUID is expected: the DebugCallback fork test's child process
+            # passes an invalid fence, and the layer and the callback's FatalAbort diagnostic each
+            # print `VUID-vkWaitForFences-pFences-parameter`. Subtract that exact id from the unique
+            # list; every other VUID is unexpected. (A platform without process spawn only WARNs in
+            # the fork test, so a run that did not execute it is expected to show none.)
+            expected_vuid="VUID-vkWaitForFences-pFences-parameter"
             seen=$(grep -oE "#?VUID-[A-Za-z0-9-]+" tests.err 2>/dev/null | tr -d '#' | sort -u || true)
-            unexpected=$(printf '%s\n' "$seen" | grep -c . || true)
+            expected_seen=$(printf '%s\n' "$seen" | grep -cxF "$expected_vuid" || true)
+            expected_occurrences=$(grep -oF "$expected_vuid" tests.err 2>/dev/null | wc -l || true)
+            unexpected=$(printf '%s\n' "$seen" | grep -vxF "$expected_vuid" | grep -c . || true)
             # The toolchain states itself in the same block as the device does: a result is only evidence
             # about the compiler and sanitizer configuration that produced it, and both machines switch
             # between several. `-fno-sanitize-recover` is checked rather than assumed, because a build that
@@ -467,9 +471,10 @@ jobs:
               echo "sanitizer diagnostics in tests.err: ${diagnostics:-0}"
             fi
             echo "validation VUIDs seen: $(printf '%s' "$seen" | tr '\n' ' ')"
+            echo "expected deliberate VUID ($expected_vuid): $expected_seen unique id(s), $expected_occurrences raw occurrence(s); any other id is unexpected"
             echo "unexpected VUIDs: $unexpected"
             if [ "$unexpected" != "0" ]; then
-              echo "::error::$unexpected unexpected validation message(s); the debug callback asserts on ERROR, so this run should have aborted"
+              echo "::error::$unexpected unexpected validation message(s); only $expected_vuid is expected (DebugCallback fork test), and the debug callback asserts on ERROR, so any other run should have aborted"
             fi
           } | tee -a "$GITHUB_STEP_SUMMARY"
 

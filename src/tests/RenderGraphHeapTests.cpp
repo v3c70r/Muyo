@@ -28,10 +28,11 @@
 
 #include "Debug.h"
 #include "DescriptorHeapService.h"
-#include "HeapTestShaders.h"
+#include "LibraryTestDevice.h"
 #include "RenderGraph/RenderGraphBuilder.h"
 #include "RenderGraph/RenderGraphNodeResource.h"
 #include "RenderGraph/ShaderSourceProvider.h"
+#include "TestShaderSources.h"
 #include "VkGraphResourceAllocator.h"
 #include "VkMemoryAllocator.h"
 #include "VkRenderDevice.h"
@@ -40,209 +41,8 @@ namespace
 {
 using namespace Muyo;
 using namespace Muyo::RenderGraph;
+using namespace Muyo::TestSupport;
 using Catch::Matchers::ContainsSubstring;
-
-/// What the selected physical device reports for the heap path and its GLSL array-indexing prerequisites.
-struct DeviceHeapCapabilities
-{
-    bool bHeapExtensionsSupported = false;               ///< Both extensions and both features are present.
-    bool bStorageBufferArrayNonUniformIndexing = false;  ///< The Vulkan 1.2 feature GLSL heap arrays need.
-    bool bRayTracingSupported = false;                   ///< RT extensions and features, when compiled in.
-};
-
-DeviceHeapCapabilities QueryDeviceHeapCapabilities(VkPhysicalDevice physicalDevice)
-{
-    uint32_t nExtensionCount = 0;
-    VK_ASSERT(vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &nExtensionCount, nullptr));
-    std::vector<VkExtensionProperties> extensions(nExtensionCount);
-    VK_ASSERT(vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &nExtensionCount, extensions.data()));
-    const bool bExtensions = HasDeviceExtension(extensions, VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME) &&
-                             HasDeviceExtension(extensions, VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME);
-
-    VkPhysicalDeviceDescriptorHeapFeaturesEXT heapFeatures{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT};
-    VkPhysicalDeviceFeatures2 heapQuery{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    heapQuery.pNext = &heapFeatures;
-    vkGetPhysicalDeviceFeatures2(physicalDevice, &heapQuery);
-
-    VkPhysicalDeviceShaderUntypedPointersFeaturesKHR untypedFeatures{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_UNTYPED_POINTERS_FEATURES_KHR};
-    VkPhysicalDeviceFeatures2 untypedQuery{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    untypedQuery.pNext = &untypedFeatures;
-    vkGetPhysicalDeviceFeatures2(physicalDevice, &untypedQuery);
-
-    VkPhysicalDeviceVulkan12Features features12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-    VkPhysicalDeviceFeatures2 features12Query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    features12Query.pNext = &features12;
-    vkGetPhysicalDeviceFeatures2(physicalDevice, &features12Query);
-
-    DeviceHeapCapabilities capabilities;
-    capabilities.bHeapExtensionsSupported =
-        bExtensions && heapFeatures.descriptorHeap == VK_TRUE && untypedFeatures.shaderUntypedPointers == VK_TRUE;
-    capabilities.bStorageBufferArrayNonUniformIndexing =
-        features12.shaderStorageBufferArrayNonUniformIndexing == VK_TRUE;
-#ifdef FEATURE_RAY_TRACING
-    // A ray-tracing build's VkMemoryAllocator creates SBT/BVH pools during Initialize, and their buffer
-    // usage bits require the ray-tracing extensions to be enabled on the device (#287). Query before
-    // enabling, the same way the heap extensions are checked.
-    const bool bRayTracingExtensions = HasDeviceExtension(extensions, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
-                                       HasDeviceExtension(extensions, VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME) &&
-                                       HasDeviceExtension(extensions, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
-    VkPhysicalDeviceAccelerationStructureFeaturesKHR asFeatures{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
-    VkPhysicalDeviceRayTracingPipelineFeaturesKHR rtFeatures{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
-    VkPhysicalDeviceFeatures2 rtQuery{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    rtQuery.pNext = &asFeatures;
-    asFeatures.pNext = &rtFeatures;
-    vkGetPhysicalDeviceFeatures2(physicalDevice, &rtQuery);
-    capabilities.bRayTracingSupported = bRayTracingExtensions && asFeatures.accelerationStructure == VK_TRUE &&
-                                        rtFeatures.rayTracingPipeline == VK_TRUE;
-#endif
-    return capabilities;
-}
-
-/// Prints a loud, self-describing scope line once per process, then lets a case skip without pretending
-/// it ran.
-void SkipHeapCase(const std::string& reason)
-{
-    std::cerr << "[heap test] SKIP: " << reason << std::endl;
-    SKIP(reason);
-}
-
-/// A validated device with the descriptor-heap chain requested when the device supports it, plus the VMA
-/// allocator the graph allocator needs. No engine, no globals: the same construction the standalone
-/// graph tests use, with the heap extensions added for this suite.
-class HeapTestDevice
-{
-public:
-    HeapTestDevice()
-    {
-        device.Initialize({GetValidationExtensionName()}, {GetValidationLayerName()});
-        device.InitializeDebugMessenger();
-        capabilities = QueryDeviceHeapCapabilities(device.GetPhysicalDevice());
-        vkGetPhysicalDeviceProperties(device.GetPhysicalDevice(), &properties);
-
-        std::vector<const char*> deviceExtensions;
-        if (capabilities.bHeapExtensionsSupported)
-        {
-            deviceExtensions.push_back(VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME);
-            deviceExtensions.push_back(VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME);
-        }
-#ifdef FEATURE_RAY_TRACING
-        bAllocatorAvailable = capabilities.bRayTracingSupported;
-        VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructureFeatures{
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
-        VkPhysicalDeviceRayTracingPipelineFeaturesKHR rayTracingPipelineFeatures{
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
-        std::vector<void*> deviceFeatures;
-        if (capabilities.bRayTracingSupported)
-        {
-            deviceExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
-            deviceExtensions.push_back(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
-            deviceExtensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
-            accelerationStructureFeatures.accelerationStructure = VK_TRUE;
-            rayTracingPipelineFeatures.rayTracingPipeline = VK_TRUE;
-            deviceFeatures.push_back(&accelerationStructureFeatures);
-            deviceFeatures.push_back(&rayTracingPipelineFeatures);
-        }
-        device.CreateDevice(deviceExtensions, {}, nullptr, deviceFeatures);
-#else
-        device.CreateDevice(deviceExtensions, {});
-#endif
-        device.CreateCommandPools();
-        // In a ray-tracing build the VMA allocator cannot initialise without the RT extensions enabled.
-        if (bAllocatorAvailable)
-        {
-            allocator.Initalize(&device);
-        }
-        LogDevice();
-    }
-
-    ~HeapTestDevice()
-    {
-        device.DestroyCommandPools();
-        if (bAllocatorAvailable) allocator.Unintialize();
-        device.DestroyDevice();
-        device.Unintialize();
-    }
-
-    HeapTestDevice(const HeapTestDevice&) = delete;
-    HeapTestDevice& operator=(const HeapTestDevice&) = delete;
-
-    /// Skip the case loudly unless this device supports and enabled the heap path.
-    void RequireHeap() const
-    {
-        if (!bAllocatorAvailable)
-        {
-            SkipHeapCase("this ray-tracing build requires VK_KHR_ray_tracing_pipeline for the VMA allocator, and " +
-                         std::string(properties.deviceName) +
-                         " does not expose it; the heap cases did not run in this configuration");
-        }
-        if (!capabilities.bHeapExtensionsSupported)
-        {
-            SkipHeapCase("descriptor heap unsupported on " + std::string(properties.deviceName) +
-                         " (VK_EXT_descriptor_heap + VK_KHR_shader_untyped_pointers and both features are "
-                         "required); this case did not exercise the heap path");
-        }
-        REQUIRE(device.IsDescriptorHeapEnabled());
-        REQUIRE(device.IsShaderUntypedPointersEnabled());
-    }
-
-    VkRenderDevice device;
-    VkMemoryAllocator allocator;
-    VkPhysicalDeviceProperties properties{};
-    DeviceHeapCapabilities capabilities;
-
-private:
-    bool bAllocatorAvailable = true;
-
-    void LogDevice()
-    {
-        static bool bLogged = false;
-        if (bLogged) return;
-        bLogged = true;
-        VkPhysicalDeviceDriverProperties driverProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
-        VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-        properties2.pNext = &driverProperties;
-        vkGetPhysicalDeviceProperties2(device.GetPhysicalDevice(), &properties2);
-
-        std::cerr << "[heap test device] " << properties.deviceName << " (Vulkan "
-                  << VK_VERSION_MAJOR(properties.apiVersion) << "." << VK_VERSION_MINOR(properties.apiVersion) << "."
-                  << VK_VERSION_PATCH(properties.apiVersion) << ", driver=" << driverProperties.driverName << " "
-                  << driverProperties.driverInfo
-                  << ") - validation: " << (device.IsValidationLayerEnabled() ? "layer enabled" : "layer NOT enabled")
-                  << ", messenger=" << (device.HasDebugMessenger() ? "installed" : "NOT installed")
-                  << "; heap: descriptorHeap=" << (capabilities.bHeapExtensionsSupported ? "supported" : "unsupported")
-                  << " (" << (device.IsDescriptorHeapEnabled() ? "enabled" : "not enabled")
-                  << "), shaderStorageBufferArrayNonUniformIndexing="
-                  << (capabilities.bStorageBufferArrayNonUniformIndexing ? "supported" : "unsupported") << " ("
-                  << (device.IsShaderStorageBufferArrayNonUniformIndexingEnabled() ? "enabled" : "not enabled")
-                  << "); limits: maxStorageBufferRange=" << properties.limits.maxStorageBufferRange
-                  << ", maxUniformBufferRange=" << properties.limits.maxUniformBufferRange
-                  << ", maxPushDataSize=" << device.GetDescriptorHeapProperties().maxPushDataSize << std::endl;
-    }
-};
-
-/// The two embedded GLSL modules, served through the public shader-source provider so the test needs no
-/// `shaders/` directory and no compiler.
-class MemoryShaderSource final : public IShaderSourceProvider
-{
-public:
-    std::optional<std::vector<uint32_t>> LoadShader(const std::string& shaderName) const override
-    {
-        if (shaderName == "heapCopy")
-        {
-            return std::vector<uint32_t>(std::begin(TestShaders::HeapCopyWords), std::end(TestShaders::HeapCopyWords));
-        }
-        if (shaderName == "heapDynIndex")
-        {
-            return std::vector<uint32_t>(std::begin(TestShaders::HeapDynIndexWords),
-                                         std::end(TestShaders::HeapDynIndexWords));
-        }
-        return std::nullopt;
-    }
-};
 
 /// The node's push layout must match the GLSL `Push` block: two 32-bit heap indices.
 struct HeapCopyPush
@@ -330,7 +130,7 @@ TEST_CASE("Descriptor heap: a dynamically indexed GLSL heap buffer array creates
     VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
     DescriptorHeapService heap;
     heap.Initialize(&fixture.device);
-    const MemoryShaderSource shaderSource;
+    const TestShaderSource shaderSource;
 
     RenderGraphBuilder builder(RenderGraphServices{.device = &fixture.device,
                                                    .resourceAllocator = &graphAllocator,
@@ -378,7 +178,7 @@ TEST_CASE("Descriptor heap: graph-owned heap buffers gain the device-address bit
     VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
     DescriptorHeapService heap;
     heap.Initialize(&fixture.device);
-    const MemoryShaderSource shaderSource;
+    const TestShaderSource shaderSource;
     const RenderGraphServices services{.device = &fixture.device,
                                        .resourceAllocator = &graphAllocator,
                                        .descriptorHeap = &heap,
@@ -473,7 +273,7 @@ TEST_CASE("Descriptor heap: a buffer range above the device limit fails at Build
     VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
     DescriptorHeapService heap;
     heap.Initialize(&fixture.device);
-    const MemoryShaderSource shaderSource;
+    const TestShaderSource shaderSource;
     const RenderGraphServices services{.device = &fixture.device,
                                        .resourceAllocator = &graphAllocator,
                                        .descriptorHeap = &heap,
@@ -570,7 +370,7 @@ TEST_CASE("Descriptor heap: an over-capacity graph reports needed and configured
     HeapTestDevice fixture;
     fixture.RequireHeap();
     VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
-    const MemoryShaderSource shaderSource;
+    const TestShaderSource shaderSource;
 
     SECTION("static region: two distinct buffers against Config::bufferSlots = 1")
     {
@@ -697,7 +497,7 @@ TEST_CASE("Descriptor heap: a graph above the default Config reports both counts
     HeapTestDevice fixture;
     fixture.RequireHeap();
     VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
-    const MemoryShaderSource shaderSource;
+    const TestShaderSource shaderSource;
 
     SECTION("static: 257 distinct persistent buffers against the default 256")
     {
@@ -836,7 +636,7 @@ TEST_CASE("Descriptor heap: the ring ledger resolves an imported use's current k
     DescriptorHeapService::Config config;
     config.ringSlots = 1;
     heap.Initialize(&fixture.device, config);
-    const MemoryShaderSource shaderSource;
+    const TestShaderSource shaderSource;
 
     std::unique_ptr<IGraphBuffer> pBuffer = graphAllocator.CreateBuffer(
         sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,

@@ -522,12 +522,15 @@ FetchContent_MakeAvailable(Catch2)
 add_executable(tests
     src/tests/CaptureToolTest.cpp
     src/tests/DescriptorHeapServiceTest.cpp
+    src/tests/DeviceCapabilityLookupTests.cpp
     src/tests/DeviceEvidenceTest.cpp
     src/tests/ErrorReportingTests.cpp
     src/tests/PSODescTest.cpp
     src/tests/PipelineStateBuilderTest.cpp
     src/tests/RenderGraphBarrierTest.cpp
+    src/tests/RenderGraphCacheTests.cpp
     src/tests/RenderGraphLaneLayoutTest.cpp
+    src/tests/RenderGraphNodeContextTest.cpp
     src/tests/RenderGraphNodeShapeTest.cpp
     src/tests/RenderGraphTraceTest.cpp
     src/tests/ScopedMarkerMacroTest.cpp
@@ -547,10 +550,17 @@ include(Catch)
 # issue #272's "`muyo_rg` builds and its tests run without linking the engine" as an executable rather than
 # a claim: a reintroduced engine dependency fails this link.
 add_executable(rg_tests
-    src/tests/RenderGraphHeapTests.cpp
-    src/tests/RenderGraphStandaloneTests.cpp
+    src/tests/DebugCallbackTests.cpp
+    src/tests/DescriptorHeapServiceDeviceTests.cpp
+    src/tests/DeviceCapabilityTests.cpp
+    src/tests/DeviceEnumerationProbeTests.cpp
     src/tests/MuyoVersionTest.cpp
-    src/tests/DeviceEnumerationProbeTests.cpp)
+    src/tests/RenderGraphHeapBindingTests.cpp
+    src/tests/RenderGraphHeapTests.cpp
+    src/tests/RenderGraphPipelineCacheTests.cpp
+    src/tests/RenderGraphShaderCacheTests.cpp
+    src/tests/RenderGraphStandaloneTests.cpp
+)
 target_include_directories(rg_tests PRIVATE ${catch2_SOURCE_DIR}/src)
 target_link_libraries(rg_tests PRIVATE Catch2::Catch2WithMain muyo_rg muyo_device)
 # The expected version comes from `project(Muyo VERSION ...)` independently of the configured header,
