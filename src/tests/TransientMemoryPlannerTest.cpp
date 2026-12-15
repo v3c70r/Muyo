@@ -123,6 +123,64 @@ TEST_CASE("TransientMemoryPlanner: three disjoint transients share one offset", 
     CHECK(VerifyTransientMemoryPlan(plan, requests).empty());
 }
 
+TEST_CASE("TransientMemoryPlanner: a slot's members form the aliasing hand-over chain", "[TransientMemoryPlanner]")
+{
+    // #366. The planner places members in first-use order. That order is the chain the graph orders with
+    // alias hand-over barriers: each member's last use must precede the next member's first use.
+    const std::vector<TransientMemoryRequest> requests = {
+        BufferRequest("A", 1024, 256, 0, 1),
+        BufferRequest("B", 1024, 256, 2, 3),
+        BufferRequest("C", 1024, 256, 4, 5),
+    };
+
+    const TransientMemoryPlan plan = PlanTransientMemory(requests);
+    REQUIRE(plan.SlotCount() == 1);
+    REQUIRE(VerifyTransientMemoryPlan(plan, requests).empty());
+
+    const std::vector<TransientAliasHandover> handovers = TransientAliasHandovers(plan);
+    REQUIRE(handovers.size() == 2);
+    CHECK(handovers[0].from == "A");
+    CHECK(handovers[0].to == "B");
+    CHECK(handovers[1].from == "B");
+    CHECK(handovers[1].to == "C");
+
+    // No shared slot, no hand-over: the list is empty rather than containing unrelated pairs.
+    const std::vector<TransientMemoryRequest> overlapping = {
+        BufferRequest("A", 1024, 256, 0, 3),
+        BufferRequest("B", 1024, 256, 2, 4),
+    };
+    const TransientMemoryPlan separate = PlanTransientMemory(overlapping);
+    CHECK(TransientAliasHandovers(separate).empty());
+}
+
+TEST_CASE("TransientMemoryPlanner: a request that cannot share gets a slot of its own", "[TransientMemoryPlanner]")
+{
+    // #366. The builder marks a host-written transient non-shareable: host writes run before the execution's
+    // GPU work is submitted, so no device barrier can order an earlier member's GPU use before a later
+    // member's host write. It must therefore never join another request's slot, while the shareable
+    // resources still pack together around it.
+    std::vector<TransientMemoryRequest> requests = {
+        BufferRequest("A", 1024, 256, 0, 1),
+        BufferRequest("HostWritten", 1024, 256, 2, 3),
+        BufferRequest("B", 1024, 256, 4, 5),
+    };
+    requests[1].canShareSlot = false;
+
+    const TransientMemoryPlan plan = PlanTransientMemory(requests);
+    REQUIRE(plan.SlotCount() == 2);
+    CHECK(plan.reservedBytes == 2048);
+    CHECK(VerifyTransientMemoryPlan(plan, requests).empty());
+
+    const std::vector<TransientAliasHandover> handovers = TransientAliasHandovers(plan);
+    // A and B can share once the non-shareable request has its own slot; the non-shareable request is in no
+    // hand-over.
+    for (const TransientAliasHandover& handover : handovers)
+    {
+        CHECK(handover.from != "HostWritten");
+        CHECK(handover.to != "HostWritten");
+    }
+}
+
 TEST_CASE("TransientMemoryPlanner: an offset is aligned for every member, not only the widest",
           "[TransientMemoryPlanner]")
 {
@@ -422,6 +480,21 @@ TEST_CASE("TransientMemoryPlanner: the verifier rejects a plan that broke its ow
         const std::string problem = VerifyTransientMemoryPlan(good, spanning);
         INFO("verifier said: " << problem);
         CHECK_THAT(problem, Catch::Matchers::ContainsSubstring("cannot share a slot"));
+    }
+    SECTION("A slot whose members are out of hand-over order")
+    {
+        // The plan's slot-members order is what `TransientAliasHandovers` treats as the dependency chain.
+        // Non-overlap alone is not enough if a plan reverses the order: the barrier for "A" would wait on
+        // "B"'s last use, which is in the future.
+        TransientMemoryPlan broken = good;
+        REQUIRE(broken.blocks.size() == 1);
+        REQUIRE(broken.blocks.front().slots.size() == 1);
+        REQUIRE(broken.blocks.front().slots[0].members.size() == 2);
+        std::swap(broken.blocks.front().slots[0].members[0], broken.blocks.front().slots[0].members[1]);
+        const std::string problem = VerifyTransientMemoryPlan(broken, shared);
+        INFO("verifier said: " << problem);
+        CHECK_THAT(problem, Catch::Matchers::ContainsSubstring("hand-over order") &&
+                                Catch::Matchers::ContainsSubstring("'A'") && Catch::Matchers::ContainsSubstring("'B'"));
     }
 }
 }  // namespace Muyo::RenderGraph

@@ -33,7 +33,8 @@ inline constexpr VkAccessFlags2 kHostAccessBits = VK_ACCESS_2_HOST_READ_BIT | VK
 /// write, and a write after several readers did not wait for the earlier ones. A write replaces the history;
 /// a read joins the reader union. `performed*` is the union of every queue-family access in the current
 /// domain, which is what a release barrier's first scope must cover; host accesses are excluded because a
-/// cross-family release barrier cannot name HOST.
+/// cross-family release barrier cannot name HOST. `alias*` carries the previous occupant's last-use scope
+/// when the resource aliases a slot the previous occupant used (#366).
 struct BarrierPriorState
 {
     bool bSeen = false;             ///< A GPU use of this resource has been recorded in this execution.
@@ -63,6 +64,17 @@ struct BarrierPriorState
     /// scope covers this union, not only the final use.
     VkPipelineStageFlags2 performedStages = VK_PIPELINE_STAGE_2_NONE;
     VkAccessFlags2 performedAccess = 0;
+
+    /// @name Aliasing hand-over
+    /// The previous slot occupant's last-use scope, seeded at the start of an execution for a resource the
+    /// planner placed after another in the same slot. It is consulted only when this resource has not been
+    /// seen yet (or was host-written before its first GPU use), and it only contributes to the first
+    /// barrier's source scope: `lastLayout`/`bSeen` stay this resource's own, so an aliased image still
+    /// transitions from its own `UNDEFINED` layout. `RecordAccess` clears it after the first use.
+    /// @{
+    VkPipelineStageFlags2 aliasStages = VK_PIPELINE_STAGE_2_NONE;
+    VkAccessFlags2 aliasAccess = 0;
+    /// @}
 };
 
 /// The masks, layouts and queue-family indices one barrier between two uses needs.
@@ -92,10 +104,14 @@ struct BarrierMasks
 /// the source are handled explicitly:
 ///
 /// - **First use in an execution.** The contents are discarded (the image goes from `UNDEFINED`), so
-///   there is nothing to wait for: `TOP_OF_PIPE`, no source access.
+///   there is nothing to wait for: `TOP_OF_PIPE`, no source access. If the resource aliases a slot an earlier
+///   transient occupied, the previous occupant's last-use scope is the source instead: the new resource's
+///   bytes are only free after that use completes, while its own layout transition still starts from
+///   `UNDEFINED`.
 /// - **Last written by a CPU node.** The write happened on the host, so the source is `HOST` and the
 ///   access is `HOST_WRITE` - which is also what the destination-stage VUIDs require of a mask that
-///   includes `HOST_WRITE`.
+///   includes `HOST_WRITE`. An aliasing hand-over source, if seeded, is unioned into that source for the
+///   resource's first GPU use.
 /// - **Ownership handover pending.** The producing queue's stages are not recorded in this execution
 ///   (the release barrier carried them), so the acquire waits on `ALL_COMMANDS`. A host-side first use in
 ///   the consumer family has no valid acquire barrier - HOST cannot appear in a cross-family barrier - and is
@@ -152,6 +168,10 @@ inline BarrierMasks DeriveBarrierMasks(const BarrierPriorState& prior, const Res
     const bool bHasHistory = prior.writerStages != VK_PIPELINE_STAGE_2_NONE ||
                              prior.readerStages != VK_PIPELINE_STAGE_2_NONE ||
                              prior.performedStages != VK_PIPELINE_STAGE_2_NONE;
+    // An alias hand-over source applies only to the resource's first GPU use. `RecordAccess` clears it after
+    // that barrier; a fresh resource, or one host-written before its first GPU use, is still unseen here.
+    const VkPipelineStageFlags2 aliasStages = prior.aliasStages & supportedStages;
+    const bool bAliasHandover = aliasStages != VK_PIPELINE_STAGE_2_NONE && (!prior.bSeen || prior.bWrittenByHost);
 
     if (bAcquire)
     {
@@ -164,6 +184,13 @@ inline BarrierMasks DeriveBarrierMasks(const BarrierPriorState& prior, const Res
     {
         masks.srcStage = VK_PIPELINE_STAGE_2_HOST_BIT;
         masks.srcAccess = VK_ACCESS_2_HOST_WRITE_BIT;
+        if (bAliasHandover)
+        {
+            // The host write is this resource's own first use; the previous occupant's last use must also
+            // finish before the first GPU use that consumes both.
+            masks.srcStage |= aliasStages;
+            masks.srcAccess |= prior.aliasAccess;
+        }
     }
     else if (prior.bSeen)
     {
@@ -179,6 +206,14 @@ inline BarrierMasks DeriveBarrierMasks(const BarrierPriorState& prior, const Res
             masks.srcStage = prior.lastStages;
             masks.srcAccess = prior.lastAccess;
         }
+    }
+    else if (bAliasHandover)
+    {
+        // The previous occupant's last use is the explicit execution dependency for this first use. The
+        // layout below still starts from this resource's own previous layout (UNDEFINED for a fresh image),
+        // so the old occupant's layout is not inherited.
+        masks.srcStage = aliasStages;
+        masks.srcAccess = prior.aliasAccess;
     }
     else
     {
@@ -482,6 +517,9 @@ inline UseBarriers DeriveUseBarriers(const ResolvedResourceUse& use, const Barri
 /// from whatever the previous GPU use left behind (#152). Free and device-free so the transition is assertable -
 /// the loop used to be three lines inline in `Execute`, where deleting the flag left the suite green (#155).
 ///
+/// An aliasing hand-over source seeded on the resource is deliberately left in place: the first GPU use still
+/// has to wait for the previous slot occupant as well as for the host write.
+///
 /// @param uses   The CPU node's uses, in declaration order.
 /// @param states The recorded access state per resource, updated in place.
 inline void ApplyHostWrites(const std::vector<ResolvedResourceUse>& uses,
@@ -503,6 +541,22 @@ inline void ApplyHostWrites(const std::vector<ResolvedResourceUse>& uses,
         state.performedStages = VK_PIPELINE_STAGE_2_NONE;
         state.performedAccess = 0;
     }
+}
+
+/// Seed the aliasing hand-over source for a resource whose bytes a previous slot member occupied.
+///
+/// The source is the previous occupant's last-use scope. It is used only for this resource's first GPU use -
+/// `RecordAccess` clears it after that barrier - and it never marks the resource seen or changes `lastLayout`,
+/// so a fresh image still transitions from its own `UNDEFINED` layout rather than inheriting the old
+/// occupant's (#366). Free and device-free so the derivation can be asserted without a device.
+///
+/// @param state  The access state to seed.
+/// @param stages The previous occupant's last-use stages.
+/// @param access The previous occupant's last-use access mask.
+inline void SeedAliasHandover(BarrierPriorState& state, VkPipelineStageFlags2 stages, VkAccessFlags2 access)
+{
+    state.aliasStages = stages;
+    state.aliasAccess = access;
 }
 
 /// Seed the access state for an imported image whose layout the caller stated at `ImportResource`.
@@ -543,6 +597,8 @@ inline void SeedImportedImageLayout(BarrierPriorState& state, VkImageLayout curr
 /// The stages are stored **filtered**, with the same set the barrier used. Storing the raw table stages would
 /// put a bit the device does not enable into the next barrier's source scope - a release barrier that names
 /// `RAY_TRACING_SHADER` on a build without ray tracing, which is the VUID class the filter exists to prevent.
+/// An aliasing hand-over source seeded for the resource is consumed and cleared: it belongs to the first
+/// barrier only.
 ///
 /// @param prior           The state to update.
 /// @param use             The use just recorded.
@@ -606,6 +662,10 @@ inline BarrierPriorState RecordAccess(BarrierPriorState prior, const ResolvedRes
         prior.readerStages |= stages;
         prior.readerAccess |= use.access;
     }
+    // The hand-over dependency was expressed in this use's barrier; later uses source from this resource's own
+    // history. Clearing it is also what makes a hand-built state with only the alias fields a one-use seed.
+    prior.aliasStages = VK_PIPELINE_STAGE_2_NONE;
+    prior.aliasAccess = 0;
     return prior;
 }
 /// The barriers one node's uses add up to.

@@ -239,6 +239,15 @@ commit that deprecated it (#87).
 
 ### Fixed
 
+- **An aliased transient's first use did not wait for the previous occupant of its memory slot.** The
+  planner ordered each slot's members by first use, but the successor's first-use barrier sourced from
+  `TOP_OF_PIPE`, whose first synchronization scope is empty, so the new use could overlap the old one.
+  `Build()` now records each member's predecessor and the scope of its last use, and `Execute()` seeds the
+  successor's first barrier with that source; an aliased image still transitions from its own `UNDEFINED`
+  layout. A transient with a host-side use (a `CPU` node's use or a `HOST_WRITE` use) now gets a slot of its
+  own instead of sharing one, because host work runs before the submission's GPU work and no barrier can
+  order an earlier GPU use before a later host write. The planner verifies its slot-member hand-over order
+  and exposes it for the derivation (#366).
 - **`SCOPED_MARKER` only compiled inside `namespace Muyo`.** The macro expanded to an unqualified
   `ScopedMarker`; it now expands to `::Muyo::ScopedMarker`, so it works from any namespace, and the
   scoped-marker example in `docs/RenderDevice.md` uses it from outside `Muyo` (#347).

@@ -44,16 +44,19 @@ struct TransientMemoryRequest
     std::size_t lastUse = 0;
     /// Queue-family "domain" two requests must match to share a *slot* (see `PlanTransientMemory`).
     ///
-    /// Disjoint live ranges are not enough on their own: the graph orders uses within one queue family
-    /// (a pipeline barrier's first scope covers earlier commands on the same queue, so the new
-    /// resource's first-use barrier waits on the old resource's last use), but not across families -
-    /// `RenderGraphExecutor` only inserts a wait for a *shared handle*, and an aliased pair is two. A
-    /// domain is the queue family a resource's uses run on, one-based; a resource with no GPU use
-    /// (host-written only) is domain 0. Two requests never share a slot unless their domains match.
+    /// Disjoint live ranges are not enough on their own: the graph orders an aliasing hand-over within one
+    /// queue family explicitly (`TransientAliasHandovers` below names each slot's consecutive members, and
+    /// the next member's first-use barrier takes its source scope from the previous member's last use), but
+    /// not across families - `RenderGraphExecutor` only inserts a wait for a *shared handle*, and an aliased
+    /// pair is two. A domain is the queue family a resource's uses run on, one-based; a resource with no GPU
+    /// use (host-written only) is domain 0. Two requests never share a slot unless their domains match.
     uint64_t sharingDomain = 0;
-    /// False when a resource's uses span more than one queue family. Its slot is then exclusively its
-    /// own: its uses can overlap another resource's on either family, so no other resource may reuse the
-    /// bytes - including another spanning resource, which is why this is not folded into the domain.
+    /// False when a resource's uses span more than one queue family, or when it has a host-side use (a `CPU`
+    /// node's use or a `HOST_WRITE` use). Its slot is then exclusively its own: its uses can overlap another
+    /// resource's on either family, so no other resource may reuse the bytes - including another spanning
+    /// resource, which is why this is not folded into the domain. A host-side use shares nothing because host
+    /// work runs before the execution's GPU work is submitted: a later member's host write could land before
+    /// the previous member's GPU use, which no device barrier can order.
     bool canShareSlot = true;
 };
 
@@ -106,6 +109,10 @@ inline TransientMemoryClass ClassOf(const ResourceDesc& desc, uint32_t memoryTyp
 /// Deterministic: requests are grouped by class (ordered by `TransientMemoryClass::operator<`) and
 /// within a class by `(firstUse, handle)`, so the same graph always produces the same plan and the same
 /// memory layout.
+///
+/// Each slot's `members` are in increasing first-use order and every consecutive pair is a hand-over:
+/// the earlier member's last use is ordered before the later member's first use. That order is what
+/// `TransientAliasHandovers` exposes to the graph's barrier derivation.
 ///
 /// @param requests One per graph-owned transient. Order is irrelevant; the plan sorts.
 /// @return The blocks and slots, with the reserved and individual byte totals.
@@ -160,8 +167,8 @@ inline TransientMemoryPlan PlanTransientMemory(const std::vector<TransientMemory
         for (const TransientMemoryRequest* request : ordered)
         {
             // A slot is reusable only by a request of the same queue-family domain, and never by a
-            // request whose uses span families. Both halves are what keep an aliased hand-over inside one
-            // queue, where the graph's barriers order it.
+            // request marked non-shareable (spanning families, or host-written). Both halves keep an
+            // aliased hand-over inside one queue, where the graph can order it with an alias barrier.
             const auto slot = request->canShareSlot
                                   ? std::find_if(openSlots.begin(), openSlots.end(),
                                                  [request](const OpenSlot& candidate)
@@ -239,13 +246,47 @@ inline TransientMemoryPlan PlanTransientMemory(const std::vector<TransientMemory
     return plan;
 }
 
+/// One aliasing hand-over: `from` occupied a slot before `to`, and `from`'s last use must complete before
+/// `to`'s first use.
+///
+/// A slot's members are in first-use order and their live ranges do not overlap, so every consecutive pair
+/// is a required execution dependency. The graph's barrier derivation turns each pair into the `to`
+/// resource's first-use source scope (`RenderGraphBarrier.h`).
+struct TransientAliasHandover
+{
+    ResourceHandle from;  ///< The previous occupant of the slot.
+    ResourceHandle to;    ///< The next occupant, whose first use waits for `from`'s last use.
+};
+
+/// List the aliasing hand-over chain for every slot in a plan.
+///
+/// @param plan Plan whose slot members are in first-use order.
+/// @return One pair per consecutive member of every slot, in block, slot and member order; empty when no
+///         slot is shared.
+inline std::vector<TransientAliasHandover> TransientAliasHandovers(const TransientMemoryPlan& plan)
+{
+    std::vector<TransientAliasHandover> handovers;
+    for (const TransientMemoryBlock& block : plan.blocks)
+    {
+        for (const TransientMemorySlot& slot : block.slots)
+        {
+            for (std::size_t i = 1; i < slot.members.size(); ++i)
+            {
+                handovers.push_back(TransientAliasHandover{.from = slot.members[i - 1], .to = slot.members[i]});
+            }
+        }
+    }
+    return handovers;
+}
+
 /// Check that a plan keeps the promise its shape makes.
 ///
 /// The plan's whole claim is "same slot, therefore never live at the same time", and every other
 /// property follows from the same arithmetic: offsets do not overlap, offsets honour alignments, each
-/// member fits, a block's memory types are valid for all of its members, and the byte totals are the
-/// sums they say they are. A plan that violates any of those is a bug in the planner, and this is how a
-/// test states that without a device.
+/// member fits, a block's memory types are valid for all of its members, each slot's members are in
+/// first-use order so the hand-over chain is well-defined, and the byte totals are the sums they say they
+/// are. A plan that violates any of those is a bug in the planner, and this is how a test states that
+/// without a device.
 ///
 /// @param plan     Plan to check, as returned by `PlanTransientMemory`.
 /// @param requests The requests it was planned from.
@@ -291,11 +332,25 @@ inline std::string VerifyTransientMemoryPlan(const TransientMemoryPlan& plan,
             }
             previousEnd = slot.offset + slot.size;
 
+            const TransientMemoryRequest* pPrevious = nullptr;
             for (const ResourceHandle& handle : slot.members)
             {
                 const auto it = byHandle.find(handle);
                 if (it == byHandle.end()) return "slot member '" + handle + "' was never requested";
                 const TransientMemoryRequest& request = *it->second;
+                // Out-of-order members are a broken hand-over chain even when the intervals do not overlap.
+                // Overlapping intervals are reported by the pairwise check below, which is the more useful
+                // message when both facts hold.
+                const bool bOverlapsPrevious = pPrevious != nullptr && pPrevious->firstUse <= request.lastUse &&
+                                               request.firstUse <= pPrevious->lastUse;
+                if (pPrevious != nullptr && !(pPrevious->lastUse < request.firstUse) && !bOverlapsPrevious)
+                {
+                    return "resources '" + pPrevious->handle + "' and '" + handle +
+                           "' share a slot but the slot is not in hand-over order ('" + pPrevious->handle +
+                           "' last use " + std::to_string(pPrevious->lastUse) + " is not before '" + handle +
+                           "' first use " + std::to_string(request.firstUse) + ")";
+                }
+                pPrevious = &request;
                 if (!(request.classKey == block.classKey))
                 {
                     return "resource '" + handle + "' is in a block of a different class";
@@ -318,7 +373,8 @@ inline std::string VerifyTransientMemoryPlan(const TransientMemoryPlan& plan,
                 if (!request.canShareSlot && slot.members.size() > 1)
                 {
                     return "resource '" + handle +
-                           "' spans queue families and cannot share a slot, but shares one with others";
+                           "' cannot share a slot (it spans queue families or is host-written), but shares one "
+                           "with others";
                 }
 
                 for (const ResourceHandle& other : slot.members)

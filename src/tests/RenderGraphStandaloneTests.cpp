@@ -12,6 +12,7 @@
 // compute-on-graphics-family path, a dedicated family takes the compute queue - and the device line it
 // prints records which one ran.
 
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <cstdint>
@@ -19,6 +20,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Debug.h"
@@ -26,6 +28,7 @@
 #include "RenderGraph/RenderGraphBuilder.h"
 #include "RenderGraph/RenderGraphExecutionPlan.h"
 #include "RenderGraph/RenderGraphExecutor.h"
+#include "RenderGraph/RenderGraphTrace.h"
 #include "VkGraphResourceAllocator.h"
 #include "VkMemoryAllocator.h"
 #include "VkRenderDevice.h"
@@ -142,6 +145,85 @@ struct ValidatedDevice
 
     ValidatedDevice(const ValidatedDevice&) = delete;
     ValidatedDevice& operator=(const ValidatedDevice&) = delete;
+};
+
+/// A validated headless device plus the graph allocator, for a graph case that needs real memory and
+/// validation. `ValidatedDevice` carries no allocator because the ray-tracing allocator creates pools that
+/// need the ray-tracing extensions; this fixture enables them when the device supports them and leaves
+/// `bAllocatorReady` false when it does not, so a caller can skip rather than trip a validation error.
+struct ValidatedGraphDevice
+{
+    VkRenderDevice device;
+    VkMemoryAllocator allocator;
+    bool bAllocatorReady = false;
+
+    ValidatedGraphDevice()
+    {
+        device.Initialize({GetValidationExtensionName()}, {GetValidationLayerName()});
+        device.InitializeDebugMessenger();
+#ifdef FEATURE_RAY_TRACING
+        VkPhysicalDeviceRayTracingPipelineFeaturesKHR rtPipelineFeatures{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
+        VkPhysicalDeviceAccelerationStructureFeaturesKHR asFeatures{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+        VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        query.pNext = &asFeatures;
+        asFeatures.pNext = &rtPipelineFeatures;
+        vkGetPhysicalDeviceFeatures2(device.GetPhysicalDevice(), &query);
+
+        uint32_t extensionCount = 0;
+        VK_ASSERT(vkEnumerateDeviceExtensionProperties(device.GetPhysicalDevice(), nullptr, &extensionCount, nullptr));
+        std::vector<VkExtensionProperties> supportedExtensions(extensionCount);
+        VK_ASSERT(vkEnumerateDeviceExtensionProperties(device.GetPhysicalDevice(), nullptr, &extensionCount,
+                                                       supportedExtensions.data()));
+        const auto supportsExtension = [&supportedExtensions](const char* name)
+        {
+            return std::any_of(supportedExtensions.begin(), supportedExtensions.end(),
+                               [name](const VkExtensionProperties& extension)
+                               { return std::strcmp(extension.extensionName, name) == 0; });
+        };
+
+        const bool bRayTracingAvailable = asFeatures.accelerationStructure == VK_TRUE &&
+                                          rtPipelineFeatures.rayTracingPipeline == VK_TRUE &&
+                                          supportsExtension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
+                                          supportsExtension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+                                          supportsExtension(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+        if (bRayTracingAvailable)
+        {
+            const std::vector<const char*> extensions = {VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
+                                                         VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+                                                         VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME};
+            std::vector<void*> featureChain = {&asFeatures, &rtPipelineFeatures};
+            device.CreateDevice(extensions, {}, nullptr, featureChain);
+        }
+        else
+        {
+            device.CreateDevice({}, {});
+        }
+#else
+        device.CreateDevice({}, {});
+#endif
+        device.CreateCommandPools();
+        LogTestDevice(device);
+#ifdef FEATURE_RAY_TRACING
+        if (!bRayTracingAvailable)
+        {
+            return;
+        }
+#endif
+        allocator.Initalize(&device);
+        bAllocatorReady = true;
+    }
+    ~ValidatedGraphDevice()
+    {
+        if (bAllocatorReady) allocator.Unintialize();
+        device.DestroyCommandPools();
+        device.DestroyDevice();
+        device.Unintialize();
+    }
+
+    ValidatedGraphDevice(const ValidatedGraphDevice&) = delete;
+    ValidatedGraphDevice& operator=(const ValidatedGraphDevice&) = delete;
 };
 }  // namespace
 
@@ -478,4 +560,224 @@ TEST_CASE("RenderGraph standalone: optional rasterization features report what t
     CHECK(fixture.device.IsDepthClampEnabled() == (supported.features.depthClamp == VK_TRUE));
     CHECK(fixture.device.IsFillModeNonSolidEnabled() == (supported.features.fillModeNonSolid == VK_TRUE));
     CHECK(fixture.device.IsSampleRateShadingEnabled() == (supported.features.sampleRateShading == VK_TRUE));
+}
+
+TEST_CASE("RenderGraph standalone: an aliased transient waits for the previous slot occupant",
+          "[RenderGraph][Standalone][Aliasing]")
+{
+    // #366. Two transients with disjoint live ranges are placed in one slot; the second's first use must
+    // wait for the first's last use. Before the fix the first-use barrier sourced from TOP_OF_PIPE, whose
+    // first synchronization scope is empty, so the two could overlap. A third, host-written transient must
+    // not share a slot at all: host writes run before the submission's GPU work, so no device barrier can
+    // order an earlier member's GPU use before a later member's host write.
+    ValidatedGraphDevice standalone;
+    if (!standalone.bAllocatorReady)
+    {
+        SKIP("the ray-tracing allocator needs ray-tracing device extensions this device does not expose");
+    }
+    REQUIRE(standalone.device.IsValidationLayerEnabled());
+    REQUIRE(standalone.device.HasDebugMessenger());
+    VkGraphResourceAllocator graphAllocator(standalone.device, standalone.allocator);
+
+    RenderGraphBuilder builder(RenderGraphServices{.device = &standalone.device, .resourceAllocator = &graphAllocator});
+
+    constexpr size_t kWordCount = 64;
+    constexpr VkDeviceSize kCopySize = kWordCount * sizeof(uint32_t);
+    constexpr VkBufferUsageFlags kUsage =
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    constexpr uint32_t kFirstFill = 0xA1A1A1A1u;
+    constexpr uint32_t kSecondFill = 0xB2B2B2B2u;
+    constexpr uint32_t kHostFill = 0xC3C3C3C3u;
+
+    const auto transientDesc = BufferResourceDesc{.count = kWordCount,
+                                                  .stride = sizeof(uint32_t),
+                                                  .usage = kUsage,
+                                                  .memoryProperties = GraphMemoryUsage::CpuToGpu,
+                                                  .lifetime = ResourceLifetime::Transient};
+    const auto sinkDesc = BufferResourceDesc{.count = kWordCount,
+                                             .stride = sizeof(uint32_t),
+                                             .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                             .memoryProperties = GraphMemoryUsage::CpuToGpu,
+                                             .lifetime = ResourceLifetime::Persistent};
+
+    builder.AddResource("First", transientDesc);
+    builder.AddResource("Second", transientDesc);
+    builder.AddResource("HostTransient", transientDesc);
+    builder.AddResource("FirstSink", sinkDesc);
+    builder.AddResource("HostSink", sinkDesc);
+
+    const auto use = [](const char* handle, ResourceIOType io, ResourceUsage usage)
+    { return ResourceUse{.handle = ResourceHandle(handle), .io = io, .usage = usage, .kind = ResourceKind::BUFFER}; };
+
+    // A's live range is [A_Fill, A_Read]; B's first use follows it. The names and the two dependencies make
+    // the topological order deterministic: A_Fill, A_Read, B_Fill, C_HostWrite, C_Read.
+    builder.AddNode({.nodeName = "A_Fill",
+                     .queueType = QueueType::COMPUTE,
+                     .resourceUses = {use("First", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST)},
+                     .execute = [kCopySize, kFirstFill](RenderGraphNodeContext& context)
+                     {
+                         auto* pFirst = context.GetResource<IGraphBuffer>("First");
+                         REQUIRE(pFirst != nullptr);
+                         vkCmdFillBuffer(context.commandBuffer, pFirst->buffer(), 0, kCopySize, kFirstFill);
+                     }});
+    builder.AddNode({.nodeName = "A_Read",
+                     .queueType = QueueType::COMPUTE,
+                     .resourceUses = {use("First", ResourceIOType::READ, ResourceUsage::TRANSFER_SOURCE),
+                                      use("FirstSink", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST)},
+                     .execute = [kCopySize](RenderGraphNodeContext& context)
+                     {
+                         auto* pFirst = context.GetResource<IGraphBuffer>("First");
+                         auto* pSink = context.GetResource<IGraphBuffer>("FirstSink");
+                         REQUIRE(pFirst != nullptr);
+                         REQUIRE(pSink != nullptr);
+                         VkBufferCopy copy{};
+                         copy.srcOffset = 0;
+                         copy.dstOffset = 0;
+                         copy.size = kCopySize;
+                         vkCmdCopyBuffer(context.commandBuffer, pFirst->buffer(), pSink->buffer(), 1, &copy);
+                     }});
+    builder.AddNode({.nodeName = "B_Fill",
+                     .queueType = QueueType::COMPUTE,
+                     .resourceUses = {use("Second", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST)},
+                     .execute = [kCopySize, kSecondFill](RenderGraphNodeContext& context)
+                     {
+                         auto* pSecond = context.GetResource<IGraphBuffer>("Second");
+                         REQUIRE(pSecond != nullptr);
+                         vkCmdFillBuffer(context.commandBuffer, pSecond->buffer(), 0, kCopySize, kSecondFill);
+                     }});
+    // C is host-written before any GPU work is submitted. Its slot must be its own, so A_Fill/B_Fill cannot
+    // overwrite the bytes C_HostWrite wrote before C_Read reads them.
+    builder.AddNode({.nodeName = "C_HostWrite",
+                     .queueType = QueueType::CPU,
+                     .resourceUses = {use("HostTransient", ResourceIOType::HOST_WRITE, ResourceUsage::STORAGE_BUFFER)},
+                     .execute = [kHostFill, kWordCount](RenderGraphNodeContext& context)
+                     {
+                         auto* pHost = context.GetResource<IGraphBuffer>("HostTransient");
+                         REQUIRE(pHost != nullptr);
+                         auto* pWords = static_cast<uint32_t*>(pHost->Map());
+                         REQUIRE(pWords != nullptr);
+                         for (size_t i = 0; i < kWordCount; ++i)
+                         {
+                             pWords[i] = kHostFill;
+                         }
+                         pHost->Unmap();
+                     }});
+    builder.AddNode({.nodeName = "C_Read",
+                     .queueType = QueueType::COMPUTE,
+                     .resourceUses = {use("HostTransient", ResourceIOType::READ, ResourceUsage::TRANSFER_SOURCE),
+                                      use("HostSink", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST)},
+                     .execute = [kCopySize](RenderGraphNodeContext& context)
+                     {
+                         auto* pHost = context.GetResource<IGraphBuffer>("HostTransient");
+                         auto* pSink = context.GetResource<IGraphBuffer>("HostSink");
+                         REQUIRE(pHost != nullptr);
+                         REQUIRE(pSink != nullptr);
+                         VkBufferCopy copy{};
+                         copy.srcOffset = 0;
+                         copy.dstOffset = 0;
+                         copy.size = kCopySize;
+                         vkCmdCopyBuffer(context.commandBuffer, pHost->buffer(), pSink->buffer(), 1, &copy);
+                     }});
+
+    builder.AddDependency("A_Fill", "A_Read");
+    builder.AddDependency("A_Read", "B_Fill");
+    builder.AddDependency("C_HostWrite", "C_Read");
+
+    REQUIRE(builder.GetExecutionOrder() ==
+            std::vector<std::string>{"A_Fill", "A_Read", "B_Fill", "C_HostWrite", "C_Read"});
+
+    RenderGraphTrace captured;
+    bool bCaptured = false;
+    builder.SetTraceSink(
+        [&](RenderGraphTrace trace)
+        {
+            captured = std::move(trace);
+            bCaptured = true;
+        });
+    builder.Build();
+
+    // The planner must put First and Second at one offset and keep HostTransient out of that slot. Pre-fix
+    // HostTransient was shareable too, so all three landed in one slot and B_Fill overwrote host content.
+    const TransientMemoryPlan& plan = builder.GetTransientMemoryPlan();
+    const auto slotOf = [](const TransientMemoryPlan& memoryPlan, const ResourceHandle& handle)
+    {
+        for (size_t block = 0; block < memoryPlan.blocks.size(); ++block)
+        {
+            for (size_t slot = 0; slot < memoryPlan.blocks[block].slots.size(); ++slot)
+            {
+                for (const ResourceHandle& member : memoryPlan.blocks[block].slots[slot].members)
+                {
+                    if (member == handle) return std::pair<size_t, size_t>(block, slot);
+                }
+            }
+        }
+        return std::pair<size_t, size_t>(memoryPlan.blocks.size(), memoryPlan.blocks.size());
+    };
+    const std::pair<size_t, size_t> firstSlot = slotOf(plan, "First");
+    const std::pair<size_t, size_t> secondSlot = slotOf(plan, "Second");
+    const std::pair<size_t, size_t> hostSlot = slotOf(plan, "HostTransient");
+    REQUIRE(firstSlot.first < plan.blocks.size());
+    CHECK(plan.SlotCount() == 2);
+    CHECK(firstSlot == secondSlot);
+    CHECK(hostSlot != firstSlot);
+    CHECK(plan.blocks[firstSlot.first].slots[firstSlot.second].members.size() == 2);
+    CHECK(plan.blocks[hostSlot.first].slots[hostSlot.second].members.size() == 1);
+    INFO("First slot " << firstSlot.first << ":" << firstSlot.second << ", Second slot " << secondSlot.first << ":"
+                       << secondSlot.second << ", HostTransient slot " << hostSlot.first << ":" << hostSlot.second);
+
+    builder.Execute();
+    builder.WaitIdle();
+    REQUIRE(bCaptured);
+
+    // Second's first-use barrier must name First's last use (the transfer read) in its source scope. A
+    // TOP_OF_PIPE/NONE source is the pre-fix bug: the first synchronization scope is empty, so Second's fill
+    // does not wait for First's read.
+    const TraceBarrier* pSecondBarrier = nullptr;
+    for (const TraceSegment& segment : captured.segments)
+    {
+        for (const TraceBarrier& barrier : segment.barriers)
+        {
+            if (barrier.resource == "Second" && barrier.dstAccess.find("TRANSFER_WRITE") != std::string::npos)
+            {
+                pSecondBarrier = &barrier;
+            }
+        }
+    }
+    REQUIRE(pSecondBarrier != nullptr);
+    INFO("Second barrier source: " << pSecondBarrier->srcStage << " / " << pSecondBarrier->srcAccess);
+    CHECK(pSecondBarrier->srcStage.find("TRANSFER") != std::string::npos);
+    CHECK(pSecondBarrier->srcAccess.find("TRANSFER_READ") != std::string::npos);
+
+    // Content: FirstSink holds First's fill (so First was read before B overwrote its bytes), Second holds its
+    // own fill, and HostSink holds the host-written value (so HostTransient did not share First/Second's slot).
+    const auto resolveBuffer = [&builder](const ResourceHandle& handle) -> IGraphBuffer*
+    {
+        // #369 made ResolveResource return a mutable resource for host upload/readback; no const_cast needed.
+        IGraphResource* pResource = builder.ResolveResource(handle);
+        REQUIRE(pResource != nullptr);
+        REQUIRE(pResource->GetResourceKind() == ResourceKind::BUFFER);
+        return static_cast<IGraphBuffer*>(pResource);
+    };
+    const auto readBack = [kWordCount](IGraphBuffer& buffer)
+    {
+        auto* pWords = static_cast<uint32_t*>(buffer.Map());
+        REQUIRE(pWords != nullptr);
+        std::vector<uint32_t> words(kWordCount, 0);
+        std::memcpy(words.data(), pWords, words.size() * sizeof(uint32_t));
+        buffer.Unmap();
+        return words;
+    };
+
+    for (const uint32_t value : readBack(*resolveBuffer("FirstSink")))
+    {
+        CHECK(value == kFirstFill);
+    }
+    for (const uint32_t value : readBack(*resolveBuffer("Second")))
+    {
+        CHECK(value == kSecondFill);
+    }
+    for (const uint32_t value : readBack(*resolveBuffer("HostSink")))
+    {
+        CHECK(value == kHostFill);
+    }
 }
