@@ -22,8 +22,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -39,22 +39,48 @@ using namespace Muyo;
 
 constexpr uint32_t kDefaultProbeRounds = 32;
 
+/// Reads an environment variable portably.
+///
+/// MSVC flags `std::getenv` with C4996 ("This function or variable may be unsafe") and this target treats
+/// C4996 as an error, so an MSVC build uses the CRT's `_dupenv_s` instead. Keeping the lookup in one
+/// helper leaves `ProbeRounds` with the same behaviour on every platform.
+/// @param name Environment variable name.
+/// @return The variable's value, or an empty optional when it is unset.
+std::optional<std::string> EnvironmentValue(const char* name)
+{
+#if defined(_MSC_VER)
+    char* value = nullptr;
+    if (_dupenv_s(&value, nullptr, name) != 0 || value == nullptr)
+    {
+        return std::nullopt;
+    }
+    std::string result(value);
+    std::free(value);
+    return result;
+#else
+    if (const char* value = std::getenv(name))
+    {
+        return std::string(value);
+    }
+    return std::nullopt;
+#endif
+}
+
 /// Reads the round count from `MUYO_ENUMERATION_PROBE_ROUNDS`, or the default when unset or malformed.
 /// @return The number of instance re-creations to run; always at least 2.
 uint32_t ProbeRounds()
 {
-    const char* sValue = std::getenv("MUYO_ENUMERATION_PROBE_ROUNDS");
-    if (sValue == nullptr || *sValue == '\0')
+    const std::optional<std::string> sValue = EnvironmentValue("MUYO_ENUMERATION_PROBE_ROUNDS");
+    if (!sValue || sValue->empty())
     {
         return kDefaultProbeRounds;
     }
 
     uint32_t rounds = 0;
-    const char* pEnd = sValue + std::strlen(sValue);
-    const auto parsed = std::from_chars(sValue, pEnd, rounds);
-    if (parsed.ec != std::errc{} || parsed.ptr != pEnd || rounds < 2)
+    const auto parsed = std::from_chars(sValue->data(), sValue->data() + sValue->size(), rounds);
+    if (parsed.ec != std::errc{} || parsed.ptr != sValue->data() + sValue->size() || rounds < 2)
     {
-        std::cerr << "[enumeration probe] ignoring MUYO_ENUMERATION_PROBE_ROUNDS='" << sValue
+        std::cerr << "[enumeration probe] ignoring MUYO_ENUMERATION_PROBE_ROUNDS='" << *sValue
                   << "' (needs an integer >= 2); using " << kDefaultProbeRounds << std::endl;
         return kDefaultProbeRounds;
     }
