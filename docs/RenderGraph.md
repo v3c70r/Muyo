@@ -259,12 +259,44 @@ node and nothing beyond it. `Execute()` **enforces** this rather than only docum
 callback it scans the executing slot's aliased buffers, and one still host-mapped throws naming the node
 and the resource. Unmap before the callback returns.
 
-**Resolution is slot-aware.** A node reaches a transient through
-`RenderGraphNodeContext::GetResource`/`ResolveResource`, and during an execution that returns the slot's
-own copy. The public `RenderGraphBuilder::ResolveResource` answers for the most recent execution's slot
-(slot 0 before the first execution), so read-back after `WaitIdle()` sees what the last execution used. A
-caller that needs an older execution's content must copy it into an imported resource, or keep one
+**Resolution is slot-aware.** A node reaches a transient through `RenderGraphNodeContext::GetResource`
+(which resolves through the context's `resolveResource` callback), and during an execution that returns the
+slot's own copy. The public `RenderGraphBuilder::ResolveResource` answers for the most recent execution's
+slot (slot 0 before the first execution), so read-back after `WaitIdle()` sees what the last execution used.
+A caller that needs an older execution's content must copy it into an imported resource, or keep one
 execution in flight.
+
+**Host upload and readback need no cast.** `ResolveResource` returns a mutable `IGraphResource*`: the graph
+owns the resources it allocates, and the host's interface on `IGraphBuffer` (`Map`, `Unmap`, `SetData`) is
+non-const, so a host can upload to or read back a graph-owned buffer through the resolved pointer directly.
+`RenderGraphNodeContext::GetResource` returns the same mutable pointer to a node callback. For an imported
+resource the pointer is the object the caller owns and passed to `ImportResource`. A buffer the host maps
+is declared with host-visible memory (`VMA_MEMORY_USAGE_CPU_TO_GPU` or `CPU_ONLY`), as for any host write.
+
+<!-- example: host_upload_readback.cpp -->
+```cpp
+#include <cstdint>
+#include "RenderGraph/RenderGraphBuilder.h"
+#include "RenderGraph/RenderGraphResources.h"
+
+// Upload bytes into a graph-owned buffer after Build(), then read them back, without casting away
+// constness (#341). A transient is per in-flight slot; a Persistent target (or one execution in
+// flight) is what makes a host write visible to the next execution.
+bool UploadAndReadBack(Muyo::RenderGraph::RenderGraphBuilder& builder, const Muyo::RenderGraph::ResourceHandle& handle,
+                       uint32_t value)
+{
+    auto* pBuffer = dynamic_cast<Muyo::RenderGraph::IGraphBuffer*>(builder.ResolveResource(handle));
+    if (pBuffer == nullptr)
+    {
+        return false;
+    }
+    pBuffer->SetData(&value, sizeof(value));
+    const auto* pMapped = static_cast<const uint32_t*>(pBuffer->Map());
+    const bool bMatches = pMapped != nullptr && *pMapped == value;
+    pBuffer->Unmap();
+    return bMatches;
+}
+```
 
 ## Minimal example
 
@@ -283,7 +315,7 @@ target), so the calls you read here are calls that exist.
 // Declares, builds and executes one frame with a single opaque pass. The two buffers are the caller's,
 // behind the graph's resource interface; see "Bringing your own resources" below.
 void RenderOneFrame(Muyo::VkRenderDevice& device, Muyo::DescriptorHeapService& heap,
-                    const Muyo::RenderGraph::IGraphBuffer& vertices, const Muyo::RenderGraph::IGraphBuffer& indices,
+                    Muyo::RenderGraph::IGraphBuffer& vertices, Muyo::RenderGraph::IGraphBuffer& indices,
                     uint32_t indexCount, uint32_t width, uint32_t height)
 {
     // The graph is given its device, resource allocator and descriptor-heap service. It does not look them up.
@@ -328,10 +360,12 @@ void RenderOneFrame(Muyo::VkRenderDevice& device, Muyo::DescriptorHeapService& h
 }
 ```
 
-`ImportResource` takes a `RenderGraph::IGraphResource`: an `IGraphBuffer` for a buffer, and an
+`ImportResource` takes a mutable `RenderGraph::IGraphResource*`: an `IGraphBuffer` for a buffer, and an
 `IGraphImage` for an image, with the layout its content is in so the first use transitions from there
-instead of discarding it through `VK_IMAGE_LAYOUT_UNDEFINED`. "Bringing your own resources" below has
-the smallest one. There is also `RenderGraphBuilder(VkRenderDevice*)`, which creates the device's
+instead of discarding it through `VK_IMAGE_LAYOUT_UNDEFINED`. The graph only reads an imported resource,
+but the resolver returns the pointer it was given as mutable (as it does for graph-owned resources), so
+the caller passes the object it owns. "Bringing your own resources" below has the smallest one. There is
+also `RenderGraphBuilder(VkRenderDevice*)`, which creates the device's
 resource allocator itself and, when the device has the descriptor heap enabled and none is injected,
 a heap service with the default capacities; the services form above is the one that reads no global
 and lets a host size the heap.
@@ -395,7 +429,9 @@ private:
 ```
 
 The graph keeps the pointer, so the object has to outlive every builder and execution that names
-it. `GetBufferUsage()` is checked against the roles the nodes declare: a buffer imported without
+it. `ImportResource` takes the mutable `IGraphResource*` the caller owns; the graph only reads it, but
+the resolver returns it as mutable along with the graph-owned resources. `GetBufferUsage()` is checked
+against the roles the nodes declare: a buffer imported without
 `VK_BUFFER_USAGE_STORAGE_BUFFER_BIT` cannot be used as a `STORAGE_BUFFER`, and `Build()` says so.
 
 `Build()` topologically sorts the nodes, allocates every graph-owned resource, writes the heap

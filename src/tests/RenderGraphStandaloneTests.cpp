@@ -162,17 +162,27 @@ TEST_CASE("RenderGraph standalone: a CPU node writes a graph-owned buffer", "[Re
     builder.Execute();
     builder.WaitIdle();
 
-    // Resolve through the graph's own surface: the resource is a graph-owned buffer, not an engine class.
-    const IGraphResource* pResource = builder.ResolveResource("StandaloneOut");
+    // Resolve through the graph's own surface: the resource is a graph-owned buffer, and the resolver
+    // returns it mutable, so host readback and upload need no const_cast (#341).
+    IGraphResource* pResource = builder.ResolveResource("StandaloneOut");
     REQUIRE(pResource != nullptr);
     REQUIRE(pResource->GetResourceKind() == ResourceKind::BUFFER);
-    auto* pBuffer = const_cast<IGraphBuffer*>(static_cast<const IGraphBuffer*>(pResource));
+    auto* pBuffer = static_cast<IGraphBuffer*>(pResource);
     REQUIRE(pBuffer->buffer() != VK_NULL_HANDLE);
     REQUIRE(pBuffer->GetSize() == sizeof(uint32_t));
 
+    // Readback: the CPU node's upload is visible through the resolver's mutable pointer.
     const auto* pMapped = static_cast<const uint32_t*>(pBuffer->Map());
     REQUIRE(pMapped != nullptr);
     CHECK(*pMapped == kExpected);
+    pBuffer->Unmap();
+
+    // Upload: a host write through the same pointer lands in the graph-owned buffer.
+    constexpr uint32_t kHostValue = 0x1234ABCDu;
+    pBuffer->SetData(&kHostValue, sizeof(kHostValue));
+    const auto* pHostMapped = static_cast<const uint32_t*>(pBuffer->Map());
+    REQUIRE(pHostMapped != nullptr);
+    CHECK(*pHostMapped == kHostValue);
     pBuffer->Unmap();
 }
 
@@ -196,10 +206,10 @@ TEST_CASE("RenderGraph standalone: a graph-owned image is an IGraphImage", "[Ren
 
     builder.Build();
 
-    const IGraphResource* pResource = builder.ResolveResource("StandaloneTarget");
+    IGraphResource* pResource = builder.ResolveResource("StandaloneTarget");
     REQUIRE(pResource != nullptr);
     REQUIRE(pResource->GetResourceKind() == ResourceKind::IMAGE);
-    const auto* pImage = static_cast<const IGraphImage*>(pResource);
+    auto* pImage = static_cast<IGraphImage*>(pResource);
     CHECK(pImage->getImage() != VK_NULL_HANDLE);
     CHECK(pImage->getView() != VK_NULL_HANDLE);
     CHECK(pImage->GetImageFormat() == VK_FORMAT_R8G8B8A8_UNORM);

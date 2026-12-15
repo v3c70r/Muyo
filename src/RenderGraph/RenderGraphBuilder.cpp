@@ -384,13 +384,13 @@ struct RenderGraphBuilder::Impl
     /// @param handle        Resource handle.
     /// @param resource      Imported resource.
     /// @param currentLayout Its layout before an execution begins.
-    void ImportResource(const ResourceHandle& handle, const IGraphResource* resource, VkImageLayout currentLayout);
+    void ImportResource(const ResourceHandle& handle, IGraphResource* resource, VkImageLayout currentLayout);
     /// @param handle Resource handle.
     /// @return The allocation description, if any.
     std::optional<ResourceDesc> GetResourceDesc(const ResourceHandle& handle) const;
     /// @param handle Resource handle.
-    /// @return The resolved resource, or nullptr.
-    const IGraphResource* ResolveResource(const ResourceHandle& handle) const;
+    /// @return The resolved resource as a mutable pointer, or nullptr.
+    IGraphResource* ResolveResource(const ResourceHandle& handle) const;
     /// @param nodeCreateInfo Node declaration.
     void AddNode(const RenderGraphNodeCreateInfo& nodeCreateInfo);
     /// @param fromNode Node that runs first.
@@ -528,11 +528,12 @@ struct RenderGraphBuilder::Impl
     /// every execution: a block freed under in-flight work is a use-after-free. Safe to call repeatedly.
     void DestroyAliasedTransients();
 
-    /// Resolve a handle against one execution slot's transients, or the manager when it has none.
+    /// Resolve a handle against one execution slot's transients, or the graph-owned resources when it
+    /// has none.
     /// @param slot   In-flight slot whose instance is wanted.
     /// @param handle Resource handle.
     /// @return The slot's instance, another owner's resource, or nullptr.
-    const IGraphResource* ResolveResourceForSlot(uint32_t slot, const ResourceHandle& handle) const;
+    IGraphResource* ResolveResourceForSlot(uint32_t slot, const ResourceHandle& handle) const;
     /// @param handle Resource handle.
     /// @return True when the handle is bound per execution (an import, or a graph-owned transient) and
     ///         therefore cannot use a build-time static descriptor.
@@ -720,7 +721,7 @@ struct RenderGraphBuilder::Impl
     /// A per-frame `Build()` with unchanged shader content must not rewrite the buffer an in-flight
     /// trace may still read (#307). When the handles do change, the write is preceded by a drain.
     std::unordered_map<std::string, std::vector<uint8_t>> m_shaderBindingTableHandles;
-    std::unordered_map<ResourceHandle, const IGraphResource*> m_importedResources;
+    std::unordered_map<ResourceHandle, IGraphResource*> m_importedResources;
     /// The layout each imported image is in before every execution, when the caller stated one. Seeded
     /// into the per-execution access state so the first-use barrier preserves the imported content
     /// instead of discarding it through `VK_IMAGE_LAYOUT_UNDEFINED`. Absent for `UNDEFINED`.
@@ -827,7 +828,7 @@ RenderGraphBuilder& RenderGraphBuilder::AddResource(const ResourceHandle& handle
     return *this;
 }
 
-RenderGraphBuilder& RenderGraphBuilder::ImportResource(const ResourceHandle& handle, const IGraphResource* resource,
+RenderGraphBuilder& RenderGraphBuilder::ImportResource(const ResourceHandle& handle, IGraphResource* resource,
                                                        VkImageLayout currentLayout)
 {
     m_impl->ImportResource(handle, resource, currentLayout);
@@ -839,7 +840,7 @@ std::optional<ResourceDesc> RenderGraphBuilder::GetResourceDesc(const ResourceHa
     return m_impl->GetResourceDesc(handle);
 }
 
-const IGraphResource* RenderGraphBuilder::ResolveResource(const ResourceHandle& handle) const
+IGraphResource* RenderGraphBuilder::ResolveResource(const ResourceHandle& handle) const
 {
     return m_impl->ResolveResource(handle);
 }
@@ -1082,7 +1083,7 @@ void RenderGraphBuilder::Impl::AddResource(const ResourceHandle& handle, Resourc
     m_resourceDescRegistry[handle] = std::move(desc);
 }
 
-void RenderGraphBuilder::Impl::ImportResource(const ResourceHandle& handle, const IGraphResource* resource,
+void RenderGraphBuilder::Impl::ImportResource(const ResourceHandle& handle, IGraphResource* resource,
                                               VkImageLayout currentLayout)
 {
     if (currentLayout != VK_IMAGE_LAYOUT_UNDEFINED &&
@@ -1111,7 +1112,7 @@ std::optional<ResourceDesc> RenderGraphBuilder::Impl::GetResourceDesc(const Reso
     return it != m_resourceDescRegistry.end() ? std::optional<ResourceDesc>{it->second} : std::nullopt;
 }
 
-const IGraphResource* RenderGraphBuilder::Impl::ResolveResource(const ResourceHandle& handle) const
+IGraphResource* RenderGraphBuilder::Impl::ResolveResource(const ResourceHandle& handle) const
 {
     return ResolveResourceForSlot(m_currentTransientSlot, handle);
 }
@@ -1124,16 +1125,16 @@ namespace
 bool IsAliasedTransient(const ResourceDesc& desc);
 }  // namespace
 
-const IGraphResource* RenderGraphBuilder::Impl::ResolveResourceForSlot(uint32_t slot,
-                                                                       const ResourceHandle& handle) const
+IGraphResource* RenderGraphBuilder::Impl::ResolveResourceForSlot(uint32_t slot, const ResourceHandle& handle) const
 {
     if (auto it = m_importedResources.find(handle); it != m_importedResources.end())
     {
         return it->second;
     }
-    // Before the manager: an aliased buffer is not in the manager at all, and looking there first would
-    // find a same-named resource from an earlier build if one ever existed. The slot is the execution's
-    // own copy; a handle with no instance in this slot falls through to the manager like any other.
+    // Before the persistent map: an aliased buffer is not among the persistent resources at all, and
+    // looking there first would find a same-named resource from an earlier build if one ever existed.
+    // The slot is the execution's own copy; a handle with no instance in this slot falls through like
+    // any other.
     if (slot < m_transientSlots.size())
     {
         const TransientSlotStorage& storage = m_transientSlots[slot];

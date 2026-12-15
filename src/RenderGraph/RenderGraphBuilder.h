@@ -269,6 +269,11 @@ public:
     /// replacement must keep the same `ResourceKind`: `Build()`'s ring-capacity ledger and `Execute()`'s
     /// descriptor binding classify a use from the resolved resource's kind.
     ///
+    /// The graph only calls the const interface on an imported resource and never writes it itself, but
+    /// the resolver hands resources back as mutable pointers for host upload and readback (see
+    /// `ResolveResource`); `resource` is therefore `IGraphResource*`. The caller owns the object and must
+    /// keep it alive for every builder and execution that names it.
+    ///
     /// @param handle Name the graph and the nodes use for it.
     /// @param resource The resource; the graph never frees it.
     /// @param currentLayout For an imported **image**, the layout it is in when an execution begins.
@@ -280,7 +285,7 @@ public:
     ///        statement has to stay true for every execution; re-import when the layout changes. A
     ///        non-`UNDEFINED` layout on a non-image is rejected.
     /// @return `*this` for chaining.
-    RenderGraphBuilder& ImportResource(const ResourceHandle& handle, const IGraphResource* resource,
+    RenderGraphBuilder& ImportResource(const ResourceHandle& handle, IGraphResource* resource,
                                        VkImageLayout currentLayout = VK_IMAGE_LAYOUT_UNDEFINED);
 
     /// The allocation description a graph-owned resource was declared with.
@@ -288,24 +293,34 @@ public:
     /// @return The allocation description, or an empty optional for an imported or unknown resource.
     std::optional<ResourceDesc> GetResourceDesc(const ResourceHandle& handle) const;
 
-    /// Resolve a handle to the resource it names: a transient the graph owns (bound into an aliasing
-    /// block), one the caller imported, or one the engine's resource manager owns.
+    /// Resolve a handle to the resource it names: an imported resource first, then the execution
+    /// slot's transient copy, then a graph-owned persistent resource.
     ///
-    /// This is the graph's own resolution order, exposed because a caller reading back what a node wrote to
-    /// a graph-owned transient needs the same answer the graph's barrier and descriptor paths use. A
-    /// graph-owned transient is deliberately **not** registered with the resource manager: its memory
-    /// belongs to a block the graph frees, and a manager-owned copy would be a second resource under one
-    /// name with a different lifetime and a different address.
+    /// This is the graph's own resolution order, exposed because a caller that uploads to or reads back
+    /// what a node wrote to a graph-owned resource needs the same answer the graph's barrier and
+    /// descriptor paths use. A graph-owned resource is deliberately **not** exposed anywhere else: the
+    /// graph owns its object and memory, and a second resource under one name would have a different
+    /// lifetime and a different address.
+    ///
+    /// **The returned pointer is mutable.** The host's upload and readback interface on `IGraphBuffer`
+    /// (`Map`, `Unmap`, `SetData`) is non-const, and the graph owns the objects it allocates, so a host
+    /// uploads to or reads back a graph-owned buffer through the resolved pointer without a `const_cast`.
+    /// The method itself is `const` because resolving changes none of the builder's declaration or plan
+    /// state; the resource it names is writable. An imported resource is the caller's object and is
+    /// returned the same way the caller imported it (mutable, as `ImportResource` takes `IGraphResource*`).
     ///
     /// **A transient is per in-flight slot.** Each execution owns a complete copy of the graph's
     /// transients, so the answer is the copy belonging to the most recent execution's slot; before the
     /// first execution it is slot 0's. A caller reading back after `WaitIdle()` therefore sees what the
     /// last execution used, while a node callback during `Execute()` sees the execution's own copy. A
-    /// caller that needs a *specific* past execution's content must copy it into an imported resource,
-    /// or keep at most one execution in flight.
+    /// host write through the resolver lands in that slot's copy too, so a write that must be seen by the
+    /// next execution either targets a `Persistent` resource or keeps the graph at one execution in
+    /// flight. A caller that needs a *specific* past execution's content must copy it into an imported
+    /// resource, or keep at most one execution in flight.
     /// @param handle Resource handle.
-    /// @return The resource, or nullptr when the handle names nothing the graph can see.
-    const IGraphResource* ResolveResource(const ResourceHandle& handle) const;
+    /// @return The resource as a mutable pointer, or nullptr when the handle names nothing the graph can
+    ///         see.
+    IGraphResource* ResolveResource(const ResourceHandle& handle) const;
 
     /// The transient memory plan of the last build.
     /// @return The last build's transient memory plan: the blocks, their slots, and the two byte totals
