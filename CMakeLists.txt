@@ -509,6 +509,7 @@ FetchContent_MakeAvailable(Catch2)
 add_executable(tests
     src/tests/CaptureToolTest.cpp
     src/tests/DescriptorHeapServiceTest.cpp
+    src/tests/DeviceEvidenceTest.cpp
     src/tests/ErrorReportingTests.cpp
     src/tests/PSODescTest.cpp
     src/tests/RenderGraphLaneLayoutTest.cpp
@@ -531,7 +532,8 @@ include(Catch)
 add_executable(rg_tests
     src/tests/RenderGraphHeapTests.cpp
     src/tests/RenderGraphStandaloneTests.cpp
-    src/tests/MuyoVersionTest.cpp)
+    src/tests/MuyoVersionTest.cpp
+    src/tests/DeviceEnumerationProbeTests.cpp)
 target_include_directories(rg_tests PRIVATE ${catch2_SOURCE_DIR}/src)
 target_link_libraries(rg_tests PRIVATE Catch2::Catch2WithMain muyo_rg muyo_device)
 # The expected version comes from `project(Muyo VERSION ...)` independently of the configured header,
