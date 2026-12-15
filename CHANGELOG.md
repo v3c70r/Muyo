@@ -74,6 +74,9 @@ commit that deprecated it (#87).
   - which `tests` depends on - compiles and links them in every configuration the tests build in.
 - **The site has a front page.** `docs/README.md` is the documentation map and Doxygen's main page:
   <https://qgu.io/Muyo/> now lists every module, guide and reference.
+- **The heap service reports its configuration.** `DescriptorHeapService::GetConfig()` returns the
+  capacities and in-flight count the last `Initialize` succeeded with, so a host or the graph can compare
+  a requirement against the configured heap (#340).
 
 ### Changed
 
@@ -154,6 +157,41 @@ commit that deprecated it (#87).
 
 ### Fixed
 
+- **A failed `DescriptorHeapService::Initialize` left the service half-initialized.** The device, config and
+  in-flight count were committed before the later descriptor-size and heap-maximum checks, so a throwing
+  `Initialize` left `IsInitialized()` true and `GetConfig()` naming the rejected config. `Initialize` now
+  rolls back to the shut-down state on any throw (no heap owned, in-flight count 0, default config), and
+  `Shutdown()` resets the cached properties and strides as well (#340/#351 follow-up).
+- **The graph's ring-capacity preflight could report a false exhaustion for a re-pointed import.** It
+  classified each use from the declared `ResourceKind` while `Execute()` resolves the imported resource's
+  kind; a re-point to another kind therefore counted a slot `Execute()` would skip. The ledger now resolves
+  imported uses the same way (#340 follow-up).
+- **GLSL descriptor-heap shaders could not dynamically index a heap buffer array.** glslang emits
+  `ShaderNonUniform` + `StorageBufferArrayNonUniformIndexing` for a dynamically indexed
+  `layout(descriptor_heap)` array, and module creation required
+  `shaderStorageBufferArrayNonUniformIndexing`, which `CreateDevice` did not enable. The heap path now
+  enables the array-indexing features the device reports, verifies them, prints a capability line, and
+  records any it cannot; `IsShaderStorageBufferArrayNonUniformIndexingEnabled()` answers the same
+  question to a host, and the GLSL constraint is documented in `docs/Consumers.md` (#336).
+- **Heap-bound buffers were rejected for missing `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`.** `Build()`
+  now adds the bit to graph-owned buffers the heap binds (transient and persistent) and rejects an
+  imported buffer without it, naming the resource and the missing usage (#337).
+- **Descriptor ranges over the device limit failed at heap write rather than at `Build()`.** A heap
+  buffer range is now checked at `Build()` against `maxStorageBufferRange` (or
+  `maxUniformBufferRange` for uniform buffers) and fails naming the resource, its size and the limit;
+  the graph neither clamps nor splits. `Build()` also revalidates a `bufferRange`'s bounds, zero size and
+  offset alignment (#339).
+- **Descriptor-heap exhaustion named neither the count needed nor the configured capacity.** The
+  service's static-region and execution-ring errors now name the region, what is needed and the
+  configured capacity; `Build()` preflights the graph's static and per-execution ring requirements first
+  and reports both counts, so a graph larger than the default is diagnosed before compilation. That
+  preflight covers only descriptors the graph itself acquires; direct host `Acquire*` calls on the same
+  service are covered by the service's own error (#340).
+- **`DescriptorHeapService::IndexOf` divided by a zero region stride before `Initialize`.** It now
+  throws the same `DescriptorHeapService: not initialized` as the other entry points; `Release` on a
+  static slot does too (#351).
+- **`DescriptorHeapService::Initialize` clamped `inFlightCount` 0 to 1 while documenting "at least 1".**
+  It now rejects 0 with a named error naming the field (#352).
 - **The RenderGraph quick start did not compile.** It passed a `resourceManager` service that #272
   and #285 removed, and imported raw buffers through an overload that does not exist
   (`ImportResource` takes an `IGraphResource`). The guide now shows an `IGraphBuffer`, and its

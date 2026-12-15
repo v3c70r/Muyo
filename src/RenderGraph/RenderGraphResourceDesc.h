@@ -26,7 +26,11 @@ struct BufferResourceDesc
 {
     uint64_t count = 0;                                          ///< Number of elements.
     uint64_t stride = 0;                                         ///< Size of one element in bytes.
-    VkBufferUsageFlags usage = 0;                                ///< Vulkan buffer usage flags.
+    /// Vulkan buffer usage flags. A graph-owned buffer a heap node binds as `STORAGE_BUFFER`,
+    /// `UNIFORM_BUFFER` or `DRAW_COMMAND_BUFFER` is allocated with
+    /// `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT` added by `Build()` when the caller did not declare it
+    /// (#337); an imported buffer must already carry that bit and is rejected by `Build()` without it.
+    VkBufferUsageFlags usage = 0;
     VmaMemoryUsage memoryProperties = VMA_MEMORY_USAGE_UNKNOWN;  ///< VMA memory usage.
     ResourceLifetime lifetime = ResourceLifetime::Transient;     ///< Lifetime relative to the graph.
 };

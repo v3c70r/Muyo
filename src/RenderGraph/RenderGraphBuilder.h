@@ -136,6 +136,11 @@ struct RenderGraphServices
     IGraphResourceAllocator* resourceAllocator = nullptr;
     /// The B-track heap service. Required for every GPU node since B1b; the graph rejects a missing
     /// service by name. The descriptor-set allocator is no longer a graph service.
+    ///
+    /// The graph's `Build()` capacity preflight counts only the descriptors the graph itself acquires;
+    /// direct host `Acquire*` calls on the same service are not in that ledger. When the host shares the
+    /// service, `DescriptorHeapService`'s own exhaustion errors still name the region, the count needed
+    /// and the configured capacity (#340).
     DescriptorHeapService* descriptorHeap = nullptr;
     /// Optional pipeline cache shared by every builder that is given the same instance (#17).
     ///
@@ -254,6 +259,16 @@ public:
     /// Register an externally owned resource (mesh buffers, scene data, TLAS...). Not allocated
     /// or freed by the graph.
     ///
+    /// A buffer a node binds through the descriptor heap (`STORAGE_BUFFER`, `UNIFORM_BUFFER` or
+    /// `DRAW_COMMAND_BUFFER`) must have been created with `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`: the
+    /// graph cannot change an imported buffer's usage, and `Build()` rejects one without the bit naming the
+    /// resource and the missing usage (#337). A graph-owned buffer bound the same way is allocated with the
+    /// bit added automatically.
+    ///
+    /// Re-importing a handle may re-point it between executions (#83) or before `Build()`, but the
+    /// replacement must keep the same `ResourceKind`: `Build()`'s ring-capacity ledger and `Execute()`'s
+    /// descriptor binding classify a use from the resolved resource's kind.
+    ///
     /// @param handle Name the graph and the nodes use for it.
     /// @param resource The resource; the graph never frees it.
     /// @param currentLayout For an imported **image**, the layout it is in when an execution begins.
@@ -328,8 +343,12 @@ public:
     /// node: an unchanged handle set is not rewritten, and a changed one is written only after the
     /// in-flight executions have drained (#307).
     /// @throws std::runtime_error for a declaration error, naming the node and resource: a dependency
-    ///         cycle; a transient read with no writer; and anything `CompileRenderGraphNode` rejects
-    ///         (shader load, specialization ids, buffer range, a missing heap service).
+    ///         cycle; a transient read with no writer; a heap-bound imported buffer created without
+    ///         `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`; a heap buffer range that is out of bounds,
+    ///         misaligned, or above the device's `maxStorageBufferRange` / `maxUniformBufferRange`; a graph
+    ///         whose static or per-execution descriptor requirement exceeds the injected heap's `Config`
+    ///         (the error names the requirement and the configured capacity); and anything
+    ///         `CompileRenderGraphNode` rejects (shader load, specialization ids, a missing heap service).
     ///         `docs/RenderGraph.md` has the failure index.
     void Build();
     /// Run every node once in execution order, inserting barriers between nodes and synchronising
@@ -352,7 +371,8 @@ public:
     ///
     /// Every GPU node's use of an imported or transient resource acquires one slot per execution from
     /// the injected heap's ring, so the heap's `Config::ringSlots` must cover the graph's per-execution
-    /// use count; `DescriptorHeapService` throws when a region's ring is exhausted.
+    /// use count. `Build()` rejects an over-capacity graph naming the needed and configured counts, and
+    /// `DescriptorHeapService` throws if an execution acquires past the configured ring.
     /// @param info External semaphores to wait on before, and signal after, this execution.
     void Execute(const RenderGraphExecuteInfo& info);
 

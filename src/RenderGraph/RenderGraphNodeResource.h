@@ -212,9 +212,10 @@ constexpr const char* NameOf(ResourceUsage usage)
 /// packed weights buffer or a row of a KV cache needs. Without it the whole buffer is bound, which is
 /// what every existing caller gets.
 ///
-/// The range is resolved at `Build()`: it is written into `VkDescriptorBufferInfo` once, so changing it
-/// means rebuilding the graph. A base that is only known per execution is a different mechanism, not a
-/// different value of this one - see issue #81.
+/// The range is resolved and validated at `Build()` against the buffer's size, this device's
+/// descriptor-offset alignment and the device's descriptor range limit, and is written into the heap
+/// descriptor once, so changing it means rebuilding the graph. A base that is only known per execution is
+/// a different mechanism, not a different value of this one - see issue #81.
 struct BufferRange
 {
     uint64_t offset = 0;  ///< Byte offset from the start of the buffer.
