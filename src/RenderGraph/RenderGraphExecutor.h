@@ -83,6 +83,16 @@ public:
     /// Block until every submitted execution has completed. Safe to call at any time.
     void WaitIdle();
 
+    /// Reports whether a slot's submitted work has completed, without waiting.
+    ///
+    /// Used by the graph's asynchronous timing readback: a timing trace is read only for an execution whose
+    /// timeline values have been reached, and a poll must never block on the GPU. A slot that has no
+    /// outstanding submission is complete.
+    /// @param slotIndex Slot index returned by `AcquireSlot()`.
+    /// @return True when the slot's work has completed or nothing is outstanding on it; false for an
+    ///         out-of-range index.
+    bool IsSlotComplete(uint32_t slotIndex) const;
+
     /// @param type A resolved queue key (see `GetQueueKey`).
     /// @return The queue that key submits to.
     VkQueue GetQueueForType(QueueType type) const;

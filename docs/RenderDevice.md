@@ -1,9 +1,9 @@
 # The device layer (`muyo_device`)
 
 `muyo_device` is the bottom of the stack: the Vulkan 1.4 instance, the logical device and its queues,
-memory allocation, command pools, submission, image barriers, shader reflection, the pipeline
-builders and the descriptor-heap service. A headless client links it without a window or a surface,
-and the render graph ([RenderGraph.md](RenderGraph.md)) builds on it and links nothing else.
+memory allocation, command pools, submission, image barriers, timestamp queries, shader reflection,
+the pipeline builders and the descriptor-heap service. A headless client links it without a window or
+a surface, and the render graph ([RenderGraph.md](RenderGraph.md)) builds on it and links nothing else.
 
 Two things shape everything in this layer:
 
@@ -29,6 +29,7 @@ from the headers and lists every member with its parameters, return value and fa
 | `ShaderReflection.h`, `ShaderReflectionFetcher.h` | What a SPIR-V module declares: bindings, push constants, entry points, specialization constants. |
 | `PipelineStateBuilder.h` | Fluent builders for Vulkan pipeline state and the `VkPipeline` create calls. |
 | `ResourceBarrier.h` | An image layout transition that records itself into a command buffer. |
+| `QueryPool.h` | Timestamp query pools and the device's timestamp capability and calibration state. |
 | `VkExtFuncsLoader.h` | The extension entry points the device resolves, for a caller that records them itself. |
 
 ## Quick start
@@ -176,6 +177,7 @@ naming the feature, rather than reaching a pipeline-creation VUID.
 | Heap array indexing | `shaderUniformBufferArrayNonUniformIndexing`, `shaderStorageBufferArrayNonUniformIndexing`, `shaderStorageImageArrayNonUniformIndexing`, `shaderUniformTexelBufferArrayNonUniformIndexing`, `shaderStorageTexelBufferArrayNonUniformIndexing` | each when you request the heap extensions **and** the device reports it where supported; the device line records any it cannot |
 | Cooperative matrix | `VK_KHR_cooperative_matrix` with `cooperativeMatrix` | when you request the extension |
 | Mesh shading | `VK_EXT_mesh_shader` with `meshShader`; optional `taskShader` | when you request the extension; `taskShader` only when a `VkPhysicalDeviceMeshShaderFeaturesEXT` asks for it |
+| Calibrated timestamps | `VK_KHR_calibrated_timestamps`, or `VK_EXT_calibrated_timestamps` when only that is reported; the device loads the matching `vkGetCalibratedTimestamps*` entry point and queries the calibrateable time domains | when you request one of those extensions, so `SampleCalibratedTimestamps()` and the trace's calibrated state are opt-in |
 
 The rules a caller meets:
 
@@ -213,6 +215,10 @@ The rules a caller meets:
   exists only when you pass a `surface`. For compute, a dedicated compute-only family is preferred
   and any compute-capable family - usually the graphics one - is the fallback; `IsComputeQueueDedicated()`
   says which happened.
+- **Calibrated timestamps is request-only.** The device enables no calibrated-timestamps extension on
+  your behalf; when you request one it resolves the matching entry point and reports whether the device
+  and a host time domain are calibrateable through `GetTimestampCapabilities()`. A dedicated-compute
+  trace reports `shared_domain=false` until a calibration sample succeeds for that execution.
 
 `vkCreateDevice` itself failing aborts through `VK_ASSERT`.
 
@@ -233,6 +239,7 @@ return "unsupported" before `CreateDevice`:
 | `IsCooperativeMatrixSupported()` | the device exposes `VK_KHR_cooperative_matrix` and the feature that gates it |
 | `IsRayTracingSupported()` | this build was compiled with `FEATURE_RAY_TRACING` - a compile-time answer, not a device query |
 | `IsComputeQueueDedicated()` | a compute-capable family exists and differs from the graphics family |
+| `GetTimestampCapabilities()` | not a predicate: returns `validBitsGraphics`, `validBitsCompute`, `periodNs`, `bTimestampComputeAndGraphics`, `bCalibratedTimestampsSupported` / `bCalibratedTimestampsEnabled` and `bSharedClockDomain` |
 
 `GetDescriptorHeapProperties()` returns the heap sizes and limits, and `GetDescriptorSize(type)` the
 implementation's host write size for a descriptor type. `GetCooperativeMatrixProperties()` returns
@@ -242,6 +249,9 @@ dereferences a driver entry that some driver and validation-layer combinations l
 `maxMeshOutputPrimitives`, `maxMeshOutputMemorySize`, workgroup maxima and so on - or a zeroed struct
 when the extension is unavailable. Read limits from there rather than assuming a profile; the
 capability-tier model is M4.
+`SampleCalibratedTimestamps(sample)` reads the GPU and a host clock together when calibrated timestamps
+is enabled; `GetTimestampCapabilities()` and `SampleCalibratedTimestamps()` are described under
+"Timestamp queries" below.
 
 Because a configuration error throws, a host can try the capable device and fall back:
 
@@ -455,6 +465,60 @@ not implement throws `std::invalid_argument`; `ResourceBarrier.h` has the table.
 build it and hand it to `AddResourceBarrier(cmd, barrier)`. `EnabledPipelineStages()` is the mask of
 stages the device's feature chain makes legal; a barrier that names a stage whose feature is off is
 a validation error, which is why the graph filters its masks through it.
+
+## Timestamp queries
+
+`QueryPool.h` provides the timestamp half of the query API. `TimestampQueryPool` owns one
+`VkQueryPool` of `VK_QUERY_TYPE_TIMESTAMP` queries:
+
+- `Reset(commandBuffer)` or `Reset(commandBuffer, firstQuery, queryCount)` records
+  `vkCmdResetQueryPool`; it must be recorded **outside** a render pass instance and after the previous
+  submission that wrote the range has completed and been read. The full-pool overload is the safe
+  default; the range overload lets disjoint ranges of one pool be reset by different segments.
+- `WriteTimestamp(commandBuffer, query, stage)` records `vkCmdWriteTimestamp2`. `stage` is exactly one
+  `VkPipelineStageFlagBits2` bit valid for the queue family; `VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT` and
+  `VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT` bracket a range. The query must be unavailable (reset since
+  its previous write).
+- `Read(results)` passes `VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT` and **no**
+  `VK_QUERY_RESULT_WAIT_BIT`. Each `TimestampQueryResult` carries `ticks` and `bAvailable`; the call
+  returns true only when every requested query was available. Queries must be reset at least once
+  before a read, and the read is meant for after the submission completed. Some drivers (lavapipe, for
+  example) serialise a query read with pending queue work even without `WAIT_BIT`, which is why a
+  steady-state timing loop reads only after the execution's timeline completed.
+
+`GetTimestampCapabilities()` reports what the device can do: the graphics and compute families'
+`timestampValidBits` (0 means that lane cannot be timed), `timestampPeriod` as `periodNs`, the
+`timestampComputeAndGraphics` limit, whether calibrated timestamps is supported and enabled, and whether
+the two queue families share one clock domain. `timestampComputeAndGraphics` is recorded for information
+only: it states that graphics and compute queues support timestamps, not that their values are comparable
+across families. Cross-family comparability in this layer requires calibrated timestamps: the caller
+requests `VK_KHR_calibrated_timestamps` or `VK_EXT_calibrated_timestamps` at `CreateDevice`, and
+`SampleCalibratedTimestamps(sample)` reads `VK_TIME_DOMAIN_DEVICE_KHR` and a host time domain together.
+An implementation that supports calibrated timestamps uses one time domain for all its queues, so
+`bSharedClockDomain` is true when the two families are the same family or calibrated timestamps is
+enabled; a dedicated-compute trace still requires a successful sample before claiming its lanes are
+comparable (`RenderGraph.md`, "Traces and GPU timings").
+
+<!-- example: timestamp_query_pool.cpp -->
+```cpp
+#include <vector>
+#include "QueryPool.h"
+#include "VkRenderDevice.h"
+
+// Records a timestamp pair around a command buffer's work and reads it once the submission completed.
+bool RecordAndReadTimestampPair(Muyo::VkRenderDevice& device, VkCommandBuffer commandBuffer)
+{
+    Muyo::TimestampQueryPool pool(device, 2);
+    pool.Reset(commandBuffer);
+    pool.WriteTimestamp(commandBuffer, 0, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
+    // ... record the work being timed ...
+    pool.WriteTimestamp(commandBuffer, 1, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT);
+
+    // Call after the submission that names the command buffer has completed.
+    std::vector<Muyo::TimestampQueryResult> results(2);
+    return pool.Read(results) && results[1].ticks > results[0].ticks;
+}
+```
 
 ## Shader reflection
 
@@ -694,7 +758,9 @@ commands, the descriptor-heap commands, `vkCmdPipelineBarrier2KHR`, and the mesh
 instance-level ones are loaded at `CreateDevice` before the device exists, the device-level ones
 right after it. A pointer stays null when the extension is not supported, so a caller that records
 one of these commands itself checks the feature first - `IsDescriptorHeapEnabled()` for the heap
-commands, `IsMeshShaderEnabled()` for the mesh draw commands.
+commands, `IsMeshShaderEnabled()` for the mesh draw commands. The calibrated-timestamp entry points are
+resolved by `VkRenderDevice` itself when one of those extensions is requested; they are not part of
+`VkExt`.
 
 ## Diagnostics and the error contract
 
@@ -772,6 +838,12 @@ was wrong. Find the bracketed part in this table.
 | `ShaderReflection: spvReflectCreateShaderModule failed` | The words are not a valid SPIR-V module. | Recompile the shader, or check that the bytes reached `FetchShaderReflection` intact. |
 | `Incompatible descriptor binding across shader stages` | Two stages declare one binding with different type, count or name. | Make the stages agree, as Vulkan requires of one pipeline layout. |
 | `not one of its enumerators, so it has no Vulkan mapping` | A graph enum value outside its range reached a conversion. | Set the field to a declared enumerator; never cast an integer into one. |
+| `TimestampQueryPool requires a device with a logical device` | `TimestampQueryPool` was constructed before `CreateDevice`. | Call `CreateDevice` first. |
+| `TimestampQueryPool needs at least one query` | `queryCount` was 0. | Pass at least one query. |
+| `TimestampQueryPool::Reset needs a non-empty query range` / `... is outside the N-query pool` | The reset range is empty or exceeds the pool. | Pass a non-empty range inside `[0, queryCount)`. |
+| `TimestampQueryPool::WriteTimestamp query ... is outside` | The query index is not in the pool. | Write only an index below `GetQueryCount()`. |
+| `TimestampQueryPool::WriteTimestamp stage must be exactly one` | The stage mask has zero or several bits. | Pass one stage bit, such as `VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT`. |
+| `TimestampQueryPool::Read needs at least one destination entry` / `... is outside the N-query pool` | The destination span is empty or exceeds the pool. | Size the span to at most `GetQueryCount() - firstQuery`. |
 
 ## Public surface
 
@@ -790,6 +862,7 @@ reproduced in the checked block below.
 - `Debug.h`
 - `DescriptorHeapService.h`
 - `PipelineStateBuilder.h`
+- `QueryPool.h`
 - `ResourceBarrier.h`
 - `ShaderReflection.h`
 - `ShaderReflectionFetcher.h`

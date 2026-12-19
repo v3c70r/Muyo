@@ -117,6 +117,26 @@ inline void SkipHeapCase(const std::string& reason)
     SKIP(reason);
 }
 
+/// @param physicalDevice Physical device to inspect.
+/// @return The calibrated-timestamps extension to request (the ratified KHR name first, then EXT), or
+///         nullptr when the device exposes neither.
+inline const char* FindCalibratedTimestampsExtension(VkPhysicalDevice physicalDevice)
+{
+    uint32_t extensionCount = 0;
+    VK_ASSERT(vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &extensionCount, nullptr));
+    std::vector<VkExtensionProperties> extensions(extensionCount);
+    VK_ASSERT(vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &extensionCount, extensions.data()));
+    if (HasDeviceExtension(extensions, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME))
+    {
+        return VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME;
+    }
+    if (HasDeviceExtension(extensions, VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME))
+    {
+        return VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME;
+    }
+    return nullptr;
+}
+
 /// Prints the device a fixture actually ran on, in the shape the engine suite uses (AGENTS.md section 4):
 /// a green run on a software rasteriser is not evidence about a driver, and a single-family device does
 /// not take the cross-queue path. Both of those are facts about the run, so the run states them instead
@@ -163,6 +183,14 @@ inline void LogTestDevice(VkRenderDevice& device)
               << (device.IsMeshShaderEnabled() ? " (enabled)" : " (not enabled)")
               << ", taskShader=" << (device.IsTaskShaderSupported() ? "supported" : "unsupported")
               << (device.IsTaskShaderEnabled() ? " (enabled)" : " (not enabled)")
+              << ", timestamps: validBits gfx=" << device.GetTimestampCapabilities().validBitsGraphics
+              << " compute=" << device.GetTimestampCapabilities().validBitsCompute
+              << ", period=" << device.GetTimestampCapabilities().periodNs << " ns" << ", calibrated="
+              << (device.GetTimestampCapabilities().bCalibratedTimestampsEnabled
+                      ? "enabled"
+                      : (device.GetTimestampCapabilities().bCalibratedTimestampsSupported ? "supported/not-requested"
+                                                                                          : "unsupported"))
+              << ", shared-clock=" << (device.GetTimestampCapabilities().bSharedClockDomain ? "yes" : "no")
               << ", families graphics=" << device.GetGraphicsQueueFamily()
               << (device.IsComputeQueueDedicated()
                       ? ", compute=" + std::to_string(device.GetComputeQueueFamily()) +
@@ -399,11 +427,21 @@ public:
 class ValidatedDevice
 {
 public:
-    ValidatedDevice()
+    /// @param bRequestCalibratedTimestamps Request the calibrated-timestamps extension when the device reports
+    ///        one, so a timing case can exercise clock calibration. False keeps the historical extension list.
+    explicit ValidatedDevice(bool bRequestCalibratedTimestamps = false)
     {
         device.Initialize({GetValidationExtensionName()}, {GetValidationLayerName()});
         device.InitializeDebugMessenger();
-        device.CreateDevice({}, {});
+        std::vector<const char*> extensions;
+        if (bRequestCalibratedTimestamps)
+        {
+            if (const char* extension = FindCalibratedTimestampsExtension(device.GetPhysicalDevice()))
+            {
+                extensions.push_back(extension);
+            }
+        }
+        device.CreateDevice(extensions, {});
         device.CreateCommandPools();
         LogTestDevice(device);
     }
@@ -427,10 +465,15 @@ public:
 class ValidatedGraphDevice
 {
 public:
-    ValidatedGraphDevice()
+    /// @param bRequestCalibratedTimestamps Request the calibrated-timestamps extension when the device reports
+    ///        one. False keeps the historical extension list.
+    explicit ValidatedGraphDevice(bool bRequestCalibratedTimestamps = false)
     {
         device.Initialize({GetValidationExtensionName()}, {GetValidationLayerName()});
         device.InitializeDebugMessenger();
+        std::vector<const char*> extensions;
+        std::vector<void*> featureChain;
+        bool bRayTracingAvailable = true;
 #ifdef FEATURE_RAY_TRACING
         VkPhysicalDeviceRayTracingPipelineFeaturesKHR rtPipelineFeatures{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
@@ -453,34 +496,32 @@ public:
                                { return std::strcmp(extension.extensionName, name) == 0; });
         };
 
-        const bool bRayTracingAvailable = asFeatures.accelerationStructure == VK_TRUE &&
-                                          rtPipelineFeatures.rayTracingPipeline == VK_TRUE &&
-                                          supportsExtension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
-                                          supportsExtension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
-                                          supportsExtension(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+        bRayTracingAvailable = asFeatures.accelerationStructure == VK_TRUE &&
+                               rtPipelineFeatures.rayTracingPipeline == VK_TRUE &&
+                               supportsExtension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
+                               supportsExtension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+                               supportsExtension(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
         if (bRayTracingAvailable)
         {
-            const std::vector<const char*> extensions = {VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
-                                                         VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
-                                                         VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME};
-            std::vector<void*> featureChain = {&asFeatures, &rtPipelineFeatures};
-            device.CreateDevice(extensions, {}, nullptr, featureChain);
+            extensions = {VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+                          VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME};
+            featureChain = {&asFeatures, &rtPipelineFeatures};
         }
-        else
-        {
-            device.CreateDevice({}, {});
-        }
-#else
-        device.CreateDevice({}, {});
 #endif
+        if (bRequestCalibratedTimestamps)
+        {
+            if (const char* extension = FindCalibratedTimestampsExtension(device.GetPhysicalDevice()))
+            {
+                extensions.push_back(extension);
+            }
+        }
+        device.CreateDevice(extensions, {}, nullptr, featureChain);
         device.CreateCommandPools();
         LogTestDevice(device);
-#ifdef FEATURE_RAY_TRACING
         if (!bRayTracingAvailable)
         {
             return;
         }
-#endif
         allocator.Initalize(&device);
         bAllocatorReady = true;
     }

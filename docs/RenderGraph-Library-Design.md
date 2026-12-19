@@ -529,10 +529,12 @@ queue families, transfers, timeline values, resource dependencies. `RenderGraphT
 data: `SetTraceSink` receives one trace per execution, `MUYO_RG_TRACE` writes it as well, and
 `ToJson`/`ToText` serialise it (`ToGraph` feeds `ToDot`/`ToMermaid` for diagrams). The
 `[RenderGraphTrace]` cases assert on the plan rather than on pixels, and the renderer's trace page
-consumes it (it lived in `helloVulkanRG`, which moved out in #318). **Pending (#197, the phase-2 half of
-#56):** the timings. `TraceInterval` is reserved and left
-invalid, and `TraceScope` reports `bKnown = false` for the timestamp capability, so the fields exist before
-the values do. Timings are also what #59's cost measurement consumes.
+consumes it (it lived in `helloVulkanRG`, which moved out in #318). **Timing (the phase-2 half of #56) has
+landed in #197 as the timing half of M2:** `SetTimingSink`/`PollTimings` read timestamp queries back
+asynchronously and fill `TraceInterval`/`TraceScope`; the structural `SetTraceSink` trace stays
+synchronous. The analysis half - occupancy, bubbles and their blocking edges, critical path,
+`Summarise`/`Diff`, the duration timeline and the Tracy backend - remains the open #197 follow-up, and
+timings are what #59's cost measurement consumes.
 
 **A capture-tool abstraction — landed (#167).** RenderDoc covers general validation but replay shows
 neither ray tracing nor queue scheduling; the vendor profilers cover those (Radeon GPU Profiler, Nsight)

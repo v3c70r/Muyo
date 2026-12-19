@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Debug.h"
+#include "QueryPool.h"
 
 /// The device layer and the development-support types: the Vulkan 1.4 device, memory, the descriptor
 /// heap, shader reflection and diagnostics. The render graph is `Muyo::RenderGraph`.
@@ -309,6 +310,10 @@ public:
     ///        is owned by the caller and must outlive the call; the device owns the heap, cooperative
     ///        matrix, untyped-pointer and mesh-shader structs it appends. A `VkPhysicalDeviceMeshShaderFeaturesEXT`
     ///        here is read for `taskShader` and replaced by the device's own struct.
+    ///
+    /// A calibrated-timestamps extension is resolved and its calibrateable time domains are queried only
+    /// when `extensions` names `VK_KHR_calibrated_timestamps` or `VK_EXT_calibrated_timestamps`; nothing is
+    /// enabled on the caller's behalf. The resulting state is reported by `GetTimestampCapabilities()`.
     /// @throws std::runtime_error if an extension is unsupported, a required feature is absent, the
     ///         descriptor-heap extensions are requested without each other, a mesh-shader feature
     ///         struct is supplied without `VK_EXT_mesh_shader`, a requested mesh or task feature is not
@@ -404,6 +409,27 @@ public:
     {
         return m_vCooperativeMatrixProperties;
     }
+
+    /// Returns the timestamp capabilities recorded at `CreateDevice`.
+    ///
+    /// The capabilities describe what can be timed on this device's graphics and compute queues, whether
+    /// calibrated timestamps were enabled, and whether the two queues share one clock domain. A trace
+    /// copies these facts into its scope so a reader can tell which intervals are comparable.
+    /// @return The recorded capabilities, or a zeroed struct before `CreateDevice` and after
+    ///         `DestroyDevice`.
+    const TimestampCapabilities& GetTimestampCapabilities() const { return m_timestampCapabilities; }
+
+    /// Samples calibrated GPU and host timestamps at the same instant.
+    ///
+    /// Available only when the caller requested `VK_KHR_calibrated_timestamps` or
+    /// `VK_EXT_calibrated_timestamps` at `CreateDevice` and the device reports both
+    /// `VK_TIME_DOMAIN_DEVICE_KHR` and a host time domain as calibrateable. The device timestamp is in
+    /// the same domain and units as `vkCmdWriteTimestamp2`, so a sample can align one execution's GPU
+    /// intervals with the host clock.
+    /// @param calibration Receives the sample when true is returned; zeroed otherwise.
+    /// @return True when a calibrated sample was taken; false when calibrated timestamps are not enabled
+    ///         or the driver call failed.
+    bool SampleCalibratedTimestamps(TimestampCalibration& calibration) const;
 
     /// Returns a reference to the stored instance handle.
     /// @return The Vulkan instance, or `VK_NULL_HANDLE` before `Initialize`.
@@ -671,6 +697,15 @@ private:  // Members
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT};
     VkPhysicalDeviceShaderUntypedPointersFeaturesKHR m_shaderUntypedPointersFeatures{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_UNTYPED_POINTERS_FEATURES_KHR};
+
+    /// Timestamp capabilities recorded by `CreateDevice`; see `GetTimestampCapabilities`.
+    TimestampCapabilities m_timestampCapabilities;
+    /// Resolved calibrated-timestamp entry point; null unless the caller requested one of the extensions.
+    PFN_vkGetCalibratedTimestampsKHR m_pfnGetCalibratedTimestamps = nullptr;
+    /// Host time domain sampled alongside `VK_TIME_DOMAIN_DEVICE_KHR`, when one is calibrateable.
+    VkTimeDomainKHR m_calibrationHostDomain = VK_TIME_DOMAIN_MAX_ENUM_KHR;
+    /// True when `m_calibrationHostDomain` names a usable host time domain.
+    bool m_bCalibrationHostDomainValid = false;
 
     /// The loader's supported instance version, recorded by `Initialize`.
     uint32_t m_uInstanceVersion = 0;

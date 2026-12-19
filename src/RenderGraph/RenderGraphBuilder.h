@@ -3,6 +3,7 @@
 /// @brief Declares a frame as resources and nodes; `Build()` compiles it and `Execute()` runs it
 ///        (RenderGraph).
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -258,7 +259,8 @@ public:
     const CompiledRenderGraph& GetCompiledGraph() const;
 
     /// Block until every submitted execution has completed. Does not record or submit work; use it
-    /// before reading back an imported resource written by a non-blocking Execute().
+    /// before reading back an imported resource written by a non-blocking Execute(). Any pending timing
+    /// traces are read back and delivered to the timing sink first.
     void WaitIdle();
 
     /// Release the descriptor slots and the pipelines this builder owns from earlier Builds. Call only
@@ -407,20 +409,60 @@ public:
     /// Run every node once in execution order, inserting barriers between nodes and synchronising
     /// cross-queue handovers.
     void Execute();
-    /// Receive a trace of every execution from now on.
+    /// Receive the synchronous structural trace of every execution from now on.
     ///
     /// The sink's presence *is* the switch: there is no separate enabled flag to get out of step with it. The trace
     /// is handed over by value, so a sink that keeps history owns it, and a sink that formats it can drop it.
     ///
+    /// This trace is structural: it is delivered when the execution is submitted, every GPU interval is
+    /// invalid, and `capabilities.timings` is false. Timings are a separate, opt-in asynchronous result; see
+    /// `SetTimingSink` and `PollTimings`.
+    ///
     /// Cost when unset is one null check per node and per submit; when set, the plan half is strings the compiled
     /// graph already owns.
-    /// @param sink Called after each execution completes submission, with that execution's record.
+    /// @param sink Called after each execution is submitted, with that execution's structural record.
     void SetTraceSink(std::function<void(RenderGraphTrace)> sink);
+
+    /// Receive asynchronous GPU timings for every execution from now on.
+    ///
+    /// Installing a sink opts in to timestamp queries. The graph creates one timestamp query pool per
+    /// in-flight slot and queue that can timestamp, records timestamps around each GPU node, each segment
+    /// and each whole queue, and reads them back after the execution's timeline value has been reached,
+    /// without a queue wait. Each delivered trace is the execution's structural record with its GPU
+    /// intervals filled and `capabilities.timings` true; `TraceInterval::valid` is false (never zero) for a
+    /// lane that cannot timestamp or a query that was unavailable.
+    ///
+    /// The sink is called from `PollTimings()`, from `Execute()` when an earlier execution has completed, and
+    /// from `WaitIdle()` when it drains, always in execution order. The synchronous `SetTraceSink` trace is
+    /// unchanged. Setting a null sink disables timing for subsequent executions; already-recorded results
+    /// are delivered to the sink present when they are polled, or dropped when none is installed. Results
+    /// still pending when the builder is destroyed are dropped; call `PollTimings()` or `WaitIdle()` first.
+    ///
+    /// The sink must not re-enter the builder. When no queue family reports a usable `timestampValidBits`,
+    /// timing is unavailable and the sink is not called; the structural trace still reports
+    /// `capabilities.timings` false and every interval invalid.
+    /// @param sink Called once per timed execution, after its query results were read back, in execution
+    ///        order.
+    void SetTimingSink(std::function<void(RenderGraphTrace)> sink);
+
+    /// Read back completed executions' timings, in execution order, and deliver them to the timing sink.
+    ///
+    /// Never waits for the GPU and never records or submits work. An execution whose timeline has not
+    /// completed stays pending and stops delivery of later executions, so traces arrive in submission order.
+    /// Call it after waiting on the execution's own timeline (`RenderGraphExecuteInfo::signalSemaphore` or
+    /// `signalFence`), or once per frame; `Execute()` also drains completed executions and `WaitIdle()`
+    /// drains all of them.
+    /// @return How many timing traces were delivered to the timing sink. Zero when no timing sink is
+    ///         installed (pending results are discarded) or no execution has completed yet.
+    std::size_t PollTimings();
 
     /// Record and submit without waiting for the GPU. With `inFlightCount > 1` a second call may record
     /// and submit while the first is still in flight; its transients come from its own arena, and its
     /// imported resources from its own descriptor ring. The builder is single-threaded: one `Execute()`
-    /// must return before the next begins, and `Build()` must not run concurrently with one.
+    /// must return before the next begins, and `Build()` must not run concurrently with one. When a timing
+    /// sink is installed, completed earlier executions are read and delivered to it before this execution
+    /// is recorded; this execution's own timing trace is read by a later `PollTimings()`, `Execute()` or
+    /// `WaitIdle()`.
     ///
     /// Every GPU node's use of an imported or transient resource acquires one slot per execution from
     /// the injected heap's ring, so the heap's `Config::ringSlots` must cover the graph's per-execution

@@ -112,6 +112,7 @@ exactly the public headers, so `RenderGraph-api.md` is the surface rather than t
 - `PipelineKey.h`
 - `RenderGraphBarrier.h`
 - `RenderGraphExecutor.h`
+- `RenderGraphTiming.h`
 - `RenderGraphTraceRecorder.h`
 - `ResourceUseResolver.h`
 - `ShaderAssetManager.h`
@@ -122,9 +123,9 @@ exactly the public headers, so `RenderGraph-api.md` is the surface rather than t
 
 The line is drawn by type, not only by file. `RenderGraphExecuteInfo.h` holds the `Execute()` sync
 argument, `TransientMemoryPlan.h` what `GetTransientMemoryPlan()` returns, and `RenderGraphTrace.h` the
-trace data a sink receives; the executor, planner and recorder that produce them are internal. The
-device-facing allocator interface lives in `RenderGraphResources.h`, because a consumer with its own
-memory manager implements it.
+trace data a sink receives; the executor, planner, timing layout and recorder that produce them are
+internal. The device-facing allocator interface lives in `RenderGraphResources.h`, because a consumer
+with its own memory manager implements it.
 
 ### Installed package
 
@@ -933,6 +934,88 @@ binding table; `Execute()` issues `vkCmdTraceRaysKHR` over the extent of the nod
 with an explicit `DescriptorBinding`. The ray-tracing builder accepts raygen, miss, callable and
 closest-hit stages and gives each its shader group; every other stage, including any-hit and
 intersection, is rejected by name rather than silently left without a shader group.
+
+## Traces and GPU timings
+
+`RenderGraphTrace` is the record of one execution, and `RenderGraphBuilder::SetTraceSink` receives the
+**structural** trace when the execution is submitted. It names every node, segment, queue, barrier, timeline
+signal and wait; its GPU intervals are invalid and `capabilities.timings` is false. That path is unchanged
+when timing is off, and it stays synchronous: a sink never waits for the GPU.
+
+GPU timings are a separate, opt-in asynchronous result. `SetTimingSink` enables timestamp queries for the
+executions that follow; `PollTimings()` reads back executions whose timelines completed, in submission
+order, and delivers a trace with its intervals filled. `Execute()` also drains completed earlier executions
+before recording, and `WaitIdle()` (and the blocking `Execute()`) drains all of them. A poll never waits for
+the GPU and never records or submits work: an execution that has not completed stays pending and holds back
+later deliveries, so traces cannot arrive out of order. `SetTraceSink` does not have to be installed for
+timings; when both are, the structural trace still arrives at submission and the timing trace arrives after
+readback. Results still pending when the builder is destroyed are dropped; poll or call `WaitIdle()` first.
+
+<!-- example: trace_timings.cpp -->
+```cpp
+#include <utility>
+#include <vector>
+#include "RenderGraph/RenderGraphBuilder.h"
+#include "RenderGraph/RenderGraphExecuteInfo.h"
+#include "RenderGraph/RenderGraphTrace.h"
+
+// Installs a timing sink, submits without blocking, and collects one execution's timings after a caller wait.
+void ReadBackOneExecution(Muyo::RenderGraph::RenderGraphBuilder& builder, VkSemaphore done,
+                          std::vector<Muyo::RenderGraph::RenderGraphTrace>& out)
+{
+    builder.SetTimingSink([&out](Muyo::RenderGraph::RenderGraphTrace trace) { out.push_back(std::move(trace)); });
+    builder.Build();
+    builder.Execute(Muyo::RenderGraph::RenderGraphExecuteInfo{.signalSemaphore = done, .signalValue = 1});
+    // ... the application waits on its own timeline, then:
+    builder.PollTimings();
+}
+```
+
+The graph records timestamps around every GPU node, every segment and every whole queue. A query range is
+reset at the start of its segment's command buffer, outside any render pass, after the previous execution in
+that slot completed and its results were read; the `inFlightCount` slots each own their own query pools.
+Begin timestamps use `VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT` and end timestamps
+`VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT`; a node's interval starts after its barrier batch and ends after the
+render pass is closed and any present transition is recorded. Readback uses
+`VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT` with no `WAIT_BIT`, and the steady-state
+loop never calls `vkQueueWaitIdle`. The tests gate a later execution on a caller timeline and read the
+earlier one while it is still in flight, which is what proves the poll does not wait on the queue. A
+software driver may still serialise its own query read against pending queue work; the graph issues no
+queue wait either way.
+
+`RenderGraphTrace` (schema 2) carries the temporal half:
+
+| Field | Meaning |
+| --- | --- |
+| `nodes[].gpu` | The node's GPU interval; invalid for a CPU node, an unmeasurable lane or timing off |
+| `segments[].gpu` | The segment's GPU interval, including its barrier batch and present transition where present |
+| `queues[]` | Whole-queue intervals, from the queue's first segment begin to its last segment end, in first-appearance order |
+| `scope.timestamps` | Queue-family `timestampValidBits`, `periodNs`, `shared_domain`, `calibrated` and `known` |
+| `capabilities.timings` | True only after an actual query readback measured at least one interval |
+
+An interval is **invalid, not zero**, when timing is off, its queue family reports zero
+`timestampValidBits`, a query was unavailable, or the pair is not strictly increasing. A zero-duration
+interval is never claimed as measured; `valid` is what separates "took no time" from "not measured".
+`begin_ns` and `end_ns` are absolute device timestamps scaled by `periodNs`, so a duration is the
+difference and two intervals are comparable only when they share one lane or `shared_domain` is true.
+
+`shared_domain` follows an explicit clock-domain policy. It is true when every measured lane is on one
+queue family (including the single-family topology, where compute and graphics share a queue), or when the
+device has calibrated timestamps enabled and a calibration sample succeeded for that execution. It is
+**not** derived from `VkPhysicalDeviceLimits::timestampComputeAndGraphics`: that limit says graphics and
+compute queues support timestamps, not that their clocks agree. On a dedicated-compute device whose device
+was created without `VK_KHR_calibrated_timestamps` or `VK_EXT_calibrated_timestamps`, each lane is timed
+and valid, `shared_domain` is false, and the trace presents per-queue intervals only - it never sums
+intervals from different domains into a frame time. Request the extension at device creation
+(`RenderDevice.md`, "Timestamp queries") to enable calibration; `VkRenderDevice::SampleCalibratedTimestamps`
+is then sampled once per timed execution and the trace reports `calibrated=true`.
+
+Timing is opt-in: with no timing sink, the graph allocates no query pools and records no timestamp
+commands, and the structural trace is exactly what it was before. Calibration adds one driver call per
+timed execution. **Not included here:** occupancy, bubbles and their blocking edges, critical path,
+`Summarise`/`Diff`, the duration-based timeline and the Tracy capture backend - all remain #197
+follow-ups, as do pipeline-statistics queries. `RenderGraphLaneLayout` stays a sequence view of the trace;
+its duration geometry is a follow-up that consumes the intervals now available.
 
 ## Failure index
 

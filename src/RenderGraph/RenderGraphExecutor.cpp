@@ -398,6 +398,13 @@ void RenderGraphExecutor::WaitIdle()
     }
 }
 
+bool RenderGraphExecutor::IsSlotComplete(uint32_t slotIndex) const
+{
+    if (slotIndex >= m_slots.size()) return false;
+    const InFlightSlot& slot = m_slots[slotIndex];
+    return !slot.bSubmitted || IsComplete(slot);
+}
+
 VkQueue RenderGraphExecutor::GetQueueForType(QueueType type) const
 {
     if (type == QueueType::COMPUTE) return m_renderDevice->GetComputeQueue();

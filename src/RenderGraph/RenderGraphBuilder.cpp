@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
+#include <deque>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -24,10 +25,12 @@
 #include "PipelineCache.h"
 #include "PipelineKey.h"
 #include "PipelineStateBuilder.h"
+#include "QueryPool.h"
 #include "RenderGraph/ResourceUseResolver.h"
 #include "RenderGraphBarrier.h"
 #include "RenderGraphExecutor.h"
 #include "RenderGraphShader.h"
+#include "RenderGraphTiming.h"
 #include "ShaderAssetManager.h"
 #include "ShaderCache.h"
 #include "ShaderReflectionFetcher.h"
@@ -365,6 +368,28 @@ struct RenderGraphBuilder::Impl
         HeapRegion region = HeapRegion::Buffer;               ///< Heap region the descriptor lives in.
     };
 
+    /// One in-flight slot's timestamp query pools, one per queue that can timestamp, sized to the layout
+    /// of the execution that recorded into them.
+    struct TimingSlotState
+    {
+        std::unique_ptr<TimestampQueryPool> graphicsPool;  ///< Graphics queue pool, when that queue is timed.
+        std::unique_ptr<TimestampQueryPool> computePool;   ///< Compute queue pool, when that queue is timed.
+        uint32_t graphicsQueries = 0;                      ///< Queries in `graphicsPool`; 0 when absent.
+        uint32_t computeQueries = 0;                       ///< Queries in `computePool`; 0 when absent.
+    };
+
+    /// One execution whose timings are waiting to be read back and delivered, in execution order.
+    struct PendingTiming
+    {
+        uint64_t execution = 0;                     ///< Execution counter the trace is labelled with.
+        uint32_t slot = 0;                          ///< In-flight slot whose query pools hold the raw results.
+        RenderGraphTrace trace;                     ///< Structural record captured at submit.
+        TraceTimingLayout layout;                   ///< Query positions in the pools for this execution.
+        std::vector<TraceTimestampSample> samples;  ///< Flat results, in layout order; filled by the readback.
+        bool bCalibrated = false;                   ///< True when a calibration sample succeeded for this execution.
+        bool bRead = false;                         ///< True once `samples` was read from the slot's pools.
+    };
+
     /// One in-flight slot's complete copy of the graph's transients.
     ///
     /// The plan is shared; the storage is not. Each slot owns its own unbound-then-bound buffers and
@@ -433,6 +458,10 @@ struct RenderGraphBuilder::Impl
     void Execute();
     /// @param info External semaphores for this execution.
     void Execute(const RenderGraphExecuteInfo& info);
+    /// @param sink Timing sink; an empty function disables timing for later executions.
+    void SetTimingSink(std::function<void(RenderGraphTrace)> sink);
+    /// @return How many completed timing traces were delivered by this poll.
+    std::size_t PollTimings();
     /// @return The node names in dependency (topological) order.
     std::vector<std::string> GetExecutionOrder() const;
     /// @return A Mermaid `flowchart LR` document.
@@ -474,6 +503,18 @@ struct RenderGraphBuilder::Impl
     /// @param pObserver    Optional observer told about each use's barriers, with the resource it belongs to.
     void RecordBarriers(VkCommandBuffer cmdBuf, const std::vector<ResolvedResourceUse>& resourceUses,
                         uint32_t queueFamily, BarrierObserver* pObserver = nullptr);
+
+    /// Read a pending execution's query results out of its slot's timestamp pools.
+    /// @param pending Entry whose `samples` is filled and `bRead` set.
+    void ReadPendingTiming(PendingTiming& pending);
+    /// Read the unread pending entry for `slot`, whose previous execution has completed.
+    /// @param slot In-flight slot about to be recorded into again.
+    void ReadPendingTimingForSlot(uint32_t slot);
+    /// Create, recreate or release the slot's timestamp query pools to match `layout`.
+    /// @param slot In-flight slot whose previous execution has completed.
+    /// @param layout Layout of the execution about to be recorded.
+    /// @param bTiming False to release every pool (timing is off for this execution).
+    void EnsureTimingPools(uint32_t slot, const TraceTimingLayout& layout, bool bTiming);
 
     // Stage bits the device enables. `ResourceUseResolver`'s table names a union of every stage that can
     // touch a resource; a stage whose feature the device does not enable may not appear in a barrier mask
@@ -740,6 +781,12 @@ struct RenderGraphBuilder::Impl
     RenderGraphExecutor m_executor;
     uint64_t m_nextExecution = 0;                       ///< Execution counter a trace is labelled with.
     std::function<void(RenderGraphTrace)> m_traceSink;  ///< Set by SetTraceSink; empty means no trace is recorded.
+    /// Set by SetTimingSink; empty means timing is off and no timestamp queries are recorded.
+    std::function<void(RenderGraphTrace)> m_timingSink;
+    /// Per in-flight slot timestamp query pools and their layout query counts.
+    std::vector<TimingSlotState> m_timingSlots;
+    /// Executions whose timing results are pending readback or delivery, in execution order.
+    std::deque<PendingTiming> m_pendingTimings;
     /// One entry per in-flight slot, rebuilt only when `m_transientPlanKey` changes.
     std::vector<TransientSlotStorage> m_transientSlots;
     /// Slot whose instance `ResolveResource` and the recording paths read: the execution being recorded.
@@ -828,6 +875,11 @@ RenderGraphBuilder::Impl::~Impl()
     // (`VUID-vkDestroyPipeline-pipeline-00765`). The executor's own destructor waits, but it runs after
     // this body, which is too late.
     m_executor.WaitIdle();
+    // Timing results are not delivered from the destructor: the sink may run arbitrary caller code, and
+    // the documented contract is to call PollTimings() or WaitIdle() before destroying the builder. After
+    // the GPU is idle the query pools and pending records can be released safely.
+    m_pendingTimings.clear();
+    m_timingSlots.clear();
     m_compiledGraph.Destroy(m_vkDevice);
     DestroyCachedPipelines();
     ReleaseCachedDescriptors();
@@ -899,6 +951,13 @@ void RenderGraphBuilder::SetTraceSink(std::function<void(RenderGraphTrace)> sink
 {
     m_impl->m_traceSink = std::move(sink);
 }
+
+void RenderGraphBuilder::SetTimingSink(std::function<void(RenderGraphTrace)> sink)
+{
+    m_impl->SetTimingSink(std::move(sink));
+}
+
+std::size_t RenderGraphBuilder::PollTimings() { return m_impl->PollTimings(); }
 
 void RenderGraphBuilder::Execute(const RenderGraphExecuteInfo& info) { m_impl->Execute(info); }
 
@@ -1055,7 +1114,16 @@ std::size_t RenderGraphBuilder::Impl::DescriptorKeyHash::operator()(const Descri
     return seed;
 }
 
-void RenderGraphBuilder::Impl::WaitIdle() { m_executor.WaitIdle(); }
+void RenderGraphBuilder::Impl::WaitIdle()
+{
+    m_executor.WaitIdle();
+    PollTimings();
+}
+
+void RenderGraphBuilder::Impl::SetTimingSink(std::function<void(RenderGraphTrace)> sink)
+{
+    m_timingSink = std::move(sink);
+}
 
 void RenderGraphBuilder::Impl::ReleaseCachedDeviceObjects()
 {
@@ -3755,7 +3823,7 @@ void RenderGraphBuilder::Impl::EnsureMappingsReleased(const std::string& nodeNam
 void RenderGraphBuilder::Impl::Execute()
 {
     Execute(RenderGraphExecuteInfo{});
-    m_executor.WaitIdle();
+    WaitIdle();
 }
 
 namespace
@@ -3837,6 +3905,95 @@ void EmitTraceToEnvironment(const RenderGraphTrace& trace)
 }
 }  // namespace
 
+std::size_t RenderGraphBuilder::Impl::PollTimings()
+{
+    std::size_t delivered = 0;
+    while (!m_pendingTimings.empty())
+    {
+        PendingTiming& pending = m_pendingTimings.front();
+        if (!pending.bRead)
+        {
+            // A later execution may not overtake an earlier one: traces are delivered in submission order.
+            if (!m_executor.IsSlotComplete(pending.slot)) break;
+            ReadPendingTiming(pending);
+        }
+
+        RenderGraphTrace trace = pending.trace;
+        ApplyTraceTimings(trace, pending.layout, pending.samples, pending.bCalibrated);
+        if (m_timingSink)
+        {
+            m_timingSink(std::move(trace));
+            ++delivered;
+        }
+        m_pendingTimings.pop_front();
+    }
+    return delivered;
+}
+
+void RenderGraphBuilder::Impl::ReadPendingTiming(PendingTiming& pending)
+{
+    pending.samples.assign(pending.layout.totalQueryCount, TraceTimestampSample{});
+    if (pending.slot >= m_timingSlots.size())
+    {
+        pending.bRead = true;
+        return;
+    }
+
+    TimingSlotState& slot = m_timingSlots[pending.slot];
+    for (const TraceQueueTiming& queue : pending.layout.queues)
+    {
+        if (queue.validBits == 0 || queue.queryCount == 0) continue;
+        TimestampQueryPool* pPool =
+            queue.queueType == QueueType::COMPUTE ? slot.computePool.get() : slot.graphicsPool.get();
+        if (pPool == nullptr || pPool->GetQueryCount() != queue.queryCount)
+        {
+            // The pools no longer match the layout that recorded this execution; leave its samples
+            // unavailable rather than reading a different execution's queries.
+            continue;
+        }
+
+        std::vector<TimestampQueryResult> results(queue.queryCount);
+        pPool->Read(results);
+        for (std::size_t i = 0; i < results.size(); ++i)
+        {
+            pending.samples[static_cast<std::size_t>(queue.firstQuery) + i] =
+                TraceTimestampSample{.ticks = results[i].ticks, .bAvailable = results[i].bAvailable};
+        }
+    }
+    pending.bRead = true;
+}
+
+void RenderGraphBuilder::Impl::ReadPendingTimingForSlot(uint32_t slot)
+{
+    for (PendingTiming& pending : m_pendingTimings)
+    {
+        if (pending.slot == slot && !pending.bRead)
+        {
+            ReadPendingTiming(pending);
+            return;
+        }
+    }
+}
+
+void RenderGraphBuilder::Impl::EnsureTimingPools(uint32_t slot, const TraceTimingLayout& layout, bool bTiming)
+{
+    if (m_timingSlots.size() <= slot) m_timingSlots.resize(slot + 1);
+    TimingSlotState& state = m_timingSlots[slot];
+    const auto ensurePool =
+        [this, &layout, bTiming](std::unique_ptr<TimestampQueryPool>& pool, uint32_t& currentCount, QueueType queueType)
+    {
+        const uint32_t wanted = bTiming ? layout.QueryCountFor(queueType) : 0;
+        if (pool != nullptr && currentCount == wanted) return;
+        pool.reset();
+        currentCount = 0;
+        if (wanted == 0) return;
+        pool = std::make_unique<TimestampQueryPool>(*m_services.device, wanted);
+        currentCount = wanted;
+    };
+    ensurePool(state.graphicsPool, state.graphicsQueries, QueueType::GRAPHICS);
+    ensurePool(state.computePool, state.computeQueries, QueueType::COMPUTE);
+}
+
 RenderGraph::TraceGraph RenderGraphBuilder::Impl::BuildPlanGraph() const
 {
     // The same three pieces a trace starts from, and the same views helper: the difference between this and a trace is
@@ -3884,9 +4041,16 @@ TraceScope RenderGraphBuilder::Impl::BuildTraceScope() const
     scope.computeFamily = m_services.device->GetComputeQueueFamily();
     scope.bDedicatedCompute = m_services.device->IsComputeQueueDedicated();
     scope.inFlightCount = m_executor.GetInFlightCount();
-    // Timestamps are phase 2 (#56): the fields exist so the shape does not change, and `bKnown` stays false so a
-    // reader cannot mistake "not measured" for "measured as zero".
+    // Device-level timestamp facts are recorded even in a structural trace; `bKnown` and `bCalibrated` stay
+    // false so a reader cannot mistake "not measured" for "measured as zero". A structural trace only claims
+    // a shared clock when one queue family serves both lanes; `ApplyTraceTimings` decides from a real
+    // calibration sample when the families differ.
+    const TimestampCapabilities& timestampCapabilities = m_services.device->GetTimestampCapabilities();
     scope.timestamps = TraceTimestamps{};
+    scope.timestamps.validBitsGraphics = timestampCapabilities.validBitsGraphics;
+    scope.timestamps.validBitsCompute = timestampCapabilities.validBitsCompute;
+    scope.timestamps.periodNs = timestampCapabilities.periodNs;
+    scope.timestamps.bSharedDomain = !scope.bDedicatedCompute;
     return scope;
 }
 
@@ -3907,21 +4071,39 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
         SeedAliasHandover(m_resourceAccessStates[handle], source.stages, source.access);
     }
 
-    // A trace is recorded when a sink is installed or `MUYO_RG_TRACE` asks for one. The environment variable is
-    // read once per process: it is a diagnostic switch, not a per-frame decision, and re-reading it per execution
-    // would cost more than the trace itself on a quiet frame.
+    const std::vector<CompiledRenderGraphNode>& nodes = m_compiledGraph.GetNodes();
+    const RenderGraphExecutionPlan& plan = m_compiledGraph.GetExecutionPlan();
+
+    // A trace is recorded when a structural sink, the environment switch or a timing sink asks for one. Timing
+    // also needs the structural record because its asynchronous trace is that record with intervals filled
+    // after readback. The environment variable is read once per process: it is a diagnostic switch, not a
+    // per-frame decision.
     const bool bTraceToEnv = TraceRequestedByEnvironment();
+    const TraceScope traceScope = BuildTraceScope();
+    const TimestampCapabilities& timestampCapabilities = m_services.device->GetTimestampCapabilities();
+    // Building the query layout is opt-in: with no timing sink and nothing pending there is no reason to walk
+    // the plan for query positions on a quiet frame.
+    const TraceTimingLayout timingLayout =
+        m_timingSink != nullptr
+            ? BuildTraceTimingLayout(plan, traceScope.graphicsFamily, traceScope.computeFamily,
+                                     timestampCapabilities.validBitsGraphics, timestampCapabilities.validBitsCompute)
+            : TraceTimingLayout{};
+    const bool bTiming = m_timingSink != nullptr && timingLayout.HasTimedQueue();
+
     TraceRecorder recorder;
     TraceViews views;
-    TraceRecorder* pRecorder = (m_traceSink || bTraceToEnv) ? &recorder : nullptr;
+    TraceRecorder* pRecorder = (m_traceSink || bTraceToEnv || bTiming) ? &recorder : nullptr;
     // Advanced for every execution, traced or not: the counter describes the builder's lifetime, not the trace's, so
     // that a consumer comparing two traces from one process can see that executions happened in between.
     const uint64_t execution = m_nextExecution++;
     if (pRecorder != nullptr)
     {
-        views.Build(m_compiledGraph.GetNodes());
-        recorder.Begin(m_compiledGraph.GetExecutionPlan(), views.nodes, BuildTraceScope(), execution);
+        views.Build(nodes);
+        recorder.Begin(plan, views.nodes, traceScope, execution);
     }
+
+    // Deliver any completed earlier executions before recording this one; this is a poll, never a wait.
+    if (!m_pendingTimings.empty()) PollTimings();
 
     RenderGraphNodeContext context{.queueType = QueueType::GRAPHICS};
     // Nodes reach resources through the context, so it has to resolve the way the graph does - which
@@ -3933,9 +4115,6 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
     std::vector<VkRenderingAttachmentInfo> colorAttachments;
     std::vector<VkClearValue> clearValues;
 
-    const std::vector<CompiledRenderGraphNode>& nodes = m_compiledGraph.GetNodes();
-    const RenderGraphExecutionPlan& plan = m_compiledGraph.GetExecutionPlan();
-
     // An imported attachment may have been re-pointed since `Build` without a rebuild (#83), so the
     // whole-image view attached below could now cover several mips or layers. Checked before anything is
     // recorded, so the error still names the node and resource instead of reaching
@@ -3944,7 +4123,6 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
     {
         ValidateNodeAttachmentImageShapes(node.name, node.resourceUses);
     }
-
     // Acquire the slot before any callback runs: a CPU node can allocate a root slice too, and the slice
     // must live in the arena of the execution that will read it. AcquireSlot waits for this slot's
     // previous execution, which is what makes resetting its cursor safe.
@@ -3956,6 +4134,17 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
     if (m_rootArenas.size() <= slot.index) m_rootArenas.resize(slot.index + 1);
     m_rootArenas[slot.index].cursor = 0;
     const std::vector<VkCommandBuffer>& segmentCmdBuffers = slot.segmentCommandBuffers;
+
+    // AcquireSlot waited for this slot's previous execution. Read that execution's timing results before the
+    // pools are reused or reset, then make the pools match the layout about to be recorded.
+    if (!m_pendingTimings.empty()) ReadPendingTimingForSlot(slot.index);
+    if (bTiming || !m_timingSlots.empty()) EnsureTimingPools(slot.index, timingLayout, bTiming);
+    if (!m_pendingTimings.empty()) PollTimings();
+
+    // Sample host/GPU clock alignment for this execution when timing is active. A failed sample leaves the
+    // trace's `bCalibrated` false rather than failing the execution.
+    TimestampCalibration calibration;
+    const bool bCalibrated = bTiming && m_services.device->SampleCalibratedTimestamps(calibration);
 
     // ── CPU nodes run host-side, before any GPU segment is recorded. ──────────────────────────
     for (const std::size_t i : plan.cpuNodes)
@@ -4029,6 +4218,25 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
         beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         VK_ASSERT(vkBeginCommandBuffer(cmdBuf, &beginInfo));
 
+        // Timestamp queries for this segment. The whole segment's query range is reset outside any render
+        // pass, before the first command, after the slot's previous execution completed and was read. Each
+        // segment owns a disjoint range of its queue's pool, so a later segment never clears an earlier
+        // segment's results.
+        const TraceSegmentTiming* pSegmentTiming = bTiming ? timingLayout.FindSegment(s) : nullptr;
+        TimestampQueryPool* pTimestampPool = nullptr;
+        if (pSegmentTiming != nullptr && m_timingSlots.size() > slot.index)
+        {
+            TimingSlotState& timingSlot = m_timingSlots[slot.index];
+            pTimestampPool = segments[s].queueType == QueueType::COMPUTE ? timingSlot.computePool.get()
+                                                                         : timingSlot.graphicsPool.get();
+            if (pTimestampPool != nullptr)
+            {
+                pTimestampPool->Reset(cmdBuf, pSegmentTiming->beginQuery,
+                                      pSegmentTiming->endQuery - pSegmentTiming->beginQuery + 1);
+                pTimestampPool->WriteTimestamp(cmdBuf, pSegmentTiming->beginQuery, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
+            }
+        }
+
         // Heap descriptors were written into the service's host staging buffer at Build(). Copy them into
         // the device heaps and bind both heaps once, before this segment records any node. The upload is
         // a vkCmdCopyBuffer and is therefore illegal inside a render pass; a graphics node's callback
@@ -4100,6 +4308,17 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
             }
             RecordBarriers(cmdBuf, rgn.resourceUses, queueFamily, pRecorder);
 
+            // 1b. Per-node timestamp begin: after this node's barrier batch and before its render pass or
+            // work, outside any render pass instance.
+            const std::size_t nodeOffset = i - segments[s].begin;
+            const bool bTimestampedNode = pTimestampPool != nullptr && pSegmentTiming != nullptr &&
+                                          nodeOffset < pSegmentTiming->nodeQueries.size();
+            if (bTimestampedNode)
+            {
+                pTimestampPool->WriteTimestamp(cmdBuf, pSegmentTiming->nodeQueries[nodeOffset].first,
+                                               VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
+            }
+
             // 2. Auto render pass wrap for graphics nodes.
             bool rendering = false;
             if (rgn.queueType == QueueType::GRAPHICS)
@@ -4149,6 +4368,14 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
             // not a node, so no consumer's barrier can do it.
             RecordPresentTransition(cmdBuf, rgn.resourceUses);
 
+            // 5c. Per-node timestamp end: after the render pass is closed and any present transition is
+            // recorded, still outside a render pass instance.
+            if (bTimestampedNode)
+            {
+                pTimestampPool->WriteTimestamp(cmdBuf, pSegmentTiming->nodeQueries[nodeOffset].second,
+                                               VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT);
+            }
+
             // 6. Mapping lifetime: the callback's host mapping must not outlive the node. Checked after
             // the render pass is closed, so the throw (a programmer error) cannot leave one open.
             EnsureMappingsReleased(rgn.name);
@@ -4164,11 +4391,28 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
             }
         }
 
+        if (pTimestampPool != nullptr && pSegmentTiming != nullptr)
+        {
+            pTimestampPool->WriteTimestamp(cmdBuf, pSegmentTiming->endQuery, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT);
+        }
+
         VK_ASSERT(vkEndCommandBuffer(cmdBuf));
     }
 
     // ── Submit through the executor, which owns the handover semaphores and the waiting. ───────
     m_executor.Submit(plan, slot, info, pRecorder);
+
+    if (bTiming)
+    {
+        PendingTiming pending;
+        pending.execution = execution;
+        pending.slot = slot.index;
+        pending.trace = recorder.GetTrace();
+        pending.layout = timingLayout;
+        pending.samples.assign(timingLayout.totalQueryCount, TraceTimestampSample{});
+        pending.bCalibrated = bCalibrated;
+        m_pendingTimings.push_back(std::move(pending));
+    }
 
     if (pRecorder != nullptr)
     {
