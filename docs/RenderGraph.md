@@ -517,7 +517,15 @@ Nodes with no edges are still scheduled.
   graph's two host-visible usages (`CpuToGpu` or `CpuOnly`) — and a stage the device does not enable is
   filtered out of the mask rather than emitted.
 - **Dynamic rendering** — graphics nodes are wrapped in `vkCmdBeginRendering`/`vkCmdEndRendering`
-  automatically; the first writer of an attachment clears it.
+  automatically; the first writer of an attachment clears it. Colour and present clears come from
+  `attachmentClearValues`; a depth/stencil clear comes from `depthStencilClearValue` and defaults to
+  `{1.0f, 0}`. A reversed-Z node declares `VkClearDepthStencilValue{.depth = 0.0f, .stencil = 0}` and
+  `PSODesc::depthStencilState.depthCompare = CompareOp::GREATER`; the value is used only when the
+  node's first use of the depth attachment is a `WRITE` (READ/READ_WRITE keeps LOAD). `depth` must be
+  finite and in [0, 1] because the graph does not enable `VK_EXT_depth_range_unrestricted`, `stencil`
+  must be in [0, 255], and a non-zero `stencil` requires a depth+stencil format. A node declares at
+  most one depth/stencil attachment, and a combined depth+stencil attachment is recorded as both the
+  depth and stencil attachment so the declared value clears both aspects.
 - **Pipelines and descriptors** — built from the declared shaders, PSO and resource uses; every
   active `PSODesc` field is applied to the pipeline and keyed (see *Pipeline state*).
 - **Queue scheduling** — see *Async compute* below.
@@ -909,6 +917,11 @@ declaration before it has a builder or device.
 | `` Graphics node 'N' declares K shader(s) `` / `` Compute node 'N' declares K shader(s) `` | shape | A graphics node takes vertex + fragment, a compute node exactly one. A node with no shader is allowed. |
 | `` CPU node 'N' declares K shader(s) `` / `` COPY node 'N' declares K shader(s) `` | shape | A CPU or COPY node creates no pipeline; remove `shaderNames` and `rtShaderNames` (#375). |
 | `` Node 'N' attaches 'A' at WxH and 'B' at WxH `` | extent | One framebuffer needs one extent. |
+| `` Node 'N' declares depthStencilClearValue, but it has no DEPTH_STENCIL_ATTACHMENT use to clear `` | depth clear | Add a depth/stencil attachment use, or omit `depthStencilClearValue`. |
+| `` Node 'N' sets depthStencilClearValue.depth = ..., which must be finite and in [0, 1] `` | depth clear | Set `depth` to a finite value in [0, 1] (for example `0.0f` for reversed-Z). |
+| `` Node 'N' sets depthStencilClearValue.stencil = K, which is above 255 `` | depth clear | Use a stencil clear in [0, 255]. |
+| `` Node 'N' sets depthStencilClearValue.stencil = K on depth attachment 'R' with depth-only format F `` | depth clear | Use stencil `0` on a depth-only format, or declare a depth+stencil format. |
+| `` Node 'N' declares K DEPTH_STENCIL_ATTACHMENT uses; a node renders to at most one depth/stencil attachment `` | attachment | Bind one depth/stencil attachment per node. |
 | `` Node 'N' sets PSODesc::blendState.attachmentCount = K, above MAX_COLOR_ATTACHMENTS (8) `` | blend state | For a graphics node with shaders, set the count to the node's colour attachment count, at most 8. |
 | `` Node 'N' declares K colour attachment(s), but PSODesc::blendState.attachmentCount is M `` | blend state | For a graphics node with shaders, set `attachmentCount` to the number of colour and present attachments the node declares. |
 | `PSODesc::blendState.attachmentCount (...) does not match VkPipelineRenderingCreateInfo::colorAttachmentCount (...)` | blend state | When calling `CreatePipelineFromPSODesc` directly, make the blend count match `renderingInfo.colorAttachmentCount`. |

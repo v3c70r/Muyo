@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <fstream>
@@ -91,8 +92,27 @@ bool IsDepthFormat(VkFormat format)
     }
 }
 
+/// @param format An image format.
+/// @return True when the format carries a stencil aspect.
+bool HasStencilAspect(VkFormat format)
+{
+    switch (format)
+    {
+        case VK_FORMAT_D16_UNORM_S8_UINT:
+        case VK_FORMAT_D24_UNORM_S8_UINT:
+        case VK_FORMAT_D32_SFLOAT_S8_UINT:
+            return true;
+        default:
+            return false;
+    }
+}
+
 VkImageAspectFlags AspectForFormat(VkFormat format)
 {
+    if (HasStencilAspect(format))
+    {
+        return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+    }
     if (IsDepthFormat(format)) return VK_IMAGE_ASPECT_DEPTH_BIT;
     return VK_IMAGE_ASPECT_COLOR_BIT;
 }
@@ -243,6 +263,7 @@ struct RenderGraphBuilder::Impl
         PSODesc psoDesc = {};
         uint32_t costHint = 1;
         std::vector<VkClearValue> attachmentClearValues;
+        std::optional<VkClearDepthStencilValue> depthStencilClearValue;
         std::vector<SpecializationValue> specializationConstants;
         RenderGraphNodeCallback execute;
     };
@@ -1562,6 +1583,7 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
     result.name = rgn.name;
     result.resourceUses = rgn.resourceUses;
     result.attachmentClearValues = rgn.attachmentClearValues;
+    result.depthStencilClearValue = rgn.depthStencilClearValue;
     result.async = rgn.async;
     result.queueType = rgn.queueType;
     result.isRayTracing = (rgn.queueType == QueueType::RAY_TRACING);
@@ -2295,6 +2317,41 @@ void ValidateNodeShape(const RenderGraphNodeCreateInfo& nodeCreateInfo)
         case QueueType::COUNT:
             break;
     }
+
+    size_t depthAttachmentCount = 0;
+    for (const ResourceUse& use : nodeCreateInfo.resourceUses)
+    {
+        if (use.usage == ResourceUsage::DEPTH_STENCIL_ATTACHMENT) ++depthAttachmentCount;
+    }
+    if (depthAttachmentCount > 1)
+    {
+        throw std::runtime_error("Node '" + nodeName + "' declares " + std::to_string(depthAttachmentCount) +
+                                 " DEPTH_STENCIL_ATTACHMENT uses; a node renders to at most one depth/stencil "
+                                 "attachment.");
+    }
+    if (nodeCreateInfo.depthStencilClearValue.has_value())
+    {
+        if (depthAttachmentCount == 0)
+        {
+            throw std::runtime_error("Node '" + nodeName +
+                                     "' declares depthStencilClearValue, but it has no DEPTH_STENCIL_ATTACHMENT use "
+                                     "to clear.");
+        }
+        const VkClearDepthStencilValue& clear = *nodeCreateInfo.depthStencilClearValue;
+        if (!std::isfinite(clear.depth) || clear.depth < 0.0F || clear.depth > 1.0F)
+        {
+            throw std::runtime_error("Node '" + nodeName +
+                                     "' sets depthStencilClearValue.depth = " + std::to_string(clear.depth) +
+                                     ", which must be finite and in [0, 1] (the graph does not enable "
+                                     "VK_EXT_depth_range_unrestricted).");
+        }
+        if (clear.stencil > 255)
+        {
+            throw std::runtime_error("Node '" + nodeName +
+                                     "' sets depthStencilClearValue.stencil = " + std::to_string(clear.stencil) +
+                                     ", which is above 255 (the stencil aspect has at most 8 bits).");
+        }
+    }
 }
 
 /// Check that an image role fits the image's format (#143).
@@ -2389,6 +2446,7 @@ void RenderGraphBuilder::Impl::AddNode(const RenderGraphNodeCreateInfo& nodeCrea
     rgn.async = nodeCreateInfo.async;
     rgn.costHint = nodeCreateInfo.costHint;
     rgn.attachmentClearValues = nodeCreateInfo.attachmentClearValues;
+    rgn.depthStencilClearValue = nodeCreateInfo.depthStencilClearValue;
     rgn.specializationConstants = nodeCreateInfo.specializationConstants;
 
     // Load shaders
@@ -2494,6 +2552,22 @@ void RenderGraphBuilder::Impl::AddNode(const RenderGraphNodeCreateInfo& nodeCrea
     for (const ResolvedResourceUse& use : rgn.resourceUses)
     {
         ValidateImageRoleFormat(nodeName, use, m_services.device->GetPhysicalDevice());
+    }
+
+    // A non-zero stencil clear on a depth-only format has no stencil aspect to receive it; the driver
+    // would ignore it silently, so reject the declaration here where the format is resolved.
+    if (nodeCreateInfo.depthStencilClearValue.has_value() && nodeCreateInfo.depthStencilClearValue->stencil != 0)
+    {
+        for (const ResolvedResourceUse& use : rgn.resourceUses)
+        {
+            if (use.usage != ResourceUsage::DEPTH_STENCIL_ATTACHMENT) continue;
+            if (HasStencilAspect(use.format)) continue;
+            throw std::runtime_error("Node '" + nodeName + "' sets depthStencilClearValue.stencil = " +
+                                     std::to_string(nodeCreateInfo.depthStencilClearValue->stencil) +
+                                     " on depth attachment '" + use.handle + "' with depth-only format " +
+                                     std::to_string(static_cast<int>(use.format)) +
+                                     "; the format has no stencil aspect.");
+        }
     }
 
     rgn.psoDesc = nodeCreateInfo.psoDesc;
@@ -3067,7 +3141,9 @@ bool RenderGraphBuilder::Impl::BeginRendering(VkCommandBuffer cmdBuf, const Comp
     clearValues.clear();
 
     VkRenderingAttachmentInfo depthAttachment{};
+    VkRenderingAttachmentInfo stencilAttachment{};
     bool hasDepth = false;
+    bool hasStencil = false;
     VkExtent2D renderArea{0, 0};
 
     uint32_t clearIndex = 0;
@@ -3099,7 +3175,9 @@ bool RenderGraphBuilder::Impl::BeginRendering(VkCommandBuffer cmdBuf, const Comp
             VkClearValue clearValue{};
             if (use.usage == ResourceUsage::DEPTH_STENCIL_ATTACHMENT)
             {
-                clearValue.depthStencil = {1.0f, 0};
+                // The default keeps the graph's historical depth clear; a reversed-Z node declares
+                // `{.depth = 0.0f, .stencil = 0}` through RenderGraphNodeCreateInfo.
+                clearValue.depthStencil = rgn.depthStencilClearValue.value_or(VkClearDepthStencilValue{1.0f, 0});
             }
             else if (clearIndex < rgn.attachmentClearValues.size())
             {
@@ -3117,6 +3195,14 @@ bool RenderGraphBuilder::Impl::BeginRendering(VkCommandBuffer cmdBuf, const Comp
         {
             depthAttachment = attachment;
             hasDepth = true;
+            // A combined depth+stencil attachment is also the stencil attachment: dynamic rendering
+            // ignores the view's aspectMask and treats the stencil attachment as stencil. The same view
+            // therefore serves both pointers, and the declared depth/stencil clear value reaches both.
+            if (HasStencilAspect(image->GetImageFormat()))
+            {
+                stencilAttachment = attachment;
+                hasStencil = true;
+            }
         }
         else
         {
@@ -3143,6 +3229,7 @@ bool RenderGraphBuilder::Impl::BeginRendering(VkCommandBuffer cmdBuf, const Comp
     renderingInfo.colorAttachmentCount = static_cast<uint32_t>(colorAttachments.size());
     renderingInfo.pColorAttachments = colorAttachments.empty() ? nullptr : colorAttachments.data();
     if (hasDepth) renderingInfo.pDepthAttachment = &depthAttachment;
+    if (hasStencil) renderingInfo.pStencilAttachment = &stencilAttachment;
 
     vkCmdBeginRendering(cmdBuf, &renderingInfo);
 

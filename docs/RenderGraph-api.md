@@ -99,7 +99,8 @@ Immutable between builds: `Execute()` only reads it. The definition carries ever
 | --- | --- |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1af76efe61ba95dd0230fbba3fdbf5f456"></a> `std::string name` | Node name, used in diagnostics. |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1a6edfbfe3a6f7b77acd8a191b2e8e4250"></a> `std::vector<ResolvedResourceUse> resourceUses` | Resolved resource accesses, used to emit barriers between nodes. |
-| <a id="structmuyo11rendergraph11compiledrendergraphnode1aa437361ee64a2fb84e76e01bfd3b606e"></a> `std::vector<VkClearValue> attachmentClearValues` | Clear values for the node's attachments, in attachment declaration order. |
+| <a id="structmuyo11rendergraph11compiledrendergraphnode1aa437361ee64a2fb84e76e01bfd3b606e"></a> `std::vector<VkClearValue> attachmentClearValues` | Clear values for the node's colour and present attachments, in attachment declaration order. |
+| <a id="structmuyo11rendergraph11compiledrendergraphnode1a5411eccece40131878209535fccb39e5"></a> `std::optional<VkClearDepthStencilValue> depthStencilClearValue` | Declared depth/stencil clear value, when the node set one; unset keeps the graph's default `{1.0f, 0}`.<br><br>Recorded during `Execute` only for a first-write clear of the depth/stencil attachment. |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1a44c110acb35d5e5ed5ba6c44039b1b01"></a> `bool async` | True when the node opted into the dedicated async compute queue. |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1a33d6aefe1554727d1ee22343efcb0a46"></a> `VkPipeline pipeline` | Compiled pipeline, or `VK_NULL_HANDLE` for CPU nodes.<br><br>Every graph pipeline is created with `VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT` and `layout = VK_NULL_HANDLE` (B1b). |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1ad0fb5a0ed684f7820bd4706345837e62"></a> `bool bOwnsPipeline` | True when this node owns [pipeline](#structmuyo11rendergraph11compiledrendergraphnode1a33d6aefe1554727d1ee22343efcb0a46).<br><br>False for a pipeline reused from the builder's pipeline cache: [Destroy()](#structmuyo11rendergraph11compiledrendergraphnode1a17e4a6b157c0c1facbc430cac7082db9) must then leave it alive, because another node or the next Build still uses it. |
@@ -422,23 +423,6 @@ Both handles are explicit, so a process with several devices names an object on 
 
 **Returns** — The Vulkan result, or `VK_ERROR_EXTENSION_NOT_PRESENT` when the instance has no `vkSetDebugUtilsObjectNameEXT`.
 
-<a id="classmuyo11rendergraph11compiledrendergraph"></a>
-### `class Muyo::RenderGraph::CompiledRenderGraph`
-
-The compiled, reusable result of [RenderGraphBuilder::Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8).
-
-Owns the per-node GPU objects and the metadata an executor needs. It is immutable between builds and deliberately holds no per-execution state: barrier bookkeeping, command buffers and in-flight slots belong to whoever executes it.
-
-| Member | Description |
-| --- | --- |
-| <a id="classmuyo11rendergraph11compiledrendergraph1a886368308503c5ebe4415ade8629b134"></a> `const std::vector<CompiledRenderGraphNode> & GetNodes() const` | The nodes the last `Build()` compiled.<br><br>Returns: The compiled nodes, in execution (topological) order. |
-| <a id="classmuyo11rendergraph11compiledrendergraph1a593201a2582a636a4532c325fc6a05ac"></a> `std::size_t GetNodeCount() const` | The number of nodes the last `Build()` compiled.<br><br>Returns: The node count. |
-| <a id="classmuyo11rendergraph11compiledrendergraph1abd91531a3e9c0e973ac7e62b9d80bd16"></a> `void AddNode(CompiledRenderGraphNode node)` | Append a compiled node.<br><br>Used by [RenderGraphBuilder::Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) when compiling.<br><br>Parameters: `node` - Compiled node to append. |
-| <a id="classmuyo11rendergraph11compiledrendergraph1a92fa2e9cd1857e003172d20daf3eea1c"></a> `void ReserveNodes(std::size_t count)` | Reserve room for `count` nodes, to avoid reallocation while compiling.<br><br>Parameters: `count` - Number of nodes expected. |
-| <a id="classmuyo11rendergraph11compiledrendergraph1a7ee70bde8bd3d86b84f9d0eb3f2458f2"></a> `void RebuildExecutionPlan(const RenderGraphQueueFamilies &families)` | Recompute the scheduling plan from the current nodes.<br><br>Called by [RenderGraphBuilder::Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) after the nodes are compiled.<br><br>Parameters: `families` - Queue family indices used to decide which resources cross a queue family. |
-| <a id="classmuyo11rendergraph11compiledrendergraph1a676d5691551138ce0ae6e75e5ae66ef6"></a> `const RenderGraphExecutionPlan & GetExecutionPlan() const` | The scheduling plan for the current nodes.<br><br>Returns: The plan. Read-only during execution. |
-| <a id="classmuyo11rendergraph11compiledrendergraph1a197a05767806ff713d3374f4b0684729"></a> `void Destroy(VkDevice device)` | Destroy every node's GPU objects and clear the node list.<br><br>Safe to call repeatedly.<br><br>Parameters: `device` - Device the objects were created on. |
-
 <a id="namespacemuyo1a126eb8a0bd35dfdc2c0eddf9d845996b"></a>
 ### `void Muyo::beginMarker(VkDevice device, VkQueue queue, std::string &&name, uint64_t color)`
 
@@ -477,6 +461,23 @@ Device-free and pure, so the geometry is asserted without a window, an ImGui con
 Which kind of barrier a recorded barrier is.
 
 An enum rather than a `const char*` because the first version used a bare pointer, and comparing it with `==` against a literal silently compared two `const char*` values from different translation units - which is exactly the kind of quiet false negative this record exists to prevent.
+
+<a id="classmuyo11rendergraph11compiledrendergraph"></a>
+### `class Muyo::RenderGraph::CompiledRenderGraph`
+
+The compiled, reusable result of [RenderGraphBuilder::Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8).
+
+Owns the per-node GPU objects and the metadata an executor needs. It is immutable between builds and deliberately holds no per-execution state: barrier bookkeeping, command buffers and in-flight slots belong to whoever executes it.
+
+| Member | Description |
+| --- | --- |
+| <a id="classmuyo11rendergraph11compiledrendergraph1a886368308503c5ebe4415ade8629b134"></a> `const std::vector<CompiledRenderGraphNode> & GetNodes() const` | The nodes the last `Build()` compiled.<br><br>Returns: The compiled nodes, in execution (topological) order. |
+| <a id="classmuyo11rendergraph11compiledrendergraph1a593201a2582a636a4532c325fc6a05ac"></a> `std::size_t GetNodeCount() const` | The number of nodes the last `Build()` compiled.<br><br>Returns: The node count. |
+| <a id="classmuyo11rendergraph11compiledrendergraph1abd91531a3e9c0e973ac7e62b9d80bd16"></a> `void AddNode(CompiledRenderGraphNode node)` | Append a compiled node.<br><br>Used by [RenderGraphBuilder::Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) when compiling.<br><br>Parameters: `node` - Compiled node to append. |
+| <a id="classmuyo11rendergraph11compiledrendergraph1a92fa2e9cd1857e003172d20daf3eea1c"></a> `void ReserveNodes(std::size_t count)` | Reserve room for `count` nodes, to avoid reallocation while compiling.<br><br>Parameters: `count` - Number of nodes expected. |
+| <a id="classmuyo11rendergraph11compiledrendergraph1a7ee70bde8bd3d86b84f9d0eb3f2458f2"></a> `void RebuildExecutionPlan(const RenderGraphQueueFamilies &families)` | Recompute the scheduling plan from the current nodes.<br><br>Called by [RenderGraphBuilder::Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) after the nodes are compiled.<br><br>Parameters: `families` - Queue family indices used to decide which resources cross a queue family. |
+| <a id="classmuyo11rendergraph11compiledrendergraph1a676d5691551138ce0ae6e75e5ae66ef6"></a> `const RenderGraphExecutionPlan & GetExecutionPlan() const` | The scheduling plan for the current nodes.<br><br>Returns: The plan. Read-only during execution. |
+| <a id="classmuyo11rendergraph11compiledrendergraph1a197a05767806ff713d3374f4b0684729"></a> `void Destroy(VkDevice device)` | Destroy every node's GPU objects and clear the node list.<br><br>Safe to call repeatedly.<br><br>Parameters: `device` - Device the objects were created on. |
 
 <a id="namespacemuyo11rendergraph1a626d238ba25511527fc8cb2e6cdeafd9"></a>
 ### `constexpr VkPrimitiveTopology Muyo::RenderGraph::ToVkInputAssembly(PrimitiveTopology topology)`
@@ -614,21 +615,6 @@ Maps [FillMode](#namespacemuyo11rendergraph1a31e348e4b58493fa3f394f3310da5f75) t
 
 - `std::invalid_argument` — when `fillMode` is not one of its enumerators.
 
-<a id="namespacemuyo11rendergraph1a8ba9fb2883d8349d7084e2c41912176f"></a>
-### `void Muyo::RenderGraph::ValidateNodeShape(const RenderGraphNodeCreateInfo &nodeCreateInfo)`
-
-Check a node declaration's queue and shader shape without building a graph.
-
-`AddNode()` runs this before storing a node, so a declaration error is reported at the call that made it rather than later at `Build()`. A host can call it directly to validate a declaration before it constructs a builder or a device.
-
-| Parameter | Description |
-| --- | --- |
-| `nodeCreateInfo` | Declaration to validate. |
-
-**Throws**
-
-- `std::runtime_error` — if a node that is not `CPU` has no `execute` callback; a graphics node declares shaders other than exactly a vertex and a fragment stage; a compute node declares anything other than one shader; or a `CPU`/`COPY` node declares any `shaderNames` or `rtShaderNames` (those queue types create no pipeline, so shader names on them would be ignored - and before #375 still acquired heap descriptors no pipeline read).
-
 <a id="namespacemuyo11rendergraph1ab1968e9c8bb69040af7aab78e82afe35"></a>
 ### `constexpr bool Muyo::RenderGraph::IsWrite(ResourceIOType io)`
 
@@ -706,6 +692,21 @@ Names an IO type, for diagnostics.
 **Returns** — The name used in diagnostics.
 
 A switch with no default on purpose: adding a value becomes a warning here rather than a message that prints a number.
+
+<a id="namespacemuyo11rendergraph1a8ba9fb2883d8349d7084e2c41912176f"></a>
+### `void Muyo::RenderGraph::ValidateNodeShape(const RenderGraphNodeCreateInfo &nodeCreateInfo)`
+
+Check a node declaration's shape without building a graph.
+
+`AddNode()` runs this before storing a node, so a declaration error is reported at the call that made it rather than later at `Build()`. A host can call it directly to validate a declaration before it constructs a builder or a device.
+
+| Parameter | Description |
+| --- | --- |
+| `nodeCreateInfo` | Declaration to validate. |
+
+**Throws**
+
+- `std::runtime_error` — if a node that is not `CPU` has no `execute` callback; a graphics node declares shaders other than exactly a vertex and a fragment stage; a compute node declares anything other than one shader; or a `CPU`/`COPY` node declares any `shaderNames` or `rtShaderNames` (those queue types create no pipeline, so shader names on them would be ignored - and before #375 still acquired heap descriptors no pipeline read). It also rejects a `depthStencilClearValue` without a `DEPTH_STENCIL_ATTACHMENT` use, a depth outside [0, 1], a stencil above 255, or more than one depth/stencil attachment use.
 
 <a id="namespacemuyo11rendergraph1a927dd925a7503f808edac84084d41f3c"></a>
 ### `constexpr VkCullModeFlagBits Muyo::RenderGraph::ToVkCullMode(CullMode cullMode)`
@@ -1438,7 +1439,8 @@ User-facing declaration of a single render graph node (pass).
 | <a id="structmuyo11rendergraph11rendergraphnodecreateinfo1a75e88d53e8f73fe988cd1378019fb3d7"></a> `std::vector<std::string> rtShaderNames` | Ray tracing only: ray generation / miss / closest-hit shader names, in that order.<br><br>Must be empty on `CPU` and `COPY` nodes, which create no pipeline. When queueType == RAY_TRACING these are compiled into a heap-flagged ray tracing pipeline (with a graph-managed shader binding table) and the node automatically issues vkCmdTraceRaysKHR over the extent of its first STORAGE_IMAGE resource. The TLAS, storage image and buffer handles reach the shaders through `PushData`, like every other heap node. |
 | <a id="structmuyo11rendergraph11rendergraphnodecreateinfo1adee3967e9371e24c7534829b8e767d4f"></a> `PSODesc psoDesc` | Graphics pipeline state (ignored for compute/RT). |
 | <a id="structmuyo11rendergraph11rendergraphnodecreateinfo1ac1ea3813764957ef2e620fef936ad1b5"></a> `uint32_t costHint` | Reserved for the future scheduler. |
-| <a id="structmuyo11rendergraph11rendergraphnodecreateinfo1a45aea6358d27e0a46f51d2f21e833eee"></a> `std::vector<VkClearValue> attachmentClearValues` | Optional clear values for the node's attachments, in attachment declaration order. |
+| <a id="structmuyo11rendergraph11rendergraphnodecreateinfo1a45aea6358d27e0a46f51d2f21e833eee"></a> `std::vector<VkClearValue> attachmentClearValues` | Optional clear values for the node's colour and present attachments, in attachment declaration order.<br><br>Depth/stencil attachments use [depthStencilClearValue](#structmuyo11rendergraph11rendergraphnodecreateinfo1a36199546bb3e0ea493c50108f81bd06b) instead; this vector does not index them. |
+| <a id="structmuyo11rendergraph11rendergraphnodecreateinfo1a36199546bb3e0ea493c50108f81bd06b"></a> `std::optional<VkClearDepthStencilValue> depthStencilClearValue` | Optional clear value for the node's depth/stencil attachment.<br><br>Used only when the node's first use of its depth/stencil attachment is a `WRITE`, so the graph clears it. When unset, the attachment keeps the graph's default clear `{1.0f, 0}`. A reversed-Z node declares `{.depth = 0.0f, .stencil = 0}`; `depth` must be finite and in [0, 1] because the graph does not enable `VK_EXT_depth_range_unrestricted`, and `stencil` must be in [0, 255]. `AddNode()` rejects a declared value on a node without a `DEPTH_STENCIL_ATTACHMENT` use, and a non-zero `stencil` on a depth-only format. |
 | <a id="structmuyo11rendergraph11rendergraphnodecreateinfo1ae2bcb94759327146ebcb8c1f77f8c1c7"></a> `RenderGraphNodeCallback execute` | Records the node's work. |
 
 <a id="classmuyo11rendergraph11igraphcapturemarker"></a>
