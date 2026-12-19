@@ -18,6 +18,11 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **`ImageViewTypeForArrayLayers()` for graph-owned image views (#404, M12a).** The helper chooses
+  `VK_IMAGE_VIEW_TYPE_2D_ARRAY` when a 2D image has more than one array layer and `VK_IMAGE_VIEW_TYPE_2D`
+  for one, so a graph-owned view satisfies `VUID-VkImageViewCreateInfo-imageViewType-04973`; both
+  `VkGraphImage` and `TransientImageResource` use it. A graph-owned image declared with `layers = 6` is a
+  2D array rather than a cube, because graph-owned images are not created cube-compatible.
 - **Per-attachment depth/stencil clear values for reversed-Z (#406, G1).**
   `RenderGraphNodeCreateInfo::depthStencilClearValue` declares the clear value used when a node's
   first use of its depth/stencil attachment is a `WRITE`; when unset the graph keeps its historical
@@ -278,6 +283,18 @@ commit that deprecated it (#87).
 
 ### Fixed
 
+- **Image barriers and views ignored an image's mip levels and array layers (#404, M12a).** Every image
+  barrier used to hard-code mip 0/layer 0 (`AppendReleaseTransfer`, `AppendAcquireTransfer`,
+  `DeriveUseBarriers` and the present transition), so mip 1+ and layer 1+ were never transitioned; a
+  graph-owned multi-layer image also got a `2D` view with `layerCount > 1`, which violates
+  `VUID-VkImageViewCreateInfo-imageViewType-04973`. Barriers now cover the image's declared extent (from
+  `IGraphImage::GetImageMipCount()`/`GetImageLayerCount()` or the declaration), and graph-owned views use
+  the view type the layer count requires. Attachment roles attach the whole-image view, so `AddNode()` now
+  rejects a multi-mip or multi-layer attachment with a named error citing
+  `VUID-VkRenderingAttachmentInfo-imageView-12486` (and rechecks at `Build()`/`Execute()` for a re-pointed
+  import); per-use attachment views and ranges are M12b (#404). Device-free barrier-range cases and
+  RADV RDNA2 device cases cover multi-mip/multi-layer barriers, views, invalid attachment declarations and
+  a multi-mip queue handover; docs, failure index, Consumers and API reference updated.
 - **The ray-tracing pipeline builder accepted stages that no shader group referenced.**
   `RayTracingPipelineBuilder::AddShaderModule` now gives callable stages a general group and rejects
   every stage it cannot group (any-hit, intersection and all non-ray-tracing stages) with a

@@ -118,7 +118,8 @@ public:
     /// Returns the handle of the Vulkan image this object owns.
     /// @return The Vulkan image handle.
     VkImage getImage() const override { return m_image; }
-    /// Returns the 2D view created together with the image.
+    /// Returns the whole-image view created together with the image: a 2D view for one array layer and a
+    /// 2D-array view for more, matching `VUID-VkImageViewCreateInfo-imageViewType-04973`.
     /// @return The image's view.
     VkImageView getView() const override { return m_view; }
     /// Returns the create info of the view, which names the image and its full mip and layer range.
@@ -197,7 +198,7 @@ public:
                                                             RenderGraph::GraphMemoryUsage memoryUsage,
                                                             const std::string& debugName,
                                                             RenderGraph::GraphBufferPool pool) override;
-    /// Creates a graph-owned image together with its memory and a 2D view of it.
+    /// Creates a graph-owned image together with its memory and a whole-image view of it.
     /// @param imageInfo   Image create info; copied, so the caller's object need not outlive the image.
     /// @param memoryUsage Graph memory usage; mapped one-to-one to `VmaMemoryUsage`.
     /// @param debugName   Name used for the Vulkan debug label; may be empty.

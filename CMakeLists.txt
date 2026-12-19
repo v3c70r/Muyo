@@ -558,6 +558,7 @@ add_executable(rg_tests
     src/tests/RenderGraphDepthClearTests.cpp
     src/tests/RenderGraphHeapBindingTests.cpp
     src/tests/RenderGraphHeapTests.cpp
+    src/tests/RenderGraphImageSubresourceTests.cpp
     src/tests/RenderGraphPipelineCacheTests.cpp
     src/tests/RenderGraphShaderCacheTests.cpp
     src/tests/RenderGraphStandaloneTests.cpp
