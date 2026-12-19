@@ -42,6 +42,9 @@ every push to `master`. The map of guides and references is [`docs/README.md`](d
 | --- | --- |
 | [`AGENTS.md`](AGENTS.md) | Working agreement: branches, testing, review (including the second-machine rule). |
 | [`docs/Roadmap.md`](docs/Roadmap.md) | The plan: goal, phases, gates, debt policy, risks. |
+| [`docs/Muyo-Requirements.md`](docs/Muyo-Requirements.md) | Requirements and AAA gaps (M1–M13, G1–G3) Muyo must close to enable the GPU-driven renderer, with priorities and tracking issues. |
+| [`docs/Muyo-Requirements-Feasibility.md`](docs/Muyo-Requirements-Feasibility.md) | Feasibility of those requirements: measured RADV RDNA2–RDNA4 rows, per-requirement verdicts and effort, decisions, evidence index. |
+| [`docs/GPU-Driven-Renderer-Plan.md`](docs/GPU-Driven-Renderer-Plan.md) | Companion GPU-driven renderer plan: target hardware, phases, hardware/test matrix and gates (the consumer context for the Muyo requirements). |
 | [`docs/README.md`](docs/README.md) | The documentation map: guides, API references, how to generate and check them. |
 | [`docs/RenderGraph.md`](docs/RenderGraph.md) | RenderGraph concept, quick start, public surface. |
 | [`docs/RenderDevice.md`](docs/RenderDevice.md) | The device layer: bring-up, memory, pipelines, the descriptor heap. |
@@ -51,4 +54,4 @@ every push to `master`. The map of guides and references is [`docs/README.md`](d
 | [`docs/Consumers.md`](docs/Consumers.md) | Who consumes the library and the guarantees each relies on. |
 | [`CHANGELOG.md`](CHANGELOG.md) | Consumer-visible changes, breaking entries marked. |
 
-The renderer's own documents (capture recipes, coding conventions) live in `muyo-renderer`.
+The GPU-driven renderer plan lives here as the companion to the Muyo requirements; the renderer's other documents (capture recipes, coding conventions) live in `muyo-renderer`.

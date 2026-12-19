@@ -792,6 +792,9 @@ been reproduced on the merged content **by a reviewer on a different host**.
 | [`docs/README.md`](docs/README.md) | The documentation map, and how to generate and check the docs. |
 | [`docs/Roadmap.md`](docs/Roadmap.md) | The plan: goal, phases, gates, debt policy, risks. Reasoning lives here; state lives in the GitHub milestones and project fields — the doc's "Where the plan lives" section is the contract between them. |
 | [`docs/Roadmap-Visual.md`](docs/Roadmap-Visual.md) | A visualized snapshot: phase/gate diagrams, the critical path, the open-issue dependency graph, and the reconciliation record. A view, not a source. |
+| [`docs/Muyo-Requirements.md`](docs/Muyo-Requirements.md) | Muyo library requirements and AAA gaps to enable the GPU-driven renderer (M1–M13, G1–G3): priorities, done-when criteria and tracking issues. |
+| [`docs/Muyo-Requirements-Feasibility.md`](docs/Muyo-Requirements-Feasibility.md) | Feasibility assessment for those requirements: measured RADV RDNA2–RDNA4 rows, per-requirement verdicts and effort, decisions and evidence index. |
+| [`docs/GPU-Driven-Renderer-Plan.md`](docs/GPU-Driven-Renderer-Plan.md) | Companion GPU-driven renderer plan: target hardware, phases, hardware/test matrix and gates — the consumer context for the Muyo requirements. |
 | [`docs/RenderGraph-Library-Design.md`](docs/RenderGraph-Library-Design.md) | The library target architecture: the layer stack, per-concern boundaries, and decisions recorded with their triggers. |
 | [`docs/Consumers.md`](docs/Consumers.md) | Who consumes the library and the guarantees each relies on — the checkable form of the boundary. |
 | [Project board](https://github.com/users/v3c70r/projects/3) | Backlog, area, status, critical path, debt verdicts. |
