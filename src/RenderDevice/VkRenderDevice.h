@@ -135,6 +135,37 @@ public:
     ///         `CreateDevice` enabled it; false before `CreateDevice` runs or on a device without it.
     bool IsSampleRateShadingEnabled() const { return m_bSampleRateShadingEnabled; }
 
+    /// Reports whether the selected physical device supports mesh shading.
+    /// @return True when the selected physical device exposes `VK_EXT_mesh_shader` and reports
+    ///         `VkPhysicalDeviceMeshShaderFeaturesEXT::meshShader`. Queried at device creation, whether
+    ///         or not the extension was requested; false before `CreateDevice` runs.
+    bool IsMeshShaderSupported() const { return m_bMeshShaderSupported; }
+
+    /// Reports whether mesh shading was requested and enabled on the logical device.
+    /// @return True when `VK_EXT_mesh_shader` was among the extensions `CreateDevice` enabled and
+    ///         `meshShader` was enabled on it; false before `CreateDevice`, on a device without the
+    ///         extension or feature, and on a device created without requesting the extension.
+    bool IsMeshShaderEnabled() const { return m_bMeshShaderEnabled; }
+
+    /// Reports whether the selected physical device reports the task-shader feature.
+    /// @return True when the selected physical device exposes `VK_EXT_mesh_shader` and reports
+    ///         `VkPhysicalDeviceMeshShaderFeaturesEXT::taskShader`. Queried at device creation.
+    bool IsTaskShaderSupported() const { return m_bTaskShaderSupported; }
+
+    /// Reports whether a task shader stage was enabled on the logical device.
+    /// @return True when mesh shading was requested and a caller-supplied
+    ///         `VkPhysicalDeviceMeshShaderFeaturesEXT` asked for `taskShader`, and the physical device
+    ///         reported it; false before `CreateDevice`, when the task-shader feature was not requested
+    ///         (the default), and on a device that does not report it.
+    bool IsTaskShaderEnabled() const { return m_bTaskShaderEnabled; }
+
+    /// Returns the mesh-shader limits queried from the physical device at `CreateDevice`.
+    /// @return The queried mesh-shader properties, or a zeroed struct before `CreateDevice` or on a
+    ///         device that does not expose `VK_EXT_mesh_shader`. Read limits such as
+    ///         `maxMeshOutputVertices` and `maxMeshOutputPrimitives` from here rather than assuming a
+    ///         profile (the capability-tier model is M4).
+    const VkPhysicalDeviceMeshShaderPropertiesEXT& GetMeshShaderProperties() const { return m_meshShaderProperties; }
+
     /// Returns the descriptor-heap properties queried from the physical device at `CreateDevice`.
     /// @return The queried descriptor-heap properties, or a zeroed struct before `CreateDevice` or on a
     ///         device without the extension. Read sizes from `GetDescriptorSize` rather than assuming
@@ -193,10 +224,10 @@ public:
     /// are the same rule with a different feature. The render graph derives its barrier masks from a table of
     /// "every stage that could touch this resource" and filters the result through this.
     ///
-    /// The value comes from the create-info chain the caller passed, **not** from a compile-time guess about
-    /// what this engine uses: the ray-tracing host and the RT fixture pass the ray-tracing feature structs
-    /// while a raster-only host passes none, and a caller may enable another feature itself - the
-    /// mesh-shader branch in `RecordEnabledStages` exists for exactly that caller (#265). A constant would be
+    /// The value comes from the create-info chain `CreateDevice` assembles, **not** from a compile-time guess
+    /// about what this engine uses: the ray-tracing host and the RT fixture pass the ray-tracing feature
+    /// structs while a raster-only host passes none, and requesting `VK_EXT_mesh_shader` enables the mesh
+    /// stages the device reports (with the task stage only when the caller asked for it). A constant would be
     /// wrong for one of them - and wrong in the dangerous direction, reporting a stage unusable on a device
     /// that enabled it.
     ///
@@ -260,6 +291,15 @@ public:
     /// `IsFillModeNonSolidEnabled()` and `IsSampleRateShadingEnabled()` report the result, which the
     /// graph uses to reject a `PSODesc` declaration that needs a feature the device lacks.
     ///
+    /// Requesting `VK_EXT_mesh_shader` enables `meshShader` on the device (the extension is verified to be
+    /// reported with the feature, and its limits are queried into `GetMeshShaderProperties()`). The
+    /// optional `taskShader` feature is off by default: pass a `VkPhysicalDeviceMeshShaderFeaturesEXT` in
+    /// `vpFeatures` with `taskShader = VK_TRUE` to request it; the device verifies the feature, owns the
+    /// struct it chains, and `IsMeshShaderEnabled()` / `IsTaskShaderEnabled()` report the result.
+    /// Requesting the extension without a mesh feature struct still enables `meshShader`; a caller struct
+    /// with `meshShader = VK_FALSE` does not disable it. Other mesh fields are not supported and are
+    /// rejected by name.
+    ///
     /// @param extensions Device extensions to enable; each is checked against the physical device.
     /// @param layers Ignored, and a warning is printed when non-empty: device layers were removed in
     ///        Vulkan 1.0. Validation is an instance layer, handled by `Initialize`.
@@ -267,10 +307,13 @@ public:
     ///        `GetPresentQueue()` stays `VK_NULL_HANDLE`; a headless client does not need a surface.
     /// @param vpFeatures Optional feature structs appended to the chain the device assembles. The chain
     ///        is owned by the caller and must outlive the call; the device owns the heap, cooperative
-    ///        matrix and untyped-pointer structs it appends.
+    ///        matrix, untyped-pointer and mesh-shader structs it appends. A `VkPhysicalDeviceMeshShaderFeaturesEXT`
+    ///        here is read for `taskShader` and replaced by the device's own struct.
     /// @throws std::runtime_error if an extension is unsupported, a required feature is absent, the
-    ///         descriptor-heap extensions are requested without each other, or the caller's feature
-    ///         chain duplicates a struct the device owns.
+    ///         descriptor-heap extensions are requested without each other, a mesh-shader feature
+    ///         struct is supplied without `VK_EXT_mesh_shader`, a requested mesh or task feature is not
+    ///         reported by the device, a mesh feature field this device does not enable is set, or the
+    ///         caller's feature chain duplicates a struct the device owns.
     /// @note Aborts via `VK_ASSERT` if `vkCreateDevice` itself returns an error.
     virtual void CreateDevice(const std::vector<const char*>& extensions, const std::vector<const char*>& layers,
                               const VkSurfaceKHR* pSurface = nullptr, const std::vector<void*>& vpFeatures = {});
@@ -611,6 +654,17 @@ private:  // Members
     bool m_bDepthClampEnabled = false;
     bool m_bFillModeNonSolidEnabled = false;
     bool m_bSampleRateShadingEnabled = false;
+    /// Mesh-shader capability, queried at device creation whether or not the caller requests the
+    /// extension. The feature struct is owned by the device because it must outlive `vkCreateDevice`; it
+    /// is appended only when `VK_EXT_mesh_shader` is requested, with `taskShader` off unless requested.
+    bool m_bMeshShaderSupported = false;
+    bool m_bMeshShaderEnabled = false;
+    bool m_bTaskShaderSupported = false;
+    bool m_bTaskShaderEnabled = false;
+    VkPhysicalDeviceMeshShaderPropertiesEXT m_meshShaderProperties{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT};
+    VkPhysicalDeviceMeshShaderFeaturesEXT m_meshShaderFeatures{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
     VkPhysicalDeviceDescriptorHeapPropertiesEXT m_descriptorHeapProperties{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT};
     VkPhysicalDeviceDescriptorHeapFeaturesEXT m_descriptorHeapFeatures{

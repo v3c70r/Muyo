@@ -175,6 +175,7 @@ naming the feature, rather than reaching a pipeline-creation VUID.
 | Descriptor heap | `VK_EXT_descriptor_heap` with `descriptorHeap`, `VK_KHR_shader_untyped_pointers` with `shaderUntypedPointers` | when you request **both** extensions |
 | Heap array indexing | `shaderUniformBufferArrayNonUniformIndexing`, `shaderStorageBufferArrayNonUniformIndexing`, `shaderStorageImageArrayNonUniformIndexing`, `shaderUniformTexelBufferArrayNonUniformIndexing`, `shaderStorageTexelBufferArrayNonUniformIndexing` | each when you request the heap extensions **and** the device reports it where supported; the device line records any it cannot |
 | Cooperative matrix | `VK_KHR_cooperative_matrix` with `cooperativeMatrix` | when you request the extension |
+| Mesh shading | `VK_EXT_mesh_shader` with `meshShader`; optional `taskShader` | when you request the extension; `taskShader` only when a `VkPhysicalDeviceMeshShaderFeaturesEXT` asks for it |
 
 The rules a caller meets:
 
@@ -186,6 +187,16 @@ The rules a caller meets:
   because they have to outlive `vkCreateDevice`; a chain that duplicates them throws. Any other
   `VkPhysicalDeviceFeatures2`-style struct you pass is appended to the chain as you built it, and it
   must outlive the call.
+- **Mesh shading is opt-in at the extension level, and `taskShader` is off by default.** Requesting
+  `VK_EXT_mesh_shader` enables `meshShader` on the device and queries the mesh limits into
+  `GetMeshShaderProperties()`; the extension and the feature are both verified, so a device that
+  exposes the extension without `meshShader` fails naming it. To also enable the optional task stage,
+  pass a `VkPhysicalDeviceMeshShaderFeaturesEXT` with `taskShader = VK_TRUE` in `features`; the device
+  verifies `taskShader`, owns the struct it chains, and replaces any caller-supplied one so no duplicate
+  `sType` reaches `vkCreateDevice`. Passing that struct without requesting the extension throws, and
+  setting `multiviewMeshShader`, `primitiveFragmentShadingRateMeshShader` or `meshShaderQueries` is
+  rejected by name because this device does not enable them. The extension request enables
+  `meshShader` even if the struct leaves that field false.
 - **A GLSL heap client needs one array-indexing feature for a dynamic index.** glslang emits
   `ShaderNonUniform` + `StorageBufferArrayNonUniformIndexing` for a dynamically indexed
   `layout(descriptor_heap)` storage-buffer array, so `vkCreateShaderModule` requires
@@ -217,6 +228,8 @@ return "unsupported" before `CreateDevice`:
 | `IsShaderUntypedPointersEnabled()` / `…Supported()` | the same for untyped pointers |
 | `IsShaderStorageBufferArrayNonUniformIndexingEnabled()` | the heap path enabled the storage-buffer array-indexing feature GLSL dynamic heap indices need; false if the device lacks it or the heap was not requested |
 | `IsDepthClampEnabled()` / `IsFillModeNonSolidEnabled()` / `IsSampleRateShadingEnabled()` | the physical device reported the optional rasterization feature at creation and `CreateDevice` enabled it |
+| `IsMeshShaderSupported()` / `IsMeshShaderEnabled()` | the device exposes `VK_EXT_mesh_shader` with `meshShader` / the extension was requested and the feature enabled |
+| `IsTaskShaderSupported()` / `IsTaskShaderEnabled()` | the device reports `taskShader` / a caller feature struct requested it and `CreateDevice` enabled it (off by default) |
 | `IsCooperativeMatrixSupported()` | the device exposes `VK_KHR_cooperative_matrix` and the feature that gates it |
 | `IsRayTracingSupported()` | this build was compiled with `FEATURE_RAY_TRACING` - a compile-time answer, not a device query |
 | `IsComputeQueueDedicated()` | a compute-capable family exists and differs from the graphics family |
@@ -225,6 +238,10 @@ return "unsupported" before `CreateDevice`:
 implementation's host write size for a descriptor type. `GetCooperativeMatrixProperties()` returns
 the matrix shapes the device can compute, but only when you requested the extension: enumerating them
 dereferences a driver entry that some driver and validation-layer combinations leave null (#72).
+`GetMeshShaderProperties()` returns the mesh-shader limits - `maxMeshOutputVertices`,
+`maxMeshOutputPrimitives`, `maxMeshOutputMemorySize`, workgroup maxima and so on - or a zeroed struct
+when the extension is unavailable. Read limits from there rather than assuming a profile; the
+capability-tier model is M4.
 
 Because a configuration error throws, a host can try the capable device and fall back:
 
@@ -534,6 +551,15 @@ What to know before the first pipeline:
 - <b>`setShaderModules` takes exactly two modules.</b> It builds the vertex and fragment stages from
   `{vertex, fragment}` and throws `std::invalid_argument` for any other count rather than indexing
   the vector. `SetShaderModule` is the general form when the stage list is built one stage at a time.
+- <b>`setShaderStages` pairs modules with explicit stage bits.</b> It takes one module per stage and a
+  `std::span` of `VkShaderStageFlagBits`, replacing the stage list, so a mesh + fragment or task + mesh +
+  fragment pipeline can be built without a vertex stage. `setShaderModules` remains the two-module
+  vertex + fragment shorthand.
+- <b>A mesh pipeline has no vertex input or input assembly.</b> Leave `pVertexInputState` and
+  `pInputAssemblyState` unset; `Build` rejects a pipeline with a mesh or task stage that set either
+  (`VkPipelineVertexInputStateCreateInfo` or `VkPipelineInputAssemblyStateCreateInfo`) rather than
+  passing a create info Vulkan ignores. Dynamic viewport and scissor state are legal for both vertex and
+  mesh pipelines.
 - <b>`Build` needs at least one shader stage.</b> Calling it on a builder with no `SetShaderModule` or
   `setShaderModules` call throws `std::runtime_error` naming the missing stage before any Vulkan call,
   including when `setDescriptorHeap()` was called, rather than passing `stageCount = 0` to
@@ -663,11 +689,12 @@ modes). A consumer with its own memory manager implements the interface and neve
 ## Extension entry points
 
 `VkExt` holds the extension functions the device resolves - acceleration-structure and ray-tracing
-commands, the descriptor-heap commands, `vkCmdPipelineBarrier2KHR`, `vkCmdDrawMeshTasksEXT`. The
+commands, the descriptor-heap commands, `vkCmdPipelineBarrier2KHR`, and the mesh-task draw commands
+`vkCmdDrawMeshTasksEXT`, `vkCmdDrawMeshTasksIndirectEXT` and `vkCmdDrawMeshTasksIndirectCountEXT`. The
 instance-level ones are loaded at `CreateDevice` before the device exists, the device-level ones
 right after it. A pointer stays null when the extension is not supported, so a caller that records
-one of these commands itself checks the feature first - `IsDescriptorHeapEnabled()`, for the heap
-commands.
+one of these commands itself checks the feature first - `IsDescriptorHeapEnabled()` for the heap
+commands, `IsMeshShaderEnabled()` for the mesh draw commands.
 
 ## Diagnostics and the error contract
 
@@ -725,6 +752,11 @@ was wrong. Find the bracketed part in this table.
 | `does not support the requested extension` | A device extension you passed to `CreateDevice` is not reported by the physical device. | Remove it, or select a device that has it. |
 | `must be requested together` | One of the two heap extensions was requested without the other. | Request `VK_EXT_descriptor_heap` and `VK_KHR_shader_untyped_pointers` together. |
 | `owns the descriptor-heap feature structs` | The `features` chain passed a heap or untyped-pointer feature struct. | Leave those two to the device; pass only your own feature structs. |
+| `a VkPhysicalDeviceMeshShaderFeaturesEXT was supplied in features, but VK_EXT_mesh_shader was not requested` | A mesh feature struct was passed without its extension. | Request `VK_EXT_mesh_shader` in the extension list, or remove the struct. |
+| `only meshShader and taskShader are supported from VkPhysicalDeviceMeshShaderFeaturesEXT` | The mesh feature struct set `multiviewMeshShader`, `primitiveFragmentShadingRateMeshShader` or `meshShaderQueries`. | Clear those fields; the device enables only `meshShader` and `taskShader`. |
+| `reports meshShader = VK_FALSE` / `reports taskShader = VK_FALSE` | The device exposes `VK_EXT_mesh_shader` but lacks the requested feature. | Remove the extension or the task request, or use a device that reports the feature. |
+| `contains more than one VkPhysicalDeviceMeshShaderFeaturesEXT` | `features` repeated the mesh feature struct. | Pass at most one mesh feature struct. |
+| `a pipeline with a mesh shader stage has no vertex input or input assembly` | `PipelineStateBuilder` was given mesh stages plus `setVertexInput`/`setVertextInfo` or `setAssembly`. | Omit both for a mesh pipeline. |
 | `the descriptor-heap path requires Vulkan 1.4` | The device reports an older API version. | The heap path needs 1.4; create the device without the heap extensions. |
 | `Required device feature is not supported` | The device lacks a feature `CreateDevice` always enables. | Use a device that supports the required feature set. |
 | `no graphics queue family was found` | The device has no graphics-capable family. | Muyo cannot run on this device. |

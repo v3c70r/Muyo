@@ -130,11 +130,13 @@ MODULES = (
         # includes one of these. A consumer must not include or name them.
         internal_headers=(
             "DependencyGraph.h",
+            "PipelineKey.h",
             "RenderGraphBarrier.h",
             "RenderGraphExecutor.h",
             "RenderGraphTraceRecorder.h",
             "ResourceUseResolver.h",
             "ShaderAssetManager.h",
+            "ShaderStageLayout.h",
             "TransientMemoryPlanner.h",
             "TransientResources.h",
         ),

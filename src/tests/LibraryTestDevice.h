@@ -8,6 +8,8 @@
 //   only when the selected physical device exposes both extensions and both features. Otherwise the
 //   device is still created and every heap case skips loudly, while the `[heap test device]` line
 //   records which capability was missing.
+// - Mesh shading is requested when the selected physical device exposes `VK_EXT_mesh_shader` with
+//   `meshShader`, so the mesh-pipeline cases can run; `taskShader` stays off unless a case asks for it.
 // - In a ray-tracing build, the VMA allocator creates SBT/BVH pools during initialize whose buffer
 //   usage bits require the ray-tracing extensions to be enabled (#287). The heap and allocator
 //   fixtures therefore query the ray-tracing extensions before enabling them and skip with the named
@@ -39,6 +41,8 @@ struct DeviceHeapCapabilities
 {
     bool bHeapExtensionsSupported = false;               ///< Both extensions and both features are present.
     bool bStorageBufferArrayNonUniformIndexing = false;  ///< The Vulkan 1.2 feature GLSL heap arrays need.
+    bool bMeshShaderSupported = false;                   ///< `VK_EXT_mesh_shader` with `meshShader` is present.
+    bool bTaskShaderSupported = false;                   ///< `VK_EXT_mesh_shader` with `taskShader` is present.
     bool bRayTracingSupported = false;                   ///< RT extensions and features, when compiled in.
 };
 
@@ -74,6 +78,16 @@ inline DeviceHeapCapabilities QueryDeviceHeapCapabilities(VkPhysicalDevice physi
         bExtensions && heapFeatures.descriptorHeap == VK_TRUE && untypedFeatures.shaderUntypedPointers == VK_TRUE;
     capabilities.bStorageBufferArrayNonUniformIndexing =
         features12.shaderStorageBufferArrayNonUniformIndexing == VK_TRUE;
+
+    if (HasDeviceExtension(extensions, VK_EXT_MESH_SHADER_EXTENSION_NAME))
+    {
+        VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+        VkPhysicalDeviceFeatures2 meshQuery{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        meshQuery.pNext = &meshFeatures;
+        vkGetPhysicalDeviceFeatures2(physicalDevice, &meshQuery);
+        capabilities.bMeshShaderSupported = meshFeatures.meshShader == VK_TRUE;
+        capabilities.bTaskShaderSupported = meshFeatures.taskShader == VK_TRUE;
+    }
 #ifdef FEATURE_RAY_TRACING
     // A ray-tracing build's VkMemoryAllocator creates SBT/BVH pools during Initialize, and their buffer
     // usage bits require the ray-tracing extensions to be enabled on the device (#287). Query before
@@ -145,6 +159,10 @@ inline void LogTestDevice(VkRenderDevice& device)
               << ", optional-raster: depthClamp=" << (device.IsDepthClampEnabled() ? "on" : "off")
               << ", fillModeNonSolid=" << (device.IsFillModeNonSolidEnabled() ? "on" : "off")
               << ", sampleRateShading=" << (device.IsSampleRateShadingEnabled() ? "on" : "off")
+              << ", mesh: meshShader=" << (device.IsMeshShaderSupported() ? "supported" : "unsupported")
+              << (device.IsMeshShaderEnabled() ? " (enabled)" : " (not enabled)")
+              << ", taskShader=" << (device.IsTaskShaderSupported() ? "supported" : "unsupported")
+              << (device.IsTaskShaderEnabled() ? " (enabled)" : " (not enabled)")
               << ", families graphics=" << device.GetGraphicsQueueFamily()
               << (device.IsComputeQueueDedicated()
                       ? ", compute=" + std::to_string(device.GetComputeQueueFamily()) +
@@ -159,7 +177,11 @@ inline void LogTestDevice(VkRenderDevice& device)
 class HeapTestDevice
 {
 public:
-    HeapTestDevice()
+    /// @param requestMeshShader Request `VK_EXT_mesh_shader` when the device exposes `meshShader` (default
+    ///        true, so mesh-pipeline cases can run). Pass false to create a heap-enabled device with mesh
+    ///        shading off, which is what the "mesh node without the feature" cases need.
+    /// @param requestTaskShader Also request `taskShader` when the device exposes it. Off by default.
+    explicit HeapTestDevice(bool requestMeshShader = true, bool requestTaskShader = false)
     {
         device.Initialize({GetValidationExtensionName()}, {GetValidationLayerName()});
         device.InitializeDebugMessenger();
@@ -172,13 +194,22 @@ public:
             deviceExtensions.push_back(VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME);
             deviceExtensions.push_back(VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME);
         }
+        std::vector<void*> deviceFeatures;
+        VkPhysicalDeviceMeshShaderFeaturesEXT meshShaderFeatures{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+        if (requestMeshShader && capabilities.bMeshShaderSupported)
+        {
+            deviceExtensions.push_back(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+            meshShaderFeatures.meshShader = VK_TRUE;
+            if (requestTaskShader && capabilities.bTaskShaderSupported) meshShaderFeatures.taskShader = VK_TRUE;
+            deviceFeatures.push_back(&meshShaderFeatures);
+        }
 #ifdef FEATURE_RAY_TRACING
         bAllocatorAvailable = capabilities.bRayTracingSupported;
         VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructureFeatures{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
         VkPhysicalDeviceRayTracingPipelineFeaturesKHR rayTracingPipelineFeatures{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
-        std::vector<void*> deviceFeatures;
         if (capabilities.bRayTracingSupported)
         {
             deviceExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
@@ -189,10 +220,8 @@ public:
             deviceFeatures.push_back(&accelerationStructureFeatures);
             deviceFeatures.push_back(&rayTracingPipelineFeatures);
         }
-        device.CreateDevice(deviceExtensions, {}, nullptr, deviceFeatures);
-#else
-        device.CreateDevice(deviceExtensions, {});
 #endif
+        device.CreateDevice(deviceExtensions, {}, nullptr, deviceFeatures);
         device.CreateCommandPools();
         // In a ray-tracing build the VMA allocator cannot initialise without the RT extensions enabled.
         if (bAllocatorAvailable)
@@ -232,6 +261,28 @@ public:
         REQUIRE(device.IsShaderUntypedPointersEnabled());
     }
 
+    /// Skip the case loudly unless this device enabled mesh shading, and optionally the task stage.
+    /// @param bRequireTaskShader Also require `taskShader` to be enabled.
+    void RequireMesh(bool bRequireTaskShader = false) const
+    {
+        RequireHeap();
+        if (!capabilities.bMeshShaderSupported)
+        {
+            SkipHeapCase("VK_EXT_mesh_shader with meshShader is unsupported on " + std::string(properties.deviceName) +
+                         "; the mesh-pipeline case did not run");
+        }
+        REQUIRE(device.IsMeshShaderEnabled());
+        if (bRequireTaskShader)
+        {
+            if (!capabilities.bTaskShaderSupported)
+            {
+                SkipHeapCase("VK_EXT_mesh_shader taskShader is unsupported on " + std::string(properties.deviceName) +
+                             "; the task-shader case did not run");
+            }
+            REQUIRE(device.IsTaskShaderEnabled());
+        }
+    }
+
     /// Skip the case loudly unless the VMA allocator initialized; the heap itself is not required.
     void RequireAllocator() const
     {
@@ -253,9 +304,28 @@ private:
 
     void LogDevice()
     {
-        static bool bLogged = false;
-        if (bLogged) return;
-        bLogged = true;
+        // Print the opening line once, and again when a fixture asks for a different feature set on the
+        // same physical device: the mesh-disabled negative cases run on a device whose `[heap test device]`
+        // line must not be left claiming mesh shading is enabled.
+        struct LastDeviceLog
+        {
+            bool bLogged = false;
+            std::string deviceName;
+            bool bHeapEnabled = false;
+            bool bMeshEnabled = false;
+            bool bTaskEnabled = false;
+        };
+        static LastDeviceLog lastLog;
+        const bool bSameCapabilities = lastLog.bLogged && lastLog.deviceName == properties.deviceName &&
+                                       lastLog.bHeapEnabled == device.IsDescriptorHeapEnabled() &&
+                                       lastLog.bMeshEnabled == device.IsMeshShaderEnabled() &&
+                                       lastLog.bTaskEnabled == device.IsTaskShaderEnabled();
+        if (bSameCapabilities) return;
+        lastLog = LastDeviceLog{.bLogged = true,
+                                .deviceName = properties.deviceName,
+                                .bHeapEnabled = device.IsDescriptorHeapEnabled(),
+                                .bMeshEnabled = device.IsMeshShaderEnabled(),
+                                .bTaskEnabled = device.IsTaskShaderEnabled()};
         VkPhysicalDeviceDriverProperties driverProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         properties2.pNext = &driverProperties;
@@ -272,7 +342,16 @@ private:
                   << "), shaderStorageBufferArrayNonUniformIndexing="
                   << (capabilities.bStorageBufferArrayNonUniformIndexing ? "supported" : "unsupported") << " ("
                   << (device.IsShaderStorageBufferArrayNonUniformIndexingEnabled() ? "enabled" : "not enabled")
-                  << "); limits: maxStorageBufferRange=" << properties.limits.maxStorageBufferRange
+                  << "); mesh: VK_EXT_mesh_shader=" << (capabilities.bMeshShaderSupported ? "supported" : "unsupported")
+                  << " (" << (device.IsMeshShaderEnabled() ? "enabled" : "not enabled")
+                  << "), taskShader=" << (capabilities.bTaskShaderSupported ? "supported" : "unsupported") << " ("
+                  << (device.IsTaskShaderEnabled() ? "enabled" : "not enabled") << ")";
+        if (device.IsMeshShaderSupported())
+        {
+            std::cerr << ", maxMeshOutputVertices=" << device.GetMeshShaderProperties().maxMeshOutputVertices
+                      << ", maxMeshOutputPrimitives=" << device.GetMeshShaderProperties().maxMeshOutputPrimitives;
+        }
+        std::cerr << "; limits: maxStorageBufferRange=" << properties.limits.maxStorageBufferRange
                   << ", maxUniformBufferRange=" << properties.limits.maxUniformBufferRange
                   << ", maxPushDataSize=" << device.GetDescriptorHeapProperties().maxPushDataSize << std::endl;
     }

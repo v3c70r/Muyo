@@ -18,6 +18,32 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **Mesh-shader graphics pipelines through the graph (#397, M1).**
+  `VkRenderDevice::CreateDevice` requests and verifies `VK_EXT_mesh_shader`: requesting the extension
+  enables `meshShader` and queries the mesh limits, while the optional `taskShader` is off by default and
+  is requested with a caller-supplied `VkPhysicalDeviceMeshShaderFeaturesEXT` (the device owns and
+  verifies the struct it chains). `IsMeshShaderSupported()`, `IsMeshShaderEnabled()`,
+  `IsTaskShaderSupported()`, `IsTaskShaderEnabled()` and `GetMeshShaderProperties()` expose the answer,
+  and the device line records it. `VkExt` loads and exposes `vkCmdDrawMeshTasksIndirectEXT` and
+  `vkCmdDrawMeshTasksIndirectCountEXT` beside `vkCmdDrawMeshTasksEXT`. Graphics nodes derive their stage
+  layout from shader reflection in `AddNode()` - vertex + fragment, mesh + fragment, or task + mesh +
+  fragment - and reject malformed sets (duplicates, mixed vertex + mesh, a missing fragment, a task
+  stage without a mesh, a non-graphics stage) and a mesh/task stage whose feature the device did not
+  enable by name, before a shader module is created; `ValidateNodeShape()` stays device-free and accepts
+  two or three graphics shader names, while queue-specific shader lists (`rtShaderNames` only on ray
+  tracing) are enforced. Mesh pipelines are created without vertex input or input assembly;
+  `PSODesc::vertexType` and `PSODesc::inputAssembly` are ignored and unkeyed for them, and a mesh node
+  rejects `VERTEX_BUFFER`/`INDEX_BUFFER` uses. `BuildPSODescVulkanState` and `CreatePipelineFromPSODesc`
+  gain a trailing `shaderStages` span (`PSODescFeatureSupport` gains `meshShader` and `taskShader`), and
+  `PipelineStateBuilder::setShaderStages` pairs modules with explicit stage bits. `MakePipelineKey`
+  includes the stage layout. `ShaderCache::LoadShader` accepts an optional `ShaderReflectionValidator`
+  run after reflection and before module creation, which the graph uses for the named feature errors.
+  A compute node writing `DRAW_COMMAND_BUFFER` command/count buffers and a mesh node reading them as
+  `INDIRECT_BUFFER` are ordered by the existing compute-write to draw-indirect barrier; docs, the failure
+  index and the API reference are updated. Device-free stage-selection, malformed-set, PSODesc,
+  pipeline-key and barrier cases cover the rules; RADV RDNA2 device cases run a trivial mesh + fragment
+  (and task + mesh + fragment) descriptor-heap pipeline with no vertex buffer, consume a GPU-written
+  indirect count through `vkCmdDrawMeshTasksIndirectCountEXT`, and reuse the pipeline across `Build()`.
 - **`ImageViewTypeForArrayLayers()` for graph-owned image views (#404, M12a).** The helper chooses
   `VK_IMAGE_VIEW_TYPE_2D_ARRAY` when a 2D image has more than one array layer and `VK_IMAGE_VIEW_TYPE_2D`
   for one, so a graph-owned view satisfies `VUID-VkImageViewCreateInfo-imageViewType-04973`; both
@@ -121,6 +147,15 @@ commit that deprecated it (#87).
 
 ### Changed
 
+- **Mesh feature ownership and stricter node shader lists (#397).** `CreateDevice` now owns the
+  `VkPhysicalDeviceMeshShaderFeaturesEXT` it chains when `VK_EXT_mesh_shader` is requested: a
+  caller-supplied struct is read for `taskShader` and replaced (two copies, a struct without the
+  extension, or unsupported mesh fields are rejected by name), and requesting the extension alone
+  enables `meshShader`. A `RenderGraphNodeCreateInfo` no longer accepts `rtShaderNames` on graphics or
+  compute nodes or `shaderNames` on a ray-tracing node; those were ignored before and are now named
+  shape errors. A graphics node with three shaders is accepted by `ValidateNodeShape()` (the stage set
+  is derived from reflection). These changes are source-compatible for existing callers; the API
+  additions above are documented in the reference.
 - **Breaking: `IGraphResourceAllocator::FreeBuffer` now leaves `buffer` null as well as `memory`.**
   This is a contract tightening, not only an implementation fix: the interface's `buffer` postcondition
   itself changed from "left as a destroyed handle on return" to "left null on return". The old wording

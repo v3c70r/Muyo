@@ -7,6 +7,7 @@
 
 #include <fstream>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -23,7 +24,8 @@ namespace Muyo
 ///
 /// A state no setter set is passed to Vulkan zero-filled, `sType` included, for rasterization,
 /// multisampling, color blending and depth/stencil. Vertex input and input assembly are passed as
-/// null pointers until `setVertexInput` (or `setVertextInfo`) and `setAssembly` are called. The
+/// null pointers until `setVertexInput` (or `setVertextInfo`) and `setAssembly` are called; a pipeline
+/// with a mesh shader stage has neither, and `Build` rejects one that sets either. The
 /// viewport state gets one viewport and one scissor slot with null pointers when `setViewport` was
 /// not called, and the dynamic state an empty list until `setDynamicStates` is called.
 ///
@@ -47,6 +49,22 @@ public:
     /// @throws std::invalid_argument if `shaderModules` does not hold exactly two modules.
     PipelineStateBuilder& setShaderModules(const std::vector<VkShaderModule>& shaderModules,
                                            const VkSpecializationInfo* pSpecializationInfo = nullptr);
+
+    /// Adds one stage per module from explicit stage bits, replacing the stage list.
+    ///
+    /// Use this for a stage layout that is not vertex + fragment, such as mesh + fragment or
+    /// task + mesh + fragment; `setShaderModules` is the two-module shorthand. Each stage uses the
+    /// entry point `main`.
+    /// @param shaderModules One module per stage, in the order `shaderStages` names them.
+    /// @param shaderStages Stage each module implements; must have the same size as `shaderModules`.
+    /// @param pSpecializationInfo Applied to every stage; entries naming constants a stage does not
+    ///        declare are ignored by Vulkan, so one map can serve several stages.
+    /// @return `*this`, for chaining.
+    /// @throws std::invalid_argument if `shaderStages` is empty or its size differs from
+    ///         `shaderModules`.
+    PipelineStateBuilder& setShaderStages(const std::vector<VkShaderModule>& shaderModules,
+                                          std::span<const VkShaderStageFlagBits> shaderStages,
+                                          const VkSpecializationInfo* pSpecializationInfo = nullptr);
 
     /// Set the vertex input bindings and attributes.
     /// @param bindingDescriptions Vertex buffer bindings; the vector must outlive `Build`.
@@ -182,8 +200,9 @@ public:
     /// @param pipelineCache Optional driver pipeline cache to record the pipeline in; `VK_NULL_HANDLE`
     ///                      creates it without one.
     /// @return The created pipeline; the caller owns it.
-    /// @throws std::runtime_error if no shader stage was set, or if neither `setPipelineLayout` nor
-    ///         `setDescriptorHeap` was called.
+    /// @throws std::runtime_error if no shader stage was set, if neither `setPipelineLayout` nor
+    ///         `setDescriptorHeap` was called, or if a mesh shader stage was combined with vertex input
+    ///         or input assembly (a mesh pipeline has neither).
     /// @note Aborts via `VK_ASSERT` if `vkCreateGraphicsPipelines` returns a result other than
     ///       `VK_SUCCESS`.
     VkPipeline Build(VkDevice device, VkPipelineCache pipelineCache = VK_NULL_HANDLE);

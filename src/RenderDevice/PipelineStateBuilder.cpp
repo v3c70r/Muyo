@@ -66,6 +66,17 @@ constexpr std::array<GroupedRayTracingStage, 4> kGroupedRayTracingStages{{
     {VK_SHADER_STAGE_CALLABLE_BIT_KHR, VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR},
     {VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR},
 }};
+
+/// @param stages Pipeline shader stages.
+/// @return True when any stage is a mesh or task stage (`VK_EXT_mesh_shader`).
+bool UsesMeshShaderStage(const std::vector<VkPipelineShaderStageCreateInfo>& stages)
+{
+    for (const VkPipelineShaderStageCreateInfo& stage : stages)
+    {
+        if (stage.stage == VK_SHADER_STAGE_MESH_BIT_EXT || stage.stage == VK_SHADER_STAGE_TASK_BIT_EXT) return true;
+    }
+    return false;
+}
 }  // namespace
 
 PipelineStateBuilder& PipelineStateBuilder::SetShaderModule(VkShaderModule shaderModule,
@@ -92,23 +103,34 @@ PipelineStateBuilder& PipelineStateBuilder::setShaderModules(const std::vector<V
             "(vertex then fragment), but got " +
             std::to_string(shaderModules.size()) + ".");
     }
+    constexpr std::array<VkShaderStageFlagBits, 2> kStages{VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
+    return setShaderStages(shaderModules, kStages, pSpecializationInfo);
+}
+
+PipelineStateBuilder& PipelineStateBuilder::setShaderStages(const std::vector<VkShaderModule>& shaderModules,
+                                                            std::span<const VkShaderStageFlagBits> shaderStages,
+                                                            const VkSpecializationInfo* pSpecializationInfo)
+{
+    if (shaderStages.empty() || shaderModules.size() != shaderStages.size())
+    {
+        throw std::invalid_argument(
+            "PipelineStateBuilder::setShaderStages expects one shader module per stage, but got " +
+            std::to_string(shaderModules.size()) + " module(s) and " + std::to_string(shaderStages.size()) +
+            " stage(s).");
+    }
+
+    m_vShaderStageInfos.clear();
     m_vShaderStageInfos.reserve(shaderModules.size());
-
-    VkPipelineShaderStageCreateInfo vertShaderStageInfo = {};
-    vertShaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    vertShaderStageInfo.stage = VK_SHADER_STAGE_VERTEX_BIT;
-    vertShaderStageInfo.module = shaderModules[0];
-    vertShaderStageInfo.pName = "main";
-    vertShaderStageInfo.pSpecializationInfo = pSpecializationInfo;
-
-    VkPipelineShaderStageCreateInfo fragShaderStageInfo = {};
-    fragShaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    fragShaderStageInfo.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    fragShaderStageInfo.module = shaderModules[1];
-    fragShaderStageInfo.pName = "main";
-    fragShaderStageInfo.pSpecializationInfo = pSpecializationInfo;
-
-    m_vShaderStageInfos = {vertShaderStageInfo, fragShaderStageInfo};
+    for (size_t i = 0; i < shaderModules.size(); ++i)
+    {
+        VkPipelineShaderStageCreateInfo stageInfo = {};
+        stageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stageInfo.stage = shaderStages[i];
+        stageInfo.module = shaderModules[i];
+        stageInfo.pName = "main";
+        stageInfo.pSpecializationInfo = pSpecializationInfo;
+        m_vShaderStageInfos.push_back(stageInfo);
+    }
     return *this;
 }
 
@@ -154,6 +176,12 @@ VkPipeline PipelineStateBuilder::Build(VkDevice device, VkPipelineCache pipeline
         throw std::runtime_error(
             "PipelineStateBuilder::Build: neither a pipeline layout nor the descriptor-heap "
             "flag was set; call setPipelineLayout() or setDescriptorHeap() before Build().");
+    }
+    if (UsesMeshShaderStage(m_vShaderStageInfos) && (m_vertexInputInfo.has_value() || m_inputAssemblyInfo.has_value()))
+    {
+        throw std::runtime_error(
+            "PipelineStateBuilder::Build: a pipeline with a mesh shader stage has no vertex input or input "
+            "assembly; omit setVertexInput()/setVertextInfo() and setAssembly().");
     }
 
     VkPipeline res = VK_NULL_HANDLE;

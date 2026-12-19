@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -21,6 +22,7 @@
 #include "Debug.h"
 #include "DependencyGraph.h"
 #include "PipelineCache.h"
+#include "PipelineKey.h"
 #include "PipelineStateBuilder.h"
 #include "RenderGraph/ResourceUseResolver.h"
 #include "RenderGraphBarrier.h"
@@ -29,6 +31,7 @@
 #include "ShaderAssetManager.h"
 #include "ShaderCache.h"
 #include "ShaderReflectionFetcher.h"
+#include "ShaderStageLayout.h"
 #include "TransientMemoryPlanner.h"
 #include "TransientResources.h"
 #include "VkExtFuncsLoader.h"
@@ -258,6 +261,9 @@ struct RenderGraphBuilder::Impl
         bool async = false;
         std::vector<ResolvedResourceUse> resourceUses;
         std::array<ShaderAssetKey, MAX_SHADER_STAGES> shaders;
+        /// Canonical graphics stage layout derived from `shaders` at `AddNode`; empty for compute/RT nodes
+        /// and for a shaderless graphics node. Each entry names the declared module that implements it.
+        std::vector<DerivedShaderStage> graphicsStages;
         // Ray tracing shader keys: [0] = raygen, [1] = miss, [2] = closest hit.
         std::array<ShaderAssetKey, 3> rtShaders;
         PSODesc psoDesc = {};
@@ -674,8 +680,11 @@ struct RenderGraphBuilder::Impl
     /// per-builder manager. AddNode and CompileRenderGraphNode both go through these two helpers so the
     /// load and the resolve cannot disagree about which cache the key belongs to.
     /// @param shaderName Shader name without the `.spv` suffix.
+    /// @param validator Optional reflection validator run before the module is created; see
+    ///        `ShaderReflectionValidator`.
     /// @return The loaded shader's identity, or `std::nullopt` when it could not be loaded.
-    std::optional<ShaderAssetKey> LoadShaderAsset(const std::string& shaderName);
+    std::optional<ShaderAssetKey> LoadShaderAsset(const std::string& shaderName,
+                                                  const ShaderReflectionValidator& validator = {});
     /// The shader source both load paths are given: the host's provider, or the graph's default file
     /// source (`shaders/<name>.spv`) when the host supplied none.
     /// @return The provider; valid for the lifetime of the builder.
@@ -923,21 +932,30 @@ void AppendPipelineKey(std::string& key, const T& value)
     key.append(reinterpret_cast<const char*>(&value), sizeof(T));
 }
 
-/// @return The pipeline-cache key for one node. It contains every input that changes the created
-///         pipeline — shader hashes, PSODesc, attachment formats and specialization values — and no
-///         descriptor or layout state, which the heap path keeps out of the pipeline (#17).
-std::string MakePipelineKey(QueueType queueType, const std::vector<std::uint64_t>& shaderHashes, const PSODesc& pso,
+}  // namespace
+
+std::string MakePipelineKey(QueueType queueType, const std::vector<std::uint64_t>& shaderHashes,
+                            std::span<const VkShaderStageFlagBits> shaderStages, const PSODesc& pso,
                             const std::vector<VkFormat>& colorFormats, VkFormat depthFormat,
                             const std::vector<SpecializationValue>& specializationConstants)
 {
     std::string key;
     AppendPipelineKey(key, static_cast<uint32_t>(queueType));
+    // The stage layout is part of the pipeline: the same shader hash bound to a different stage, or a
+    // vertex pipeline and a mesh pipeline with the same content, must not share a cache entry.
+    AppendPipelineKey(key, static_cast<uint32_t>(shaderStages.size()));
+    for (const VkShaderStageFlagBits stage : shaderStages) AppendPipelineKey(key, static_cast<uint32_t>(stage));
     AppendPipelineKey(key, static_cast<uint32_t>(shaderHashes.size()));
     for (const std::uint64_t hash : shaderHashes) AppendPipelineKey(key, hash);
 
-    AppendPipelineKey(key, static_cast<uint32_t>(pso.vertexType));
-    AppendPipelineKey(key, static_cast<uint32_t>(pso.inputAssembly.topology));
-    AppendPipelineKey(key, static_cast<uint8_t>(pso.inputAssembly.primitiveRestart));
+    // A mesh pipeline has no vertex input stage, so these two fields are neither applied nor keyed;
+    // keeping them in the key would make two declarations that create the same pipeline miss each other.
+    if (!IsMeshPipeline(shaderStages))
+    {
+        AppendPipelineKey(key, static_cast<uint32_t>(pso.vertexType));
+        AppendPipelineKey(key, static_cast<uint32_t>(pso.inputAssembly.topology));
+        AppendPipelineKey(key, static_cast<uint8_t>(pso.inputAssembly.primitiveRestart));
+    }
     AppendPipelineKey(key, static_cast<uint32_t>(pso.rasterState.fillMode));
     AppendPipelineKey(key, static_cast<uint32_t>(pso.rasterState.cullMode));
     AppendPipelineKey(key, static_cast<uint32_t>(pso.rasterState.frontFace));
@@ -991,7 +1009,6 @@ std::string MakePipelineKey(QueueType queueType, const std::vector<std::uint64_t
     }
     return key;
 }
-}  // namespace
 
 bool RenderGraphBuilder::Impl::DescriptorKey::operator==(const DescriptorKey& other) const
 {
@@ -1565,11 +1582,12 @@ private:
 };
 }  // namespace
 
-std::optional<ShaderAssetKey> RenderGraphBuilder::Impl::LoadShaderAsset(const std::string& shaderName)
+std::optional<ShaderAssetKey> RenderGraphBuilder::Impl::LoadShaderAsset(const std::string& shaderName,
+                                                                        const ShaderReflectionValidator& validator)
 {
     const IShaderSourceProvider& source = ShaderSource();
-    if (m_services.shaderCache != nullptr) return m_services.shaderCache->LoadShader(shaderName, source);
-    return m_shaderAssetManager.LoadShader(shaderName, source);
+    if (m_services.shaderCache != nullptr) return m_services.shaderCache->LoadShader(shaderName, source, validator);
+    return m_shaderAssetManager.LoadShader(shaderName, source, validator);
 }
 
 const IShaderSourceProvider& RenderGraphBuilder::Impl::ShaderSource() const
@@ -1607,13 +1625,17 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
     std::vector<ShaderReflection> shaderReflections;
     std::vector<VkShaderModule> shaderModules;
     std::vector<std::uint64_t> shaderHashes;
+    std::array<const ShaderAsset*, MAX_SHADER_STAGES> resolvedGraphicsShaders{};
+    size_t declaredShaderIndex = 0;
     for (const auto& shaderKey : rgn.shaders)
     {
+        const size_t currentIndex = declaredShaderIndex++;
         if (shaderKey.IsValid())
         {
             const auto* shaderAsset = ResolveShaderAsset(shaderKey);
             if (shaderAsset)
             {
+                resolvedGraphicsShaders[currentIndex] = shaderAsset;
                 shaderReflections.push_back(shaderAsset->shaderReflection);
                 shaderModules.push_back(shaderAsset->shaderModule);
                 shaderHashes.push_back(HashSpirv(shaderAsset->spirv));
@@ -1636,6 +1658,29 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
             }
         }
     }
+    // Graphics pipeline stages in the canonical order derived from reflection at AddNode. The declared
+    // order of `shaderNames` is the author's; the stage each module implements is a property of the SPIR-V,
+    // so the pipeline, the cache key and the stage-aware PSODesc conversion all read this order.
+    std::vector<VkShaderModule> graphicsShaderModules;
+    std::vector<std::uint64_t> graphicsShaderHashes;
+    std::vector<VkShaderStageFlagBits> graphicsShaderStages;
+    if (rgn.queueType == QueueType::GRAPHICS && !rgn.graphicsStages.empty())
+    {
+        for (const DerivedShaderStage& derived : rgn.graphicsStages)
+        {
+            if (derived.moduleIndex >= resolvedGraphicsShaders.size() ||
+                resolvedGraphicsShaders[derived.moduleIndex] == nullptr)
+            {
+                throw std::runtime_error("Node '" + rgn.name +
+                                         "' has a derived graphics stage layout naming a shader module that was "
+                                         "not loaded.");
+            }
+            const ShaderAsset* shaderAsset = resolvedGraphicsShaders[derived.moduleIndex];
+            graphicsShaderModules.push_back(shaderAsset->shaderModule);
+            graphicsShaderHashes.push_back(HashSpirv(shaderAsset->spirv));
+            graphicsShaderStages.push_back(derived.stage);
+        }
+    }
     result.execute = rgn.execute;
     if (shaderReflections.size() > 0)
     {
@@ -1648,11 +1693,19 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
             .depthClamp = m_services.device->IsDepthClampEnabled(),
             .fillModeNonSolid = m_services.device->IsFillModeNonSolidEnabled(),
             .sampleRateShading = m_services.device->IsSampleRateShadingEnabled(),
+            .meshShader = m_services.device->IsMeshShaderEnabled(),
+            .taskShader = m_services.device->IsTaskShaderEnabled(),
         };
         if (rgn.queueType == QueueType::GRAPHICS)
         {
+            if (graphicsShaderModules.empty())
+            {
+                throw std::runtime_error("Node '" + rgn.name +
+                                         "' has graphics shaders but no derived stage layout; declare its shaders "
+                                         "through AddNode().");
+            }
             PSODescVulkanState validatedState{};
-            BuildPSODescVulkanState(rgn.psoDesc, rgn.name, validatedState, psodFeatureSupport);
+            BuildPSODescVulkanState(rgn.psoDesc, rgn.name, validatedState, psodFeatureSupport, graphicsShaderStages);
         }
 
         ShaderReflection mergedReflection = MergeShaderReflections(shaderReflections);
@@ -1818,7 +1871,29 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
         std::string pipelineKey;
         if (bCacheable)
         {
-            pipelineKey = MakePipelineKey(rgn.queueType, shaderHashes, rgn.psoDesc, colorAttachmentFormats,
+            // The stage layout is part of the key. A graphics node uses the canonical order derived from
+            // reflection; compute and RT have fixed stages for their modules.
+            std::vector<std::uint64_t> keyHashes = shaderHashes;
+            std::vector<VkShaderStageFlagBits> keyStages;
+            if (rgn.queueType == QueueType::GRAPHICS)
+            {
+                keyHashes = graphicsShaderHashes;
+                keyStages = graphicsShaderStages;
+            }
+            else if (rgn.queueType == QueueType::COMPUTE)
+            {
+                keyStages.assign(keyHashes.size(), VK_SHADER_STAGE_COMPUTE_BIT);
+            }
+            else if (rgn.queueType == QueueType::RAY_TRACING)
+            {
+                constexpr std::array<VkShaderStageFlagBits, 3> kRtStages{
+                    VK_SHADER_STAGE_RAYGEN_BIT_KHR, VK_SHADER_STAGE_MISS_BIT_KHR, VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR};
+                for (size_t i = 0; i < rtShaderModules.size() && i < kRtStages.size(); ++i)
+                {
+                    keyStages.push_back(kRtStages[i]);
+                }
+            }
+            pipelineKey = MakePipelineKey(rgn.queueType, keyHashes, keyStages, rgn.psoDesc, colorAttachmentFormats,
                                           depthAttachmentFormat, rgn.specializationConstants);
             VkPipeline cached = VK_NULL_HANDLE;
             if (pSharedPipelineCache != nullptr)
@@ -1839,8 +1914,9 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
         if (result.pipeline == VK_NULL_HANDLE && rgn.queueType == QueueType::GRAPHICS)
         {
             result.bindingPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-            result.pipeline = CreatePipelineFromPSODesc(rgn.psoDesc, m_vkDevice, shaderModules, renderingInfo,
-                                                        pSpecializationInfo, vkPipelineCache, psodFeatureSupport);
+            result.pipeline = CreatePipelineFromPSODesc(rgn.psoDesc, m_vkDevice, graphicsShaderModules, renderingInfo,
+                                                        pSpecializationInfo, vkPipelineCache, psodFeatureSupport,
+                                                        graphicsShaderStages);
         }
         else if (result.pipeline == VK_NULL_HANDLE && rgn.queueType == QueueType::COMPUTE)
         {
@@ -2376,16 +2452,31 @@ void ValidateNodeShape(const RenderGraphNodeCreateInfo& nodeCreateInfo)
     switch (nodeCreateInfo.queueType)
     {
         case QueueType::GRAPHICS:
-            // A node with no shader is a no-op used for mapping or dependency tests; when it declares a
-            // graphics pipeline it has to have exactly the vertex and fragment stages.
-            if (!nodeCreateInfo.shaderNames.empty() && nodeCreateInfo.shaderNames.size() != 2)
+            if (!nodeCreateInfo.rtShaderNames.empty())
+            {
+                throw std::runtime_error("Graphics node '" + nodeName + "' declares " +
+                                         std::to_string(nodeCreateInfo.rtShaderNames.size()) +
+                                         " ray tracing shader(s); rtShaderNames is only for RAY_TRACING nodes.");
+            }
+            // A node with no shader is a no-op used for mapping or dependency tests; a graphics pipeline
+            // takes two (vertex + fragment or mesh + fragment) or three (task + mesh + fragment) modules.
+            // The exact stage set is derived from reflection at AddNode, not from the count.
+            if (!nodeCreateInfo.shaderNames.empty() && nodeCreateInfo.shaderNames.size() != 2 &&
+                nodeCreateInfo.shaderNames.size() != 3)
             {
                 throw std::runtime_error(
                     "Graphics node '" + nodeName + "' declares " + std::to_string(nodeCreateInfo.shaderNames.size()) +
-                    " shader(s); a graphics pipeline needs exactly a vertex and a fragment stage.");
+                    " shader(s); a graphics pipeline takes 2 shaders (vertex + fragment, or mesh + fragment) or 3 "
+                    "(task + mesh + fragment).");
             }
             break;
         case QueueType::COMPUTE:
+            if (!nodeCreateInfo.rtShaderNames.empty())
+            {
+                throw std::runtime_error("Compute node '" + nodeName + "' declares " +
+                                         std::to_string(nodeCreateInfo.rtShaderNames.size()) +
+                                         " ray tracing shader(s); rtShaderNames is only for RAY_TRACING nodes.");
+            }
             if (!nodeCreateInfo.shaderNames.empty() && nodeCreateInfo.shaderNames.size() != 1)
             {
                 throw std::runtime_error("Compute node '" + nodeName + "' declares " +
@@ -2407,6 +2498,13 @@ void ValidateNodeShape(const RenderGraphNodeCreateInfo& nodeCreateInfo)
             break;
         }
         case QueueType::RAY_TRACING:
+            if (!nodeCreateInfo.shaderNames.empty())
+            {
+                throw std::runtime_error("Ray tracing node '" + nodeName + "' declares " +
+                                         std::to_string(nodeCreateInfo.shaderNames.size()) +
+                                         " shader(s) in shaderNames; use rtShaderNames for ray tracing stages.");
+            }
+            break;
         case QueueType::COUNT:
             break;
     }
@@ -2547,10 +2645,36 @@ void RenderGraphBuilder::Impl::AddNode(const RenderGraphNodeCreateInfo& nodeCrea
     {
         throw std::runtime_error("Node '" + nodeName + "' declares more shaders than MAX_SHADER_STAGES.");
     }
+    // A mesh or task module created while its feature is disabled fails in the validation layer inside
+    // vkCreateShaderModule, before AddNode or Build can name the node. Validate the reflected stage before
+    // the module is created, so the graph reports its own error instead of aborting.
+    const auto shaderStageValidator = [this, &nodeName](std::string shaderName) -> ShaderReflectionValidator
+    {
+        return [this, &nodeName, shaderName = std::move(shaderName)](const ShaderReflection& reflection)
+        {
+            for (const ShaderReflection::EntryPoint& entryPoint : reflection.entryPoints)
+            {
+                if (entryPoint.stage == VK_SHADER_STAGE_MESH_BIT_EXT && !m_services.device->IsMeshShaderEnabled())
+                {
+                    throw std::runtime_error("Node '" + nodeName + "': shader '" + shaderName +
+                                             "' declares the mesh shader stage (entry point '" + entryPoint.name +
+                                             "'), which requires the VK_EXT_mesh_shader meshShader feature; this "
+                                             "device did not enable it.");
+                }
+                if (entryPoint.stage == VK_SHADER_STAGE_TASK_BIT_EXT && !m_services.device->IsTaskShaderEnabled())
+                {
+                    throw std::runtime_error("Node '" + nodeName + "': shader '" + shaderName +
+                                             "' declares the task shader stage (entry point '" + entryPoint.name +
+                                             "'), which requires the VK_EXT_mesh_shader taskShader feature; this "
+                                             "device did not enable it.");
+                }
+            }
+        };
+    };
     int shaderIdx = 0;
     for (const auto& shaderName : nodeCreateInfo.shaderNames)
     {
-        auto key = LoadShaderAsset(shaderName);
+        auto key = LoadShaderAsset(shaderName, shaderStageValidator(shaderName));
         if (!key)
         {
             // Skipping the stage here produced a pipeline compiled without it, which failed much later
@@ -2570,13 +2694,69 @@ void RenderGraphBuilder::Impl::AddNode(const RenderGraphNodeCreateInfo& nodeCrea
     }
     for (size_t i = 0; i < nodeCreateInfo.rtShaderNames.size(); ++i)
     {
-        auto key = LoadShaderAsset(nodeCreateInfo.rtShaderNames[i]);
+        const std::string& shaderName = nodeCreateInfo.rtShaderNames[i];
+        auto key = LoadShaderAsset(shaderName, shaderStageValidator(shaderName));
         if (!key)
         {
             throw std::runtime_error("Ray tracing node '" + nodeName + "' declares shader '" +
                                      nodeCreateInfo.rtShaderNames[i] + "', which could not be loaded.");
         }
         rgn.rtShaders[i] = key.value();
+    }
+
+    // Derive a graphics node's stage layout from the loaded shaders' reflection. The stage each module
+    // implements is a property of the SPIR-V rather than its position in `shaderNames`, so this is where
+    // the vertex/mesh layout is decided and malformed sets are rejected: duplicate stages, vertex mixed
+    // with mesh, a missing fragment, a task stage without a mesh stage, and non-graphics stages.
+    if (nodeCreateInfo.queueType == QueueType::GRAPHICS && !nodeCreateInfo.shaderNames.empty())
+    {
+        std::vector<ShaderReflection> reflections;
+        reflections.reserve(nodeCreateInfo.shaderNames.size());
+        for (size_t i = 0; i < nodeCreateInfo.shaderNames.size(); ++i)
+        {
+            const ShaderAsset* shaderAsset = ResolveShaderAsset(rgn.shaders[i]);
+            if (shaderAsset == nullptr)
+            {
+                throw std::runtime_error("Node '" + nodeName + "' declares shader '" + nodeCreateInfo.shaderNames[i] +
+                                         "', which could not be loaded.");
+            }
+            reflections.push_back(shaderAsset->shaderReflection);
+        }
+        rgn.graphicsStages = DeriveGraphicsShaderStages(reflections, nodeCreateInfo.shaderNames, nodeName);
+
+        std::vector<VkShaderStageFlagBits> stages;
+        stages.reserve(rgn.graphicsStages.size());
+        for (const DerivedShaderStage& derived : rgn.graphicsStages) stages.push_back(derived.stage);
+
+        // A cache hit returns a module that was created before this call's validator ran, so the derived
+        // layout is checked against the device here too. The error names the same feature as the
+        // pipeline-state conversion, which a direct caller or a later Build reaches.
+        if (IsMeshPipeline(stages))
+        {
+            if (!m_services.device->IsMeshShaderEnabled())
+            {
+                throw std::runtime_error("Node '" + nodeName +
+                                         "' uses a mesh shader stage, which requires the VK_EXT_mesh_shader meshShader "
+                                         "feature; this device did not enable it.");
+            }
+            if (std::find(stages.begin(), stages.end(), VK_SHADER_STAGE_TASK_BIT_EXT) != stages.end() &&
+                !m_services.device->IsTaskShaderEnabled())
+            {
+                throw std::runtime_error("Node '" + nodeName +
+                                         "' uses a task shader stage, which requires the VK_EXT_mesh_shader taskShader "
+                                         "feature; this device did not enable it.");
+            }
+            // A mesh pipeline has no vertex input stage; vertex/index buffer roles would produce barriers for
+            // a stage that never runs. Mesh shaders read geometry through a storage buffer or a buffer address.
+            for (const ResourceUse& use : nodeCreateInfo.resourceUses)
+            {
+                if (use.usage != ResourceUsage::VERTEX_BUFFER && use.usage != ResourceUsage::INDEX_BUFFER) continue;
+                throw std::runtime_error("Node '" + nodeName + "' is a mesh pipeline and declares resource '" +
+                                         use.handle + "' as " + NameOf(use.usage) +
+                                         "; a mesh pipeline has no vertex input stage, so mesh shaders read their data "
+                                         "through STORAGE_BUFFER (or buffer device addresses).");
+            }
+        }
     }
 
     // Resolve resource uses

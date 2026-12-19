@@ -31,7 +31,8 @@ std::optional<ShaderAssetKey> ShaderCache::LoadShader(const std::string& shaderN
 }
 
 std::optional<ShaderAssetKey> ShaderCache::LoadShader(const std::string& shaderName,
-                                                      const IShaderSourceProvider& source)
+                                                      const IShaderSourceProvider& source,
+                                                      const ShaderReflectionValidator& validator)
 {
     std::optional<std::vector<uint32_t>> loaded = source.LoadShader(shaderName);
     if (!loaded.has_value() || loaded->empty()) return std::nullopt;
@@ -42,6 +43,7 @@ std::optional<ShaderAssetKey> ShaderCache::LoadShader(const std::string& shaderN
 
     // Reflection first: if it throws, no module has been created that would leak.
     Muyo::ShaderReflection reflection = Muyo::FetchShaderReflection(spirv);
+    if (validator) validator(reflection);
 
     VkShaderModuleCreateInfo createInfo{};
     createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;

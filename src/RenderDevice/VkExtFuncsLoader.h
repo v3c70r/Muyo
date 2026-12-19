@@ -42,6 +42,10 @@ public:
     ///< Resolves `vkCmdPipelineBarrier2KHR` (`VK_KHR_synchronization2`, core in Vulkan 1.3).
     static PFN_vkCmdDrawMeshTasksEXT vkCmdDrawMeshTasksEXT;
     ///< Resolves `vkCmdDrawMeshTasksEXT` (`VK_EXT_mesh_shader`).
+    static PFN_vkCmdDrawMeshTasksIndirectEXT vkCmdDrawMeshTasksIndirectEXT;
+    ///< Resolves `vkCmdDrawMeshTasksIndirectEXT` (`VK_EXT_mesh_shader`).
+    static PFN_vkCmdDrawMeshTasksIndirectCountEXT vkCmdDrawMeshTasksIndirectCountEXT;
+    ///< Resolves `vkCmdDrawMeshTasksIndirectCountEXT` (`VK_EXT_mesh_shader`).
 
     // VK_EXT_descriptor_heap. The physical-device query is instance-level; the rest are device-level.
     static PFN_vkGetPhysicalDeviceDescriptorSizeEXT vkGetPhysicalDeviceDescriptorSizeEXT;
