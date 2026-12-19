@@ -692,7 +692,7 @@ stays, the `pipelineLayout` argument and `vkCmdPushConstants` call go. That file
 
 | Slice | Scope | Gate |
 | --- | --- | --- |
-| **B0 — probe** | Device features and heap properties; the committed `docs/DescriptorHeap-Probes/` probes; one compute and one graphics draw through a null-layout pipeline, host-defined push data and direct heap access; one RT pipeline with the heap flag; an AS direct/mapping decision; readback. | The same `.heap.spv` runs on RADV REMBRANDT, the RTX 3090 **and** a llvmpipe whose Mesa exposes `VK_EXT_descriptor_heap` + `shaderUntypedPointers`; the probes validate and contain `OpConstantSizeOfEXT`/`ArrayStrideIdEXT`; **no positive `.heap.spv` contains a `Binding` decoration**, while the module-scope control does; descriptor sizes/alignments, `maxPushDataSize`, max heap sizes, reserved ranges, RT acceptance and `VK_KHR_unified_image_layouts` are recorded. The device line records driver, Mesa and loader versions plus heap/untyped support; absence is recorded, not counted as green. This is the go/no-go. |
+| **B0 — probe** | Device features and heap properties; the committed `docs/DescriptorHeap-Probes/` probes; one compute and one graphics draw through a null-layout pipeline, host-defined push data and direct heap access; one RT pipeline with the heap flag; an AS direct/mapping decision; readback. | The same `.heap.spv` runs on RADV REMBRANDT, the RTX 3090 **and** a llvmpipe whose Mesa exposes `VK_EXT_descriptor_heap` + `shaderUntypedPointers` (B0 landed with those rows; under the 2026-12-18 acceptance matrix NVIDIA is relaxed and RADV RDNA2/RDNA3/RDNA4 are the current hardware rows — see §16); the probes validate and contain `OpConstantSizeOfEXT`/`ArrayStrideIdEXT`; **no positive `.heap.spv` contains a `Binding` decoration**, while the module-scope control does; descriptor sizes/alignments, `maxPushDataSize`, max heap sizes, reserved ranges, RT acceptance and `VK_KHR_unified_image_layouts` are recorded. The device line records driver, Mesa and loader versions plus heap/untyped support; absence is recorded, not counted as green. This is the go/no-go. |
 | **B1a — heap service** | `DescriptorHeapService` with image/texel and buffer/AS regions, per-region caches, debug slot generations; optional root-memory ring; bind once; device layer 1.4 features and function pointers. | A test writes image, texel-buffer, buffer, AS and sampler descriptors with queried sizes/alignments, reads them through host-defined push data, and creates no descriptor set or pipeline layout. AS direct access is either proven or routed to the mapping path. |
 | **B1b — graph bind** | Generic `PushData` + optional `AllocateRoot`; `GetHeapIndex`/`WriteRootIndex` resource-index resolver; host-defined root ABI; separate `.heap.slang` sources; named rejection of input attachments/YCbCr until mapping; delete `DescriptorSetCache`, set/pool/layout creation, `VkPipelineLayout` and graph push-constant plumbing from `src/RenderGraph/`. | Existing graph suite green in Debug and Release; `grep` for `vkCreateDescriptorSetLayout`, `vkAllocateDescriptorSets`, `vkCreatePipelineLayout`, `vkCmdPushConstants` in `src/RenderGraph/` is empty; no `GraphRoot`, `rootSlot` or `SetRoot*` in `src/RenderGraph/`; a node queries a heap index, writes its own root, and records `PushData`. |
 | **B2 — frame build** | Per-frame `Build()` with pipeline/resource/descriptor caches; optional per-slot root arena and transient arenas; `inFlightCount > 1`. | Resize and swapchain rotation with a build per frame; #209 regression test fails before the fix; #40's overlap test. |
@@ -806,6 +806,14 @@ commands contain.
 11. **Acceleration-structure sizing is unproven.** Slang's 8-byte AS heap representation may not match
     the implementation's `bufferDescriptorSize`/`bufferDescriptorAlignment`. B0 must test a real TLAS;
     if it does not match, AS uses mappings or is rejected, not packed at 8 bytes.
+12. **Structured-buffer reads through the heap diverge on NVIDIA.** On RTX 3090 driver 595.99.02,
+    `StructuredBuffer` reads of array-typed struct members return garbage (#262) and a non-zero-offset
+    member read is suspected to drop its offset (#233; the mechanism is unconfirmed, and the confirmed
+    part is value-dependent frustum-plane divergence). RADV RDNA2 reads the same shapes byte-exactly in
+    the M3 probe (#407; see §16). NVIDIA is relaxed and outside current acceptance; #233/#262 stay open
+    and root-cause work reopens only if an NVIDIA row returns to the matrix. The renderer's `7c1be21`
+    flattening workaround stays until then; this is a temporary driver-gated restriction, not a "no
+    arrays in shader structs" contract.
 
 ## 16. Evidence collected for this draft
 
@@ -820,6 +828,8 @@ source <vulkansdk>/setup-env.sh
 # heap_function_local: extensions=SPV_KHR_untyped_pointers,SPV_EXT_descriptor_heap,... bindings=0
 # heap_texture:        extensions=SPV_KHR_untyped_pointers,SPV_EXT_descriptor_heap bindings=0
 # root_pointer:        extensions=SPV_KHR_physical_storage_buffer,...,SPV_EXT_descriptor_heap bindings=0
+# heap_structured:     extensions=SPV_KHR_untyped_pointers,SPV_EXT_descriptor_heap,... bindings=0;
+#                      member offsets 0/16/20/24/48/60/64/128/320/416/428/432/444 pinned
 # heap_global_negative: extensions=SPV_KHR_storage_buffer_storage_class bindings=2
 # descriptor-heap probes: OK
 ```
@@ -839,12 +849,64 @@ positive probes must have no `Binding` decoration. The migration examples are fu
   `shaderUntypedPointers`. This is the important negative: a lavapipe CI run is a heap gate only when the
   runner's Mesa exposes both. The `[test device]` line must record driver, Mesa, loader and the two
   feature bits; absence is recorded, not green.
-- **RADV REMBRANDT, driver/API 1.4.354:** `descriptorHeap = true`, `shaderUntypedPointers = true`,
-  sampler/image/buffer sizes 16/64/16, `maxPushDataSize = 0x100`, `maxResourceHeapSize = UINT64_MAX`,
-  ray tracing present, `VK_KHR_unified_image_layouts` absent.
-- **RTX 3090:** `VK_EXT_descriptor_heap` revision 1 and `shaderUntypedPointers = true` at enumeration
-  level; the render path is B0, not claimed here.
+- **RADV REMBRANDT (RDNA2), Mesa 26.3.1 / Vulkan 1.4.363 (qgu-z13; B0 originally recorded Mesa
+  1.4.354):** `descriptorHeap = true`, `shaderUntypedPointers = true`, sampler/image/buffer/AS sizes
+  16/64/16/16, `maxPushDataSize = 0x100`, `maxResourceHeapSize = UINT64_MAX`, ray tracing present,
+  `VK_KHR_unified_image_layouts` absent.
+- **RTX 3090 (Linux, NVIDIA driver 595.99.02 / Vulkan 1.4.329):** `VK_EXT_descriptor_heap` revision 1 and
+  `shaderUntypedPointers = true` at enumeration level; the B0 render path was exercised there. It is
+  **relaxed and outside current acceptance** (2026-12-18 matrix). Structured-buffer heap reads of
+  array-typed struct members return garbage (#262) and non-zero-offset member reads are suspected to drop
+  their offset (#233; unconfirmed mechanism); see the M3 subsection below. #233/#262 stay open and
+  root-cause work reopens only if an NVIDIA row returns to the matrix.
 - **AMDVLK 1.4.313:** no `VK_EXT_descriptor_heap`, no `VK_KHR_unified_image_layouts`.
+
+**M3 structured-buffer probe and the NVIDIA divergence (2026-12-19, #407).** The byte-exact probe source is
+`docs/DescriptorHeap-Probes/heap_structured.slang`; its words are embedded in
+`src/tests/HeapStructuredProbeShaders.h`, and `rg_tests` runs it as `"Descriptor heap: a structured-buffer
+heap read is byte-exact for nested arrays and non-zero offsets"` (`[DescriptorHeap][StructuredProbe]`). It
+reads three `ProbeRecord` elements through actual descriptor-heap descriptors and writes all 183 words (61
+per element) to a heap-bound output buffer; the host compares them with the uploaded bytes. The record has a
+vector at 0, scalars at 16/20, array-typed members at 24/48/320/416/432, a matrix at 64 (column-major bytes
+like glm; SPIR-V `RowMajor`/`MatrixStride 16`) and 192 bytes of unread sentinel padding at 128..320; stride
+448. The shader uses function-local `.Handle()` calls only and has no `Binding`/`DescriptorSet` decorations.
+
+- **RADV RDNA2 (`qgu-z13`, RADV Mesa 26.3.1, Vulkan 1.4.363, SDK/VVL 1.4.363, Slang 2026.17), 2026-12-19:**
+  `rg_tests "[StructuredProbe]"` passes 1 case / 10 assertions; `[heap structured probe]` reports `3 records x
+  61 words matched the uploaded bytes exactly (record stride 448; ...)`. Device line: `AMD Radeon Graphics
+  (RADV REMBRANDT) ... driver=radv Mesa 26.3.1 - kisak-mesa PPA, loader=1.4.363 ... heap:
+  descriptorHeap=supported (enabled)`.
+- **RADV RDNA3 (`qgu-mini-builder`, Radeon 740M / RADV PHOENIX2, Mesa 26.3.1, Vulkan 1.4.363, SDK/VVL 1.4.363),
+  2026-12-19:** `rg_tests "[StructuredProbe]"` passes 1 case / 10 assertions with the same `3 records x 61
+  words` line; device line: `AMD Radeon 740M Graphics (RADV PHOENIX2) ... driver=radv Mesa 26.3.1 - kisak-mesa
+  PPA, loader=1.4.363 ... heap: descriptorHeap=supported (enabled)`.
+- **RADV RDNA4 GPU0 (`qgu-big-brain`, Radeon AI PRO R9700 / RADV GFX1201, system Mesa 26.3.2, Vulkan 1.4.363,
+  SDK/VVL 1.4.363, `DRI_PRIME=pci-0000_03_00_0!`; GPU1 untouched), 2026-12-19:** `rg_tests "[StructuredProbe]"`
+  passes 1 case / 10 assertions with the same `3 records x 61 words` line; device line: `AMD Radeon AI PRO
+  R9700 (RADV GFX1201) ... driver=radv Mesa 26.3.2 - kisak-mesa PPA, loader=1.4.363 ... heap:
+  descriptorHeap=supported (enabled)`.
+- **llvmpipe (`LLVM 21.1.8, 256 bits`, Mesa 26.3.1, single queue family), 2026-12-19:** the same case passes
+  183/183 words (1 case / 10 assertions), validation clean. This is correctness/validation coverage only, not
+  hardware evidence for a driver.
+- **NVIDIA RTX 3090 (Linux, driver 595.99.02, Vulkan 1.4.329; #233 also records 620.70.10 as the then-current
+  3090 driver, not re-measured for #407):** confirmed #262 — `materials[0].textureIds[2]` returned `65504`
+  instead of `2`, and `PerObjData::vAABBMin[0]` returned `1.0` (a word from offset 64) instead of 0;
+  scalar/vector/matrix members, top-level runtime arrays and element-stride indexing read correctly. #233's
+  non-zero-offset drop (the frustum planes at byte 320) is **suspected**, not SASS-confirmed; the confirmed
+  part is value-dependent far-plane divergence (3.6/4.0/4.5/5.8 on NVIDIA vs monotonic RADV, GPU-AV clean).
+  The SPIR-V was well-formed and RADV reads correctly, so the corruption enters between valid SPIR-V and
+  execution on NVIDIA. No NVIDIA row is in the current matrix; #233/#262 stay open.
+- **Workarounds in `muyo-renderer` at `7c1be21` (kept until NVIDIA rows return):**
+  `shaders/GBuffer.frag.heap.slang:9–12` and `shaders/shared/RenderGraph/GBuffer.h` flatten the material data
+  into a scalar-only `GBufferMaterial` plus a `submeshMaterials` index buffer; `src/app/ScenePushData.h:44–48`
+  and `src/PerObjResourceManager.h:23–28` mirror that host-side; `shaders/prepareDrawCmdBuffer.comp.heap.slang:70–81`
+  reads `PerViewData` planes as a `StructuredBuffer<float>` slice at element 80 (byte 320), and `:87–92` still
+  reads `PerObjData::vAABBMin/Max` with `TODO(#262)`; `src/tests/RenderGraphBuilderTest.cpp:3691–3697` relaxes
+  scenario 3's far plane to 4.0 for NVIDIA. A removal issue for these workarounds is a follow-up to #407; the
+  workaround is temporary and not a layout contract.
+- **Reopen condition:** root-cause work resumes only if an NVIDIA row returns to the accepted matrix and the
+  `[StructuredProbe]` case fails there; run it on the driver under test and record the `[test device]` line and
+  the word mismatches. #233/#262/#223/#238 and renderer #18 remain open outside current acceptance.
 
 **Quoted VUIDs.** `VkRayTracingPipelineCreateInfoKHR-flags-11311`,
 `vkCmdTraceRaysKHR-None-11308/11309/11376`, and `vkWriteSamplerDescriptorsEXT-pSamplers-11204` /
@@ -887,7 +949,7 @@ emitted capabilities.
 6. **Unified image layouts**: RADV 1.4.354 on this RDNA2 box does **not** expose
    `VK_KHR_unified_image_layouts`; newer llvmpipe Mesa builds do, older ones do not. B1's `GENERAL`
    policy already removes layout transitions, so B3 is optional cleanup when the driver exposes it, not a
-   B1 dependency. The RTX 3090 driver is recorded in B0.
+   B1 dependency. The RTX 3090 driver and its structured-buffer divergence are recorded in §16.
 7. **Opaque bindless declarations.** The first implementation requires a resource use per accessed
    resource and keeps the root representation out of it. Is a host-facing resource-group/scoped-bindless
    API needed before a GPU-driven pass declares hundreds of resources? If so, it must define the

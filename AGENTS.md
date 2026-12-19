@@ -253,11 +253,13 @@ cover, and the job writes them into the run summary on every build:
 transfer and no dedicated compute queue is exercised; the suite takes the single-queue path. The
 `[test device]` line says so on every run.
   - **Driver-specific behaviour.** A software device passing is not evidence about a driver.
-  - **Descriptor heap.** The `[DescriptorHeap]` cases moved to `muyo-renderer` with the renderer suite
-(#318), and that repository has no CI yet ([v3c70r/muyo-renderer#4](https://github.com/v3c70r/muyo-renderer/issues/4)).
-This workflow exercises no heap path at all, so a runner's Mesa extensions no longer change what runs
-here. The B0 hardware matrix (RADV, RTX 3090, and a qualifying llvmpipe) remains the evidence for the
-heap path, reproducible through the renderer's suite.
+  - **Descriptor heap.** The in-tree device heap cases live in `rg_tests` (#321), including the M3 byte-exact
+structured-buffer probe (`[DescriptorHeap][StructuredProbe]`); a lavapipe runner exercises them only when
+its Mesa exposes `VK_EXT_descriptor_heap` + `shaderUntypedPointers`, and the device line records whether it
+did. Driver behaviour stays with the hardware rows — RADV RDNA2/RDNA3/RDNA4 under the 2026-12-18 matrix;
+NVIDIA is relaxed and outside current acceptance (see section 8) — and the B0 heap probes remain in
+`muyo-renderer`'s suite (no CI there yet,
+[v3c70r/muyo-renderer#4](https://github.com/v3c70r/muyo-renderer/issues/4)).
 
 Those three stay with the development machine and the review machine. **A green check is not a substitute
 for the hardware run in section 6**, and it never was: a clean run is evidence about a *code and
@@ -749,6 +751,25 @@ been reproduced on the merged content **by a reviewer on a different host**.
   implementation with non-zero reserved ranges (`minResourceHeapReservedRange = 96768`,
   `minSamplerHeapReservedRange = 512`) and finite heap maxima (32 MiB resource, 128 KiB sampler);
   size a heap as descriptor budget + reserved range and check the maximum before allocating.
+- **Heap structured-buffer reads are driver-divergent on NVIDIA; RADV RDNA2 is byte-exact.** The M3
+  probe (`docs/DescriptorHeap-Probes/heap_structured.slang`, embedded in
+  `src/tests/HeapStructuredProbeShaders.h`, run by `rg_tests "[StructuredProbe]"`) reads a struct through
+  real heap descriptors — vector at 0, scalars at 16/20, array-typed members at 24/48/320/416/432, matrix
+  at 64 (column-major bytes like glm), three elements with stride 448 — and compares every read word with
+  the uploaded bytes. Measured on RADV REMBRANDT (Mesa 26.3.1, Vulkan 1.4.363, SDK Slang 2026.17), RADV RDNA3
+  (`qgu-mini-builder`, Radeon 740M / RADV PHOENIX2, Mesa 26.3.1), RADV RDNA4 GPU0 (`qgu-big-brain`, Radeon AI
+  PRO R9700 / RADV GFX1201, system Mesa 26.3.2, `DRI_PRIME=pci-0000_03_00_0!`; GPU1 untouched) and llvmpipe
+  (Mesa 26.3.1, LLVM 21.1.8): 183/183 words exact, 1 case / 10 assertions each. On RTX 3090,
+  NVIDIA driver 595.99.02 (Vulkan 1.4.329) returns garbage for array-typed struct members (#262:
+  `materials[0].textureIds[2]` read `65504` instead of `2`, `PerObjData::vAABBMin[0]` read `1.0` from the
+  wrong word) and may drop a non-zero offset (#233, suspected; the confirmed part is value-dependent
+  frustum-plane divergence 3.6/4.0/4.5/5.8 on NVIDIA vs monotonic RADV). #233 also notes 620.70.10 as the
+  then-current 3090 driver, not re-measured for this probe. The mechanism is on the driver/compiler side and
+  unconfirmed; #233/#262 stay open. The `muyo-renderer` workarounds at `7c1be21`
+  (`GBuffer.frag.heap.slang` flattening; culling reading `PerViewData` as a `StructuredBuffer<float>` slice
+  and keeping `TODO(#262)` on `vAABBMin/Max`) stay until NVIDIA rows return; a removal issue is a follow-up
+  to #407. Do not turn this into a permanent "no arrays in shader structs" contract; reopen root-cause work
+  only if an NVIDIA row returns to the accepted matrix.
 - **AMDVLK ships an *implicit* layer that replaces device enumeration, not just adds a driver.** With
   `VK_LAYER_AMD_switchable_graphics_64` active (its manifest is in `/etc/vulkan/implicit_layer.d/`, so the
   loader enables it for every application), `vulkaninfo` and every app see **only AMDVLK's device** — RADV

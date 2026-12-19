@@ -228,9 +228,11 @@ renderer-local bypasses would leave the graph's barriers and pipeline cache blin
   with the first depth consumer.
 - **M9** ([#401](https://github.com/v3c70r/Muyo/issues/401)): the written binding matrix / heap-floor decision,
   which the plan depends on and which costs only paperwork.
-- **M3** ([#407](https://github.com/v3c70r/Muyo/issues/407)): a RADV byte-exact heap probe and the documented
-  NVIDIA divergence; off the critical path on the current matrix, but it covers the data shape the culling
-  pass uses.
+- **M3** ([#407](https://github.com/v3c70r/Muyo/issues/407)): the RADV byte-exact heap probe landed in Muyo
+  (`rg_tests "[StructuredProbe]"`; RADV RDNA2/RDNA3/RDNA4 and llvmpipe measured 183/183 words) and the NVIDIA divergence is recorded
+  in [AGENTS.md](../AGENTS.md) §8 and
+  [DescriptorHeap-Bindless-Design.md](DescriptorHeap-Bindless-Design.md) §16; off the critical path on the
+  current matrix, but it covers the data shape the culling pass uses.
 - **M12a** ([#404](https://github.com/v3c70r/Muyo/issues/404)): fix the hard-coded mip 0/layer 0 image barriers
   and the multi-layer view/multi-mip attachment handling before KTX2/mip textures are sampled.
 - Ray-query support is a later Muyo slice (**M4** [#398](https://github.com/v3c70r/Muyo/issues/398), **M5**
@@ -415,9 +417,17 @@ pipelines; triangle hit, `t=2.00`, 0 validation errors/warnings); RT-pipeline `T
 | **RDNA4** — `qgu-big-brain` | 2× AMD Radeon AI PRO R9700 (RDNA4, `1002:7551`, gfx1201, 32 GiB each); RADV/Mesa 26.3.2 reports `AMD Radeon AI PRO R9700 (RADV GFX1201)`. GPU0 `0000:03:00.0` (ASRock `5413`, `renderD129`/`card2`) used; GPU1 `0000:83:00.0` busy (~34 GB VRAM) and untouched; ASPEED display GPU. 32 cores, 125 GiB RAM, PCIe 5.0 ×16 | **System RADV Mesa 26.3.2** + SDK/loader/VVL 1.4.363 under `~/local/vulkansdk-1.4.363`; X11 + Wayland GLFW build verified (needs `libxkbcommon-dev`, supplied user-space); system loader 1.3.275 is bypassed by the SDK loader env. Root still needed for SDK/VVL system-wide install and `libxkbcommon-dev` | Heap 16/32/16/16, AS=16; mesh, RT; coop matrix 20 sets; D24S8 unsupported; no transfer-only family; BDA probes pass. Muyo `tests` 1012/95; `rg_tests` 49+2/656, 50+1/657. Separate first-slice snapshot rebuilt + full tests in **Debug and Release**: default **141 (140+1)/39851, RT 147 (142+5)/39863** each, 5 RT skips on AS=16; `muyo_assetc` validates all four core packages. Perf sanity: ~611 GB/s copy, ~19.6 TFLOP/s simple FMA. | **Preferred performance host**; correctness/validation row; GPU0 only |
 | **RDNA2 Windows / AMD** | RX 6000 | Windows / AMD driver | Untested; pending AMD Windows driver capability (heap availability on RX 6000 is the open question). Not permanently unsupported; no fallback tier approved now. | Pending — not a current gate |
 | **RDNA3.5** | Ryzen AI / Radeon 800M-class | Linux/RADV, Windows/AMD | No hardware or driver evidence. | Not in matrix |
-| **NVIDIA RTX 30/40/50** | RTX 3060 (Windows), RTX 3090 (Linux), later cards | NVIDIA drivers | Relaxed and outside current acceptance. #233/#262 (structured-buffer reads), #223/#238 and renderer #18 (heap RT) stay open for later driver work; no current hardware rows. | Out of matrix |
+| **NVIDIA RTX 30/40/50** | RTX 3060 (Windows), RTX 3090 (Linux), later cards | NVIDIA driver 595.99.02 (Vulkan 1.4.329, confirmed); #233 also records 620.70.10 as the then-current 3090 driver, not re-measured for M3; Slang 2026.17 | Relaxed and outside current acceptance. Confirmed on RTX 3090: heap `StructuredBuffer` reads of array-typed struct members return garbage (#262; `materials[0].textureIds[2]` read 65504 instead of 2, `PerObjData::vAABBMin[0]` read 1.0 from the wrong word); non-zero-offset member reads are suspected to drop their offset (#233; unconfirmed mechanism, confirmed part is value-dependent frustum-plane divergence 3.6/4.0/4.5/5.8 vs monotonic RADV). Scalar/vector/matrix members, top-level runtime arrays and element-stride indexing read correctly per #262. Workarounds in muyo-renderer at `7c1be21`: GBUFFER flattened to scalar-only buffers, culling reads `PerViewData` as a `StructuredBuffer<float>` slice and keeps `TODO(#262)` on `PerObjData::vAABBMin/Max`, test scenario 3 far plane relaxed to 4.0. Reopen only if an NVIDIA row returns to the matrix; #233/#262/#223/#238 and renderer #18 stay open. | Out of matrix |
 | **AMDVLK** | Local AMDVLK 2025.Q2.1 | Linux | Lacks `VK_EXT_descriptor_heap` and untyped pointers; excluded by the heap floor; local `rg_tests` 27 passed / 24 skipped. | Excluded |
 | **llvmpipe** | Mesa 26.3.1 | Linux | Correctness/validation only; heap support depends on the Mesa version; never hardware or performance evidence. | Validation only |
+
+**M3 structured-buffer probe (#407, 2026-12-19).** The byte-exact heap probe described in
+[DescriptorHeap-Bindless-Design.md](DescriptorHeap-Bindless-Design.md) §16 (`rg_tests` case
+`[DescriptorHeap][StructuredProbe]`) passed on RDNA2 (`qgu-z13`, RADV Mesa 26.3.1), RDNA3 (`qgu-mini-builder`,
+Radeon 740M / RADV PHOENIX2, Mesa 26.3.1) and RDNA4 GPU0 (`qgu-big-brain`, Radeon AI PRO R9700 / RADV GFX1201,
+system Mesa 26.3.2): 183/183 words matched the uploaded bytes across three elements, 1 case / 10 assertions;
+llvmpipe (Mesa 26.3.1) passed the same 183/183 as validation coverage. The current Muyo counts in the table
+above are the 2026-12-18 baseline and change with the M3 PR.
 
 **RDNA4 system-stack setup, GPU selection and verification (2026-12-18 evening).** System Mesa is now 26.3.2
 (`/usr/share/vulkan/icd.d/radeon_icd.json`); the SDK loader/VVL 1.4.363 remains under

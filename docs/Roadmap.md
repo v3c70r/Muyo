@@ -239,7 +239,7 @@ It is a **track**, not a phase; it ran inside P1, gated the final `#20` port, an
 
 | Slice | What it settles | Gate |
 | --- | --- | --- |
-| B0 (#213) | Device features, heap properties, function pointers, standalone probe, AS/RT decision | Same `.heap.spv` on RADV, RTX 3090 and a qualifying llvmpipe; no `Binding`; heaps/descriptors/push data work |
+| B0 (#213) | Device features, heap properties, function pointers, standalone probe, AS/RT decision | Same `.heap.spv` on RADV, RTX 3090 and a qualifying llvmpipe; no `Binding`; heaps/descriptors/push data work (B0 landed with those rows; the 2026-12-18 matrix relaxes NVIDIA and uses RADV RDNA2/RDNA3/RDNA4) |
 | B1a | `DescriptorHeapService`, typed regions, static + per-execution rings, sampler lifecycle | Descriptors read through host push data with no descriptor set/layout/pipeline layout |
 | B1b | Graph bind: `PushData`, heap index resolver, null-layout pipelines, remove descriptor-set code | Graph suite green; no descriptor-set/pipeline-layout calls in `src/RenderGraph/`; UI renders |
 | B2 | Per-frame build, descriptor/root rings, in-flight above 1, #17/#209/#40/#83 | **Met** — resize/swapchain build per frame; #209/#17 landed; #40's overlap test and #83's per-execution bindings closed; #20/#51 landed afterwards |
@@ -251,6 +251,19 @@ the port is complete; the #111 UI pass remains accepted double-conversion debt. 
 (the graph no longer has descriptor sets to retain). #16 and #12 remain closed; their remaining work
 belonged to B2/B3, not to a reopened issue. GPU-driven execution, DGC, meshlets and work graphs remain
 host concerns: no G track.
+
+**M3 reduced (#407) closed the RADV evidence gap and recorded the NVIDIA divergence.** The byte-exact
+structured-buffer probe (`docs/DescriptorHeap-Probes/heap_structured.slang` → `src/tests/HeapStructuredProbeShaders.h`,
+run by `rg_tests "[StructuredProbe]"`) reads scalar/vector/matrix members and array-typed members at offsets
+0/16/20/24/48/60/64/320/416/432 across three elements through actual heap descriptors; RADV RDNA2, RDNA3 and
+RDNA4 GPU0 matched 183/183 words against the uploaded bytes (2026-12-19, Mesa 26.3.1/26.3.2), as did llvmpipe
+(validation coverage). On RTX 3090, driver 595.99.02 returns
+garbage for array-typed struct members (#262) and may drop non-zero offsets (#233, suspected); the
+`muyo-renderer` workarounds at `7c1be21` stay until NVIDIA rows return, with a removal issue a follow-up to
+#407 (filed as [muyo-renderer#39](https://github.com/v3c70r/muyo-renderer/issues/39)). #233/#262 remain open
+outside current acceptance. The hardware rows and full record live in
+[GPU-Driven-Renderer-Plan.md](GPU-Driven-Renderer-Plan.md) §8 and
+[DescriptorHeap-Bindless-Design.md](DescriptorHeap-Bindless-Design.md) §16.
 
 ## Technical debt policy
 
@@ -341,7 +354,8 @@ otherwise be read differently by each session that touched it.
 3. **RT parity is a rebuild, not a port.** The legacy RT pass was dropped with #51; `helloVulkan` presents
    the raster graph. If ray tracing must be at parity, `#19` and the RT cluster join the critical path.
    **The trigger is a consumer that needs RT at parity**; the graph's RT tests remain, and a rebuild
-   would be a graph implementation. #223/#238/#253 are the known RTX 3090 / lifetime gaps.
+   would be a graph implementation. #223/#238/#253 are the known RTX 3090 / lifetime gaps; the RTX 3090
+   rows are outside the current acceptance matrix (2026-12-18).
 4. **The library is shaped by its first consumer.** The renderer's needs become the API by default and
    every later client inherits them. Mitigated on two fronts, and no longer hypothetically: A1.5's split
    keeps presentation out of the library, and **a second consumer that is not a renderer now exists** —
@@ -362,9 +376,10 @@ otherwise be read differently by each session that touched it.
    reports one family with one queue, so no ownership transfer and no dedicated compute queue) and
    driver-specific behaviour — and the job records both on every run so a green check states its own
    scope. The changed lines are also clang-tidy clean (#207), a job of its own. **Verification is therefore still manual where it matters most, which is not the same as
-   single-vendor:** the project has machines on different vendors — the author's Windows/RTX 3060
-   workstation and Linux/RADV REMBRANDT desktop, and the Linux/RTX 3090 review host (qgu-builder),
-   all with a dedicated compute family. Since #329 the runbook in AGENTS.md section 6 makes the
+   single-vendor:** under the 2026-12-18 matrix the hardware rows are RADV RDNA2, RDNA3 and RDNA4 on
+   separate hosts (`qgu-z13`, `qgu-mini-builder`, `qgu-big-brain`), which also supplies the second review
+   machine; the author's Windows/RTX 3060 workstation and Linux/RTX 3090 build host are outside current
+   acceptance (NVIDIA rows are relaxed — see #7). Since #329 the runbook in AGENTS.md section 6 makes the
    separation a rule: an approving review runs on a host other than any of the author's and states
    its host and device line. **The two-machine matrix is the standard for anything touching
    present or images-in-flight** — the renderer's FrameSync and app, which live in muyo-renderer
@@ -380,6 +395,12 @@ otherwise be read differently by each session that touched it.
    landed (#254); the #111 UI pass remains accepted double conversion. If a target lacks the heap
    features, the path records the unsupported configuration rather than silently falling back to
    descriptor sets.
+7. **Heap structured-buffer reads diverge on NVIDIA.** #262 (array-typed struct member reads) was confirmed
+   on RTX 3090 driver 595.99.02; #233's non-zero-offset drop is suspected. RADV reads the same shapes
+   byte-exactly in the M3 probe (#407). NVIDIA is relaxed and outside current acceptance; the renderer's
+   `7c1be21` flattening workarounds stay until NVIDIA rows return, with the removal tracked in
+   [muyo-renderer#39](https://github.com/v3c70r/muyo-renderer/issues/39). Reopen root-cause work only if an
+   NVIDIA row returns to the matrix.
 
 ## How the GitHub half is set up
 

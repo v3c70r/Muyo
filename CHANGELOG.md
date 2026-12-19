@@ -18,6 +18,16 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **M3 reduced: byte-exact descriptor-heap structured-buffer probe and documented NVIDIA divergence (#407).**
+  `rg_tests` now reads, through actual descriptor-heap descriptors, three elements of a struct with
+  scalar/vector/matrix members and array-typed members at offsets 0/16/20/24/48/60/64/320/416/432 (stride 448,
+  column-major matrix bytes like glm) and compares all 183 output words with the uploaded bytes; the SPIR-V is
+  embedded from `docs/DescriptorHeap-Probes/heap_structured.slang` (pinned SDK Slang 2026.17; `run.sh` pins its
+  member offsets), so no shader toolchain is needed at build or test time. Measured on RADV RDNA2 (Mesa 26.3.1)
+  and llvmpipe (Mesa 26.3.1): 183/183 words exact. The NVIDIA RTX 3090 divergence — array-typed struct members returning garbage on driver
+  595.99.02 (#262), non-zero offsets suspected (#233), the `muyo-renderer` `7c1be21` workarounds, and the reopen
+  condition — is recorded in `AGENTS.md` §8, `docs/DescriptorHeap-Bindless-Design.md` §16 and the hardware
+  matrix; #233/#262 stay open and the flattening workaround remains a temporary, driver-gated restriction.
 - **GPU timestamp queries and asynchronous per-node timing (#197, M2 timing half).**
   `QueryPool.h` adds `TimestampQueryPool` (create, reset, `WriteTimestamp` with
   `VK_PIPELINE_STAGE_2_*` and availability-aware `Read` using `VK_QUERY_RESULT_64_BIT |
