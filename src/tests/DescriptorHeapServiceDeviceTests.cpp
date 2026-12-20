@@ -169,9 +169,11 @@ TEST_CASE("DescriptorHeapService: AS direct decision follows the queried descrip
 {
     HeapTestDevice fixture;
     fixture.RequireHeap();
-    if (!fixture.device.IsRayTracingSupported())
+    if (!fixture.device.IsAccelerationStructureSupported())
     {
-        SkipHeapCase("ray tracing is not enabled in this configuration; AS coverage needs the RT build");
+        SkipHeapCase(
+            "this device does not expose VK_KHR_acceleration_structure; the AS descriptor-size query "
+            "did not run");
     }
     auto service = CreateService(&fixture.device);
     const VkDeviceSize size = fixture.device.GetDescriptorSize(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR);

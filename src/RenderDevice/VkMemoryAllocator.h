@@ -11,8 +11,11 @@ class VkRenderDevice;
 
 /// The VMA pool a buffer is allocated from.
 ///
-/// `Default` leaves the choice to VMA; `SBT` and `BVH` select the two pools `VkMemoryAllocator::Initalize`
-/// creates when the library is built with ray tracing.
+/// `Default` leaves the choice to VMA; `SBT` and `BVH` select the two ray-tracing pools
+/// `VkMemoryAllocator::Initalize` creates when the device actually enabled the matching capability:
+/// `SBT` when `IsRayTracingPipelineEnabled()` is true and `BVH` when `IsAccelerationStructureEnabled()`
+/// is true. Neither pool depends on a compile-time feature macro (#287), so an allocator on a non-RT or
+/// ray-query-only device initializes validation-clean.
 enum class PoolType
 {
     Default,  ///< VMA's default allocation path.
@@ -22,15 +25,23 @@ enum class PoolType
 
 /// The VMA allocator this repository's resources allocate through.
 ///
-/// Wraps a `VmaAllocator` and, when the library is built with ray tracing, the shader-binding-table and
-/// acceleration-structure pools its buffers are allocated from. Every method that allocates or maps a
-/// resource checks its VMA/Vulkan `VkResult` with `VK_ASSERT` and aborts on failure, so there is no error
-/// code to inspect: an out-of-memory is a hard stop rather than a null handle used a few lines later. The
-/// destroy/free methods return `void`; every `Free*` leaves its reference handles null on return (#361).
+/// Wraps a `VmaAllocator` and, when the logical device enabled the matching ray-tracing capability, the
+/// shader-binding-table and acceleration-structure pools its buffers are allocated from. Every method that
+/// allocates or maps a resource checks its VMA/Vulkan `VkResult` with `VK_ASSERT` and aborts on failure, so
+/// there is no error code to inspect: an out-of-memory is a hard stop rather than a null handle used a few
+/// lines later. The destroy/free methods return `void`; every `Free*` leaves its reference handles null on
+/// return (#361).
 class VkMemoryAllocator
 {
 public:
-    /// Create the VMA allocator for `pDevice` and, with ray tracing, its SBT and BVH pools.
+    /// Create the VMA allocator for `pDevice` and the ray-tracing pools the device's enabled tiers allow.
+    ///
+    /// The shader-binding-table pool is created only when `pDevice->IsRayTracingPipelineEnabled()`, because
+    /// its buffer usage requires `VK_KHR_ray_tracing_pipeline`; the acceleration-structure pool is created
+    /// only when `pDevice->IsAccelerationStructureEnabled()`, because its usage requires
+    /// `VK_KHR_acceleration_structure`. On a device without those capabilities no pool is created and
+    /// initialization issues only the always-legal allocations, so a non-RT or ray-query-only device is
+    /// validation-clean in every build configuration (#287).
     /// @param pDevice Device to allocate from; must outlive this allocator.
     /// @throws std::runtime_error if `pDevice` is null.
     /// @note Aborts via `VK_ASSERT` if VMA allocation or pool creation fails.
@@ -59,6 +70,8 @@ public:
     /// @param[out] allocation   Receives its allocation.
     /// @param bufferName        Name VMA copies into the allocation's user data; may be empty.
     /// @param ePoolType         Pool to allocate from. Defaults to `PoolType::Default`.
+    /// @throws std::runtime_error if `ePoolType` names a ray-tracing pool the device did not enable, naming
+    ///         the pool and the capability it needs.
     /// @note Aborts via `VK_ASSERT` if the allocation fails (for example out of device memory).
     void AllocateBuffer(size_t size, VkBufferUsageFlags nBufferUsageFlags, VmaMemoryUsage nMemoryUsageFlags,
                         VkBuffer &buffer, VmaAllocation &allocation, std::string bufferName,
@@ -166,9 +179,11 @@ public:
 
 private:
     VmaAllocator m_allocator = VK_NULL_HANDLE;
-    VmaPool m_SBTPool = VK_NULL_HANDLE;  // SBT pool uses another aligment, need to be allocated in a separate pool
-    VmaPool m_BVHPool =
-        VK_NULL_HANDLE;  // VkPhysicalDeviceAccelerationStructurePropertiesKHR::minAccelerationStructureScratchOffsetAlignment
+    /// Shader-binding-table pool; created only when the device enabled the ray-tracing pipeline tier.
+    VmaPool m_SBTPool = VK_NULL_HANDLE;
+    /// Acceleration-structure pool, aligned to at least 256 bytes; created only when the device enabled
+    /// the acceleration-structure tier.
+    VmaPool m_BVHPool = VK_NULL_HANDLE;
 };
 
 }  // namespace Muyo

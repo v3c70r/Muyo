@@ -2054,6 +2054,14 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
                                      "' needs the descriptor heap, but RenderGraphServices::descriptorHeap "
                                      "is null (the graph path is heap-only since B1b).");
         }
+        if (rgn.queueType == QueueType::RAY_TRACING && !m_services.device->IsRayTracingPipelineEnabled())
+        {
+            throw std::runtime_error("Ray tracing node '" + rgn.name +
+                                     "' requires the VK_KHR_ray_tracing_pipeline rayTracingPipeline feature; this "
+                                     "device did not enable it. Request the extension (with "
+                                     "VK_KHR_acceleration_structure and VK_KHR_deferred_host_operations) at device "
+                                     "creation, or use a compute ray-query node.");
+        }
         if (rgn.queueType == QueueType::RAY_TRACING && !m_services.descriptorHeap->CanUseDirectAccelerationStructure())
         {
             // Slang lowers RaytracingAccelerationStructure.Handle to an 8-byte value; the heap
@@ -2349,6 +2357,14 @@ void RenderGraphBuilder::Impl::BuildRayTracingPipeline(CompiledRenderGraphNode& 
     {
         throw std::runtime_error("Ray tracing node '" + logicalNode.name +
                                  "' needs raygen, miss and closest-hit shaders");
+    }
+    if (VkExt::vkCreateRayTracingPipelinesKHR == nullptr || VkExt::vkGetRayTracingShaderGroupHandlesKHR == nullptr ||
+        VkExt::vkCmdTraceRaysKHR == nullptr)
+    {
+        throw std::runtime_error("Ray tracing node '" + logicalNode.name +
+                                 "' needs the vkCreateRayTracingPipelinesKHR, "
+                                 "vkGetRayTracingShaderGroupHandlesKHR and vkCmdTraceRaysKHR entry points, but they "
+                                 "were not resolved; the device did not enable VK_KHR_ray_tracing_pipeline.");
     }
 
     // A cache hit arrives with the pipeline already borrowed, so only the per-node shader binding table
@@ -3122,31 +3138,72 @@ void RenderGraphBuilder::Impl::AddNode(const RenderGraphNodeCreateInfo& nodeCrea
     {
         throw std::runtime_error("Node '" + nodeName + "' declares more shaders than MAX_SHADER_STAGES.");
     }
-    // A mesh or task module created while its feature is disabled fails in the validation layer inside
-    // vkCreateShaderModule, before AddNode or Build can name the node. Validate the reflected stage before
-    // the module is created, so the graph reports its own error instead of aborting.
-    const auto shaderStageValidator = [this, &nodeName](std::string shaderName) -> ShaderReflectionValidator
+    // A module whose reflected stage or required feature this device did not enable fails in the validation
+    // layer inside vkCreateShaderModule, before AddNode or Build can name the node. Validate the reflection
+    // before the module is created, so the graph reports its own error instead of aborting.
+    const auto validateShaderReflectionForDevice =
+        [this, &nodeName](const ShaderReflection& reflection, const std::string& shaderName)
     {
-        return [this, &nodeName, shaderName = std::move(shaderName)](const ShaderReflection& reflection)
+        for (const ShaderReflection::EntryPoint& entryPoint : reflection.entryPoints)
         {
-            for (const ShaderReflection::EntryPoint& entryPoint : reflection.entryPoints)
+            if (entryPoint.stage == VK_SHADER_STAGE_MESH_BIT_EXT && !m_services.device->IsMeshShaderEnabled())
             {
-                if (entryPoint.stage == VK_SHADER_STAGE_MESH_BIT_EXT && !m_services.device->IsMeshShaderEnabled())
-                {
-                    throw std::runtime_error("Node '" + nodeName + "': shader '" + shaderName +
-                                             "' declares the mesh shader stage (entry point '" + entryPoint.name +
-                                             "'), which requires the VK_EXT_mesh_shader meshShader feature; this "
-                                             "device did not enable it.");
-                }
-                if (entryPoint.stage == VK_SHADER_STAGE_TASK_BIT_EXT && !m_services.device->IsTaskShaderEnabled())
-                {
-                    throw std::runtime_error("Node '" + nodeName + "': shader '" + shaderName +
-                                             "' declares the task shader stage (entry point '" + entryPoint.name +
-                                             "'), which requires the VK_EXT_mesh_shader taskShader feature; this "
-                                             "device did not enable it.");
-                }
+                throw std::runtime_error("Node '" + nodeName + "': shader '" + shaderName +
+                                         "' declares the mesh shader stage (entry point '" + entryPoint.name +
+                                         "'), which requires the VK_EXT_mesh_shader meshShader feature; this device "
+                                         "did not enable it.");
             }
-        };
+            if (entryPoint.stage == VK_SHADER_STAGE_TASK_BIT_EXT && !m_services.device->IsTaskShaderEnabled())
+            {
+                throw std::runtime_error("Node '" + nodeName + "': shader '" + shaderName +
+                                         "' declares the task shader stage (entry point '" + entryPoint.name +
+                                         "'), which requires the VK_EXT_mesh_shader taskShader feature; this device "
+                                         "did not enable it.");
+            }
+            const bool bRayTracingStage = entryPoint.stage == VK_SHADER_STAGE_RAYGEN_BIT_KHR ||
+                                          entryPoint.stage == VK_SHADER_STAGE_MISS_BIT_KHR ||
+                                          entryPoint.stage == VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR ||
+                                          entryPoint.stage == VK_SHADER_STAGE_ANY_HIT_BIT_KHR ||
+                                          entryPoint.stage == VK_SHADER_STAGE_INTERSECTION_BIT_KHR ||
+                                          entryPoint.stage == VK_SHADER_STAGE_CALLABLE_BIT_KHR;
+            if (bRayTracingStage && !m_services.device->IsRayTracingPipelineEnabled())
+            {
+                throw std::runtime_error(
+                    "Node '" + nodeName + "': shader '" + shaderName +
+                    "' declares a ray-tracing shader stage (entry point '" + entryPoint.name +
+                    "'), which requires the VK_KHR_ray_tracing_pipeline rayTracingPipeline feature; this device did "
+                    "not enable it.");
+            }
+        }
+        for (const std::string& sFeature : reflection.requiredFeatures)
+        {
+            const std::optional<FeatureTier> tier = FindFeatureTier(sFeature);
+            if (!tier.has_value()) continue;
+            if (m_services.device->GetFeatureTierStatus(*tier).bEnabled) continue;
+            std::string sDetail = sFeature;
+            if (*tier == FeatureTier::RayQuery)
+            {
+                sDetail += " (" + std::string(VK_KHR_RAY_QUERY_EXTENSION_NAME) + ")";
+            }
+            else if (*tier == FeatureTier::RayTracingPipeline)
+            {
+                sDetail += " (" + std::string(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME) + ")";
+            }
+            else if (*tier == FeatureTier::MeshShader)
+            {
+                sDetail += " (" + std::string(VK_EXT_MESH_SHADER_EXTENSION_NAME) + ")";
+            }
+            throw std::runtime_error("Node '" + nodeName + "': shader '" + shaderName +
+                                     "' requires the Vulkan feature '" + sDetail +
+                                     "', which this device did not enable; enable it at device creation or use a "
+                                     "different shader.");
+        }
+    };
+    const auto shaderStageValidator = [validateShaderReflectionForDevice](std::string shaderName)
+    {
+        return
+            [validateShaderReflectionForDevice, shaderName = std::move(shaderName)](const ShaderReflection& reflection)
+        { validateShaderReflectionForDevice(reflection, shaderName); };
     };
     int shaderIdx = 0;
     for (const auto& shaderName : nodeCreateInfo.shaderNames)
@@ -3179,6 +3236,24 @@ void RenderGraphBuilder::Impl::AddNode(const RenderGraphNodeCreateInfo& nodeCrea
                                      nodeCreateInfo.rtShaderNames[i] + "', which could not be loaded.");
         }
         rgn.rtShaders[i] = key.value();
+    }
+
+    // A cache hit returns before the validator ran, so a module another caller loaded without validating it
+    // could still require a feature this device did not enable. Check the loaded reflections again; the
+    // validation is cheap (a stage scan and a short feature list) and keeps the named error guaranteed.
+    for (size_t i = 0; i < nodeCreateInfo.shaderNames.size() && i < rgn.shaders.size(); ++i)
+    {
+        if (const ShaderAsset* pAsset = ResolveShaderAsset(rgn.shaders[i]))
+        {
+            validateShaderReflectionForDevice(pAsset->shaderReflection, nodeCreateInfo.shaderNames[i]);
+        }
+    }
+    for (size_t i = 0; i < nodeCreateInfo.rtShaderNames.size() && i < rgn.rtShaders.size(); ++i)
+    {
+        if (const ShaderAsset* pAsset = ResolveShaderAsset(rgn.rtShaders[i]))
+        {
+            validateShaderReflectionForDevice(pAsset->shaderReflection, nodeCreateInfo.rtShaderNames[i]);
+        }
     }
 
     // Derive a graphics node's stage layout from the loaded shaders' reflection. The stage each module
@@ -3237,6 +3312,11 @@ void RenderGraphBuilder::Impl::AddNode(const RenderGraphNodeCreateInfo& nodeCrea
     }
 
     // Resolve resource uses
+    const UsageTierPolicy usageTierPolicy{
+        .bAccelerationStructureEnabled = m_services.device->IsAccelerationStructureEnabled(),
+        .bRayQueryEnabled = m_services.device->IsRayQueryEnabled(),
+        .bRayTracingPipelineEnabled = m_services.device->IsRayTracingPipelineEnabled(),
+    };
     for (const auto& resourceUse : nodeCreateInfo.resourceUses)
     {
         if (m_resourceDescRegistry.find(resourceUse.handle) == m_resourceDescRegistry.end() &&
@@ -3249,7 +3329,10 @@ void RenderGraphBuilder::Impl::AddNode(const RenderGraphNodeCreateInfo& nodeCrea
         const IGraphResource* pImportedResource =
             resourceDesc.has_value() ? nullptr : m_importedResources.at(resourceUse.handle);
         ValidateUseAgainstResource(nodeName, resourceUse, resourceDesc, pImportedResource, nodeCreateInfo.queueType);
-        ResolvedResourceUse resolved = ResolveResourceUse(resourceUse);
+        ResolvedResourceUse resolved = ResolveResourceUse(resourceUse, nodeCreateInfo.queueType);
+        // Acceleration-structure stages are queue- and tier-aware; reject a declaration this device cannot
+        // stage before the node is compiled or recorded.
+        ValidateUsageTierPolicy(nodeName, resolved, nodeCreateInfo.queueType, usageTierPolicy);
         // A range on a buffer bound by the heap descriptor is validated at Build(), which knows the
         // descriptor type from the use, so a bad range fails there rather than mid-record in Execute.
         // Fill in allocation-time properties (format / extent) so pipeline + barrier generation can use them.

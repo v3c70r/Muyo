@@ -25,62 +25,84 @@ void VkMemoryAllocator::Initalize(VkRenderDevice* pDevice)
     allocatorInfo.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
     VK_ASSERT(vmaCreateAllocator(&allocatorInfo, &m_allocator));
 
-#ifdef FEATURE_RAY_TRACING
-    // Initialize SBT pool
-    VkBufferCreateInfo bufferCreateInfo = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bufferCreateInfo.size = 4 * 1024 * 1024;  // 4mb memory for SBT
-    bufferCreateInfo.usage =
-        VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_EXT;
+    // Each pool's buffer usage requires the device extension that makes it legal. Creating both
+    // unconditionally in an RT build made allocator initialization a validation failure on a non-RT
+    // device (#287); creating them from the device's enabled tiers makes the build configuration
+    // irrelevant. A ray-query-only device has the acceleration-structure extension (and gets the BVH
+    // pool) but not the ray-tracing pipeline extension (and gets no SBT pool).
+    if (pDevice->IsRayTracingPipelineEnabled())
+    {
+        // Initialize SBT pool
+        VkBufferCreateInfo bufferCreateInfo = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bufferCreateInfo.size = 4ULL * 1024 * 1024;
+        bufferCreateInfo.usage =
+            VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_EXT;
 
-    VmaAllocationCreateInfo sampleAllocCreateInfo = {};
-    sampleAllocCreateInfo.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
+        VmaAllocationCreateInfo sampleAllocCreateInfo = {};
+        sampleAllocCreateInfo.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
 
-    uint32_t memTypeIndex;
-    VK_ASSERT(
-        vmaFindMemoryTypeIndexForBufferInfo(m_allocator, &bufferCreateInfo, &sampleAllocCreateInfo, &memTypeIndex));
+        uint32_t memTypeIndex;
+        VK_ASSERT(
+            vmaFindMemoryTypeIndexForBufferInfo(m_allocator, &bufferCreateInfo, &sampleAllocCreateInfo, &memTypeIndex));
 
-    VkPhysicalDeviceRayTracingPipelinePropertiesKHR raytracingProperties = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR, nullptr};
-    pDevice->GetPhysicalDeviceProperties(raytracingProperties);
+        VkPhysicalDeviceRayTracingPipelinePropertiesKHR raytracingProperties = {
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR, nullptr};
+        pDevice->GetPhysicalDeviceProperties(raytracingProperties);
 
-    VmaPoolCreateInfo poolCreateInfo = {};
-    poolCreateInfo.memoryTypeIndex = memTypeIndex;
-    poolCreateInfo.minAllocationAlignment = raytracingProperties.shaderGroupBaseAlignment;
+        VmaPoolCreateInfo poolCreateInfo = {};
+        poolCreateInfo.memoryTypeIndex = memTypeIndex;
+        poolCreateInfo.minAllocationAlignment = raytracingProperties.shaderGroupBaseAlignment;
 
-    VK_ASSERT(vmaCreatePool(m_allocator, &poolCreateInfo, &m_SBTPool));
+        VK_ASSERT(vmaCreatePool(m_allocator, &poolCreateInfo, &m_SBTPool));
+    }
 
-    // Initialize BVH Pool
-    bufferCreateInfo = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bufferCreateInfo.size = 512 * 1024 * 1024;  // 4mb memory for SBT
-    bufferCreateInfo.usage = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_EXT |
-                             VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
-                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    if (pDevice->IsAccelerationStructureEnabled())
+    {
+        // Initialize BVH Pool
+        VkBufferCreateInfo bufferCreateInfo = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bufferCreateInfo.size = 512ULL * 1024 * 1024;
+        bufferCreateInfo.usage = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_EXT |
+                                 VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 
-    sampleAllocCreateInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
+        VmaAllocationCreateInfo sampleAllocCreateInfo = {};
+        sampleAllocCreateInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
 
-    // Get BVH property
-    VkPhysicalDeviceAccelerationStructurePropertiesKHR bvhProperty = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR, nullptr};
-    pDevice->GetPhysicalDeviceProperties(bvhProperty);
+        // Get BVH property
+        VkPhysicalDeviceAccelerationStructurePropertiesKHR bvhProperty = {
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR, nullptr};
+        pDevice->GetPhysicalDeviceProperties(bvhProperty);
 
-    VK_ASSERT(
-        vmaFindMemoryTypeIndexForBufferInfo(m_allocator, &bufferCreateInfo, &sampleAllocCreateInfo, &memTypeIndex));
-    poolCreateInfo.memoryTypeIndex = memTypeIndex;
-    // A heap acceleration-structure descriptor requires a 256-byte-aligned address, while this property
-    // can be smaller (llvmpipe reports 8); the pool and its allocations must meet the stricter bound.
-    poolCreateInfo.minAllocationAlignment =
-        std::max<uint32_t>(bvhProperty.minAccelerationStructureScratchOffsetAlignment, 256);
-    VK_ASSERT(vmaCreatePool(m_allocator, &poolCreateInfo, &m_BVHPool));
-#endif
+        uint32_t memTypeIndex;
+        VK_ASSERT(
+            vmaFindMemoryTypeIndexForBufferInfo(m_allocator, &bufferCreateInfo, &sampleAllocCreateInfo, &memTypeIndex));
+        VmaPoolCreateInfo poolCreateInfo = {};
+        poolCreateInfo.memoryTypeIndex = memTypeIndex;
+        // A heap acceleration-structure descriptor requires a 256-byte-aligned address, while this property
+        // can be smaller (llvmpipe reports 8); the pool and its allocations must meet the stricter bound.
+        poolCreateInfo.minAllocationAlignment =
+            std::max<uint32_t>(bvhProperty.minAccelerationStructureScratchOffsetAlignment, 256);
+        VK_ASSERT(vmaCreatePool(m_allocator, &poolCreateInfo, &m_BVHPool));
+    }
 }
 
 void VkMemoryAllocator::Unintialize()
 {
-#ifdef FEATURE_RAY_TRACING
-    vmaDestroyPool(m_allocator, m_SBTPool);
-    vmaDestroyPool(m_allocator, m_BVHPool);
-#endif
-    vmaDestroyAllocator(m_allocator);
+    if (m_SBTPool != VK_NULL_HANDLE)
+    {
+        vmaDestroyPool(m_allocator, m_SBTPool);
+        m_SBTPool = VK_NULL_HANDLE;
+    }
+    if (m_BVHPool != VK_NULL_HANDLE)
+    {
+        vmaDestroyPool(m_allocator, m_BVHPool);
+        m_BVHPool = VK_NULL_HANDLE;
+    }
+    if (m_allocator != VK_NULL_HANDLE)
+    {
+        vmaDestroyAllocator(m_allocator);
+        m_allocator = VK_NULL_HANDLE;
+    }
 }
 
 void VkMemoryAllocator::AllocateBuffer(VkDeviceSize nSize, VkBufferUsageFlags nBufferUsageFlags,
@@ -114,9 +136,23 @@ void VkMemoryAllocator::AllocateBuffer(VkDeviceSize nSize, VkBufferUsageFlags nB
     switch (ePoolType)
     {
         case PoolType::SBT:
+            if (m_SBTPool == VK_NULL_HANDLE)
+            {
+                throw std::runtime_error(
+                    "VkMemoryAllocator::AllocateBuffer: PoolType::SBT was requested, but the device did not "
+                    "enable VK_KHR_ray_tracing_pipeline (rayTracingPipeline), so the shader-binding-table pool "
+                    "was not created (#287).");
+            }
             allocInfo.pool = m_SBTPool;
             break;
         case PoolType::BVH:
+            if (m_BVHPool == VK_NULL_HANDLE)
+            {
+                throw std::runtime_error(
+                    "VkMemoryAllocator::AllocateBuffer: PoolType::BVH was requested, but the device did not "
+                    "enable VK_KHR_acceleration_structure (accelerationStructure), so the acceleration-structure "
+                    "pool was not created (#287).");
+            }
             allocInfo.pool = m_BVHPool;
             // A heap acceleration-structure descriptor requires a 256-byte-aligned structure
             // address even where the scratch bound is smaller (see AccelerationStructure).

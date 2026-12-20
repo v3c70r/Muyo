@@ -169,21 +169,23 @@ void VkGraphBuffer::SetData(const void* pData, size_t size)
                 VkBufferCopy copyRegion{};
                 copyRegion.size = size;
                 vkCmdCopyBuffer(commandBuffer, stagingBuffer, m_buffer, 1, &copyRegion);
-#ifdef FEATURE_RAY_TRACING
-                // Make sure the copy is visible before an acceleration-structure build reads it. Assign
-                // by name: the sync2 barrier structs are not laid out the way a positional initializer
-                // would assume.
-                VkMemoryBarrier2 barrier{};
-                barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
-                barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-                barrier.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
-                barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-                barrier.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
-                VkDependencyInfo dependencyInfo{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-                dependencyInfo.memoryBarrierCount = 1;
-                dependencyInfo.pMemoryBarriers = &barrier;
-                vkCmdPipelineBarrier2(commandBuffer, &dependencyInfo);
-#endif
+                // Make sure the copy is visible before an acceleration-structure build reads it. The AS
+                // build stage is legal only when the device enabled the acceleration-structure tier, so
+                // this is a runtime capability check rather than a compile-time one. Assign by name: the
+                // sync2 barrier structs are not laid out the way a positional initializer would assume.
+                if (m_device.IsAccelerationStructureEnabled())
+                {
+                    VkMemoryBarrier2 barrier{};
+                    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+                    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+                    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                    barrier.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+                    VkDependencyInfo dependencyInfo{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                    dependencyInfo.memoryBarrierCount = 1;
+                    dependencyInfo.pMemoryBarriers = &barrier;
+                    vkCmdPipelineBarrier2(commandBuffer, &dependencyInfo);
+                }
             });
 
         m_allocator.FreeBuffer(stagingBuffer, stagingAllocation);

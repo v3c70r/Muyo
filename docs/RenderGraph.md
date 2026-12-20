@@ -59,7 +59,11 @@ following while the library and its consumers evolve:
   `RenderGraphExecuteInfo` carries `waitSemaphore`/`waitValue` and
   `signalSemaphore`/`signalValue`/`signalFence`. A caller can therefore chain one execution onto
   another's completion by passing a timeline it owns, or wait for an execution through a fence, without
-  submitting anything of its own to find out.
+  submitting anything of its own to find out. Optional features are runtime **tiers** rather than
+  build-time gates: ray query, the RT pipeline, mesh/task shading and the arithmetic/atomic tiers are
+  reported by the device and checked by the graph's shader and acceleration-structure validation (see
+  *Ray query and feature tiers*). The descriptor-heap floor stays a separate requirement; M9 owns any
+  change to it.
 
 ## Core concepts
 
@@ -1058,10 +1062,45 @@ queue and generate no cross-queue synchronisation.
 
 A `QueueType::RAY_TRACING` node is compiled into a ray tracing pipeline with a graph-managed shader
 binding table; `Execute()` issues `vkCmdTraceRaysKHR` over the extent of the node's first
-`STORAGE_IMAGE`. Provide the raygen/miss/closest-hit shaders via `rtShaderNames` and bind the TLAS
-with an explicit `DescriptorBinding`. The ray-tracing builder accepts raygen, miss, callable and
-closest-hit stages and gives each its shader group; every other stage, including any-hit and
-intersection, is rejected by name rather than silently left without a shader group.
+`STORAGE_IMAGE`. Provide the raygen/miss/closest-hit shaders via `rtShaderNames` and declare the TLAS as
+an `ACCEL_STRUCTURE` use; read its heap index with `GetHeapIndex` in the callback, as for every other heap
+resource. The ray-tracing builder accepts raygen, miss, callable and closest-hit stages and gives each its
+shader group; every other stage, including any-hit and intersection, is rejected by name rather than
+silently left without a shader group.
+
+The RT pipeline is a **runtime tier**: a `RAY_TRACING` node needs `VK_KHR_ray_tracing_pipeline` with
+`rayTracingPipeline` enabled on the device (`IsRayTracingPipelineEnabled()`), and a ray-tracing shader
+stage or an AS read on such a node is rejected at `AddNode()` naming the missing tier on a device that did
+not enable it. The ray-tracing pipeline's acceleration-structure descriptor path still has the B1b
+8-byte-handle limitation recorded under #223; M5 replaces that representation.
+
+## Ray query and feature tiers
+
+Ray query is a runtime tier separate from the RT pipeline. A ray-query node is an ordinary
+`QueueType::COMPUTE` node with a compute shader whose SPIR-V declares `RayQueryKHR`; it needs
+`VK_KHR_ray_query` with `rayQuery` (and its acceleration-structure and deferred-host-operations
+dependencies) but neither `VK_KHR_ray_tracing_pipeline` nor an RT pipeline. `AddNode()` checks the
+shader's reflected `requiredFeatures` against the device's tier answers before `vkCreateShaderModule`, so
+a ray-query shader on a device that did not enable the tier is a named graph error rather than a
+validation abort. The same check covers `rayTracingPipeline`, `meshShader`, the 16-bit/F16 floor,
+8-bit/dot-product and the other tiers `FeatureTierName()` names.
+
+Acceleration-structure barriers are queue- and tier-aware. An `ACCEL_STRUCTURE` read resolves to the
+compute stage on a `COMPUTE` node (ray query) and the ray-tracing shader stage on a `RAY_TRACING` node
+(trace); a graphics node maps it to its shader stages. An `ACCEL_STRUCTURE` write resolves to the
+acceleration-structure build stage on any GPU queue. Every AS use needs `VK_KHR_acceleration_structure`
+with `accelerationStructure`; a compute read additionally needs `rayQuery`, a ray-tracing read needs
+`rayTracingPipeline`. An unsupported queue or tier is rejected at `AddNode()` naming the node, resource
+and missing feature; `DeriveBarrierMasks` still filters the stage mask against
+`EnabledPipelineStages()`, so a stage the device did not enable cannot reach a barrier. The policy is
+covered device-free in `DeviceFeatureTierPolicyTests.cpp`, and `RenderGraphRayQueryTests.cpp` runs a
+compute ray-query node that builds and traces a TLAS in both the ray-query-only and RT-pipeline-present
+configurations.
+
+The device reports which optional tiers are supported and enabled (`GetFeatureTierStatus()`,
+`FeatureTierName()`, `FindFeatureTier()`) and prints them in the `[device]`/`[test device]` lines. The
+required heap floor stays a separate device requirement (M9); the tier model does not gate it.
+Cooperative matrix stays an optional, independent tier whose property enumeration is lazy (#72).
 
 ## Traces and GPU timings
 
@@ -1186,8 +1225,10 @@ rendered attachment's effective range and shape; `Build()` and `Execute()` repea
 declaration changed after `AddNode`, or an imported image re-pointed between builds or executions, is
 rejected by name rather than reaching `vkCmdBeginRendering` or emitting an invalid barrier (#404).
 `AddNode()` loads the shaders, derives and validates the graphics stage layout from reflection, and
-rejects a mesh or task stage the device did not enable before any module is created; `Build()` also checks
-the stage layout against `PSODescFeatureSupport` while converting the pipeline state.
+rejects a mesh or task stage or a shader feature tier the device did not enable before any module is
+created; it also checks an acceleration-structure use against the node queue and the device's
+ray-query/RT-pipeline/acceleration-structure tiers. `Build()` also checks the stage layout against
+`PSODescFeatureSupport` while converting the pipeline state.
 
 | Message contains | Cause | Fix |
 | --- | --- | --- |
@@ -1227,6 +1268,13 @@ the stage layout against `PSODescFeatureSupport` while converting the pipeline s
 | `` Node 'N' declares shader stage ..., which a graphics pipeline cannot use `` | stage layout | Use vertex, fragment, mesh or task; compute and ray-tracing stages belong on their own queue types. |
 | `` Node 'N': shader 'S' declares the mesh shader stage ... meshShader feature `` / `` ... task shader stage ... taskShader feature `` | device feature | Create the device with `VK_EXT_mesh_shader` (and request `taskShader` in `VkPhysicalDeviceMeshShaderFeaturesEXT` for a task stage), or remove the stage. |
 | `` Node 'N' uses a mesh shader stage, which requires the VK_EXT_mesh_shader meshShader feature `` / `` ... task shader stage ... taskShader feature `` | device feature | Create the device with the extension and requested feature, or remove the mesh/task stage. |
+| `` Node 'N': shader 'S' requires the Vulkan feature 'rayQuery (VK_KHR_ray_query)' `` / `` ... 'rayTracingPipeline (VK_KHR_ray_tracing_pipeline)' `` | device feature | Create the device with `VK_KHR_ray_query` (plus `VK_KHR_acceleration_structure` and `VK_KHR_deferred_host_operations`) or with `VK_KHR_ray_tracing_pipeline`, as the shader requires; or use a shader that does not need the tier. |
+| `` Node 'N': shader 'S' requires the Vulkan feature 'shaderFloat16' `` (and the other arithmetic/atomic tiers) | device feature | Use a device that reports that tier, or remove the shader's capability. The 16-bit/F16 tiers are required by the device floor. |
+| `` Node 'N': shader 'S' declares a ray-tracing shader stage (entry point 'M'), which requires the VK_KHR_ray_tracing_pipeline rayTracingPipeline feature `` | device feature | Request the RT pipeline at device creation, or use a compute ray-query node. |
+| `` Node 'N' uses acceleration structure 'R' as READ on a COMPUTE node, which requires VK_KHR_ray_query with rayQuery `` / `` ... on a GRAPHICS node ... `` | device feature | Request `VK_KHR_ray_query` (with acceleration structures and deferred host operations) at device creation, or move the read to a RT-pipeline node. |
+| `` Node 'N' uses acceleration structure 'R' as READ on a RAY_TRACING node, which requires VK_KHR_ray_tracing_pipeline with rayTracingPipeline `` | device feature | Request the RT pipeline at device creation, or make the node a compute ray-query node. |
+| `` Node 'N' uses acceleration structure 'R' as WRITE/READ, which requires VK_KHR_acceleration_structure with accelerationStructure `` | device feature | Request `VK_KHR_acceleration_structure` with `VK_KHR_deferred_host_operations` at device creation. |
+| `` Resource 'R': ACCEL_STRUCTURE READ has no shader stage on a COPY/CPU node `` / `` ACCEL_STRUCTURE WRITE has no pipeline stage on a CPU node `` | stage policy | Read an acceleration structure in a COMPUTE (ray query), RAY_TRACING (trace) or GRAPHICS (ray query) node, and build it in a GPU node. |
 | `` Node 'N' is a mesh pipeline and declares resource 'R' as VERTEX_BUFFER `` / `` INDEX_BUFFER `` | stage layout | A mesh pipeline has no vertex input stage; read geometry through `STORAGE_BUFFER` (or buffer device addresses) and remove the vertex/index buffer use. |
 | `CreatePipelineFromPSODesc expects one shader module per stage` | stage layout | Pass one module per entry in `shaderStages`, or leave `shaderStages` empty for the two-module vertex + fragment call. |
 | `PipelineStateBuilder::setShaderStages expects one shader module per stage` | stage layout | Pair each module with a stage bit; sizes must match. |

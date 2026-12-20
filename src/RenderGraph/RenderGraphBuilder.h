@@ -373,9 +373,15 @@ public:
     ///         extents; a graphics node's reflected stage layout is malformed (duplicate stages, vertex
     ///         mixed with mesh, a missing fragment, a task stage without a mesh stage, or a non-graphics
     ///         stage); a mesh or task shader stage is used on a device that did not enable its feature; or
-    ///         a mesh pipeline declares a `VERTEX_BUFFER` or `INDEX_BUFFER` use. Shader load and stage
-    ///         feature failures are reported before a module is created, so a missing feature is a named
-    ///         graph error rather than a validation-layer abort.
+    ///         a mesh pipeline declares a `VERTEX_BUFFER` or `INDEX_BUFFER` use. A shader whose SPIR-V
+    ///         capabilities require a tier the device did not enable (`rayQuery`, `rayTracingPipeline`,
+    ///         `shaderFloat16`, `shaderInt8`, the 8-bit/dot-product bits...) is rejected by name, as is a
+    ///         ray-tracing shader stage without the RT pipeline tier. An acceleration-structure use is
+    ///         stage- and tier-aware: a compute or graphics read needs `rayQuery`, a ray-tracing read needs
+    ///         `rayTracingPipeline`, a write needs `accelerationStructure`, and each is rejected naming the
+    ///         node, resource and missing tier. Shader load and stage feature failures are reported before
+    ///         a module is created, so a missing feature is a named graph error rather than a
+    ///         validation-layer abort.
     ///
     ///         It also validates each image's optional `imageRange` against the declared or imported mip
     ///         level and array layer counts, naming the node and resource; a range on a non-image, an empty
@@ -413,9 +419,10 @@ public:
     ///         `maxUniformBufferRange`; a graph whose static or per-execution descriptor requirement exceeds
     ///         the injected heap's `Config` (the error names the requirement and the configured capacity); a
     ///         `PSODesc` or shader stage layout that needs an optional device feature the device did not
-    ///         enable (for example `meshShader` or `taskShader`); and anything else `CompileRenderGraphNode`
-    ///         rejects (shader load, specialization ids, a missing heap service). `docs/RenderGraph.md` has
-    ///         the failure index.
+    ///         enable (for example `meshShader`, `taskShader`, `rayQuery` or `rayTracingPipeline`); an
+    ///         acceleration-structure use on a queue or device tier that cannot stage it; and anything else
+    ///         `CompileRenderGraphNode` rejects (shader load, specialization ids, a missing heap service).
+    ///         `docs/RenderGraph.md` has the failure index.
     void Build();
     /// Run every node once in execution order, inserting barriers between nodes and synchronising
     /// cross-queue handovers.

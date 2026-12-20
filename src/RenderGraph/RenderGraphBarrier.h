@@ -578,10 +578,12 @@ inline std::vector<SubresourceBarrierGroup> CoalesceSubresourceBarrierGroups(
 ///
 /// Stage bits are also masked against the stages the device actually enables. The table names a union of
 /// the stages that can touch a resource, and a stage bit whose feature is not enabled may not appear in a
-/// mask at all (`VUID-VkImageMemoryBarrier2-dstStageMask-07946` for the ray tracing stage): a build
-/// without ray tracing would otherwise emit `RAY_TRACING_SHADER` in every sampled-texture barrier. A use
-/// whose *only* stage is masked out is a declaration the device cannot honour - an acceleration structure
-/// on a device without ray tracing - and is reported rather than silently emitting an empty mask.
+/// mask at all (`VUID-VkImageMemoryBarrier2-dstStageMask-07946` for the ray tracing stage): a device whose
+/// chain did not enable the RT pipeline would otherwise emit `RAY_TRACING_SHADER` in every sampled-texture
+/// barrier. A use whose *only* stage is masked out is a declaration the device cannot honour - an
+/// acceleration structure on a device without the required tier - and is reported rather than silently
+/// emitting an empty mask. `ResolveResourceUse` and `ValidateUsageTierPolicy` reject the queue/tier
+/// combinations earlier, naming the node and the missing feature.
 ///
 /// @param prior           What the graph recorded for this resource, or a default-constructed value when
 ///                        it has not been used.
@@ -677,8 +679,8 @@ inline BarrierMasks DeriveBarrierMasks(const BarrierPriorState& prior, const Res
         throw std::runtime_error("Resource '" + use.handle +
                                  "' is used at a pipeline stage this device does not enable (usage " +
                                  NameOf(use.usage) +
-                                 "). A ray tracing use on a build without ray tracing "
-                                 "cannot be synchronised.");
+                                 "). A stage whose feature this device did not enable cannot "
+                                 "be synchronised; check the device's feature tiers and the node's queue type.");
     }
 
     masks.oldLayout = prior.bSeen ? prior.lastLayout : VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1141,7 +1143,8 @@ inline void SeedImportedImageLayout(BarrierPriorState& state, VkImageLayout curr
 ///
 /// The stages are stored **filtered**, with the same set the barrier used. Storing the raw table stages would
 /// put a bit the device does not enable into the next barrier's source scope - a release barrier that names
-/// `RAY_TRACING_SHADER` on a build without ray tracing, which is the VUID class the filter exists to prevent.
+/// `RAY_TRACING_SHADER` on a device without the RT pipeline, which is the VUID class the filter exists to
+/// prevent.
 /// An aliasing hand-over source seeded for the resource is consumed and cleared: it belongs to the first
 /// barrier only.
 ///

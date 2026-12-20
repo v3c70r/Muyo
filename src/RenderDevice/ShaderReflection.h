@@ -169,7 +169,12 @@ struct ShaderReflection
     /// Resource decoration records; not filled by `FetchShaderReflection`.
     std::vector<ResourceDecoration> resourceDecorations;
 
-    std::vector<std::string> requiredFeatures;    ///< Required feature names; not filled by `FetchShaderReflection`.
+    /// Required Vulkan feature names, as the module's SPIR-V capabilities demand them (`rayQuery`,
+    /// `shaderFloat16`, `shaderInt8`, `storageBuffer8BitAccess`...). Filled by `FetchShaderReflection` from the
+    /// module's `OpCapability` instructions and deduplicated in first-seen order; the names match
+    /// `FeatureTierName(FeatureTier)` for the tiers the device models, so a graph can reject a shader whose
+    /// optional feature the device did not enable before `vkCreateShaderModule` runs.
+    std::vector<std::string> requiredFeatures;
     std::vector<std::string> requiredExtensions;  ///< Required extension names; not filled by `FetchShaderReflection`.
 };
 }  // namespace Muyo

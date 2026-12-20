@@ -18,6 +18,40 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **Runtime ray query and optional feature tiers (#398 M4, #287).** `VK_KHR_ray_query` with `rayQuery` and
+  `VK_KHR_ray_tracing_pipeline` with `rayTracingPipeline` are runtime device tiers separate from each
+  other and from the build configuration; `VK_KHR_acceleration_structure` with `accelerationStructure`
+  and `VK_KHR_deferred_host_operations` are their checked dependencies. `VkRenderDevice` gains
+  `FeatureTier`/`FeatureTierStatus`, `GetFeatureTierStatus()`, `FeatureTierName()`, `FindFeatureTier()`,
+  `IsRayQuerySupported()`/`IsRayQueryEnabled()`, `IsRayTracingPipelineSupported()`/
+  `IsRayTracingPipelineEnabled()` and `IsAccelerationStructureSupported()`/`IsAccelerationStructureEnabled()`;
+  the tiers cover mesh/task shaders, ray query, the RT pipeline, acceleration structures, 16-bit
+  storage/F16 arithmetic, `shaderInt16`, `shaderInt8`, both 8-bit storage bits, integer dot product,
+  both 64-bit atomic bits and cooperative matrix, and every `CreateDevice`/`[test device]` line prints
+  the supported/enabled report. The optional arithmetic and atomic tiers are enabled where the physical
+  device reports them (the 16-bit/F16 tiers are the required floor); cooperative-matrix property
+  enumeration stays lazy (#72).
+  `CreateDevice` now verifies every caller-passed feature struct: extension dependencies are enforced
+  (`VK_KHR_ray_query`/`VK_KHR_ray_tracing_pipeline` need acceleration structures and deferred host
+  operations; acceleration structures need deferred host operations), request structs are read, verified
+  field by field and replaced by device-owned structs, caller-owned known structs are verified against a
+  physical-device query, and null entries, duplicate `sType`s, device-owned structs and
+  extension-without-feature requests are rejected by name. `ShaderReflection::requiredFeatures` is now
+  filled from SPIR-V `OpCapability` instructions (`rayQuery`, `rayTracingPipeline`, `meshShader`,
+  `shaderFloat16`, `shaderInt8`, the 8-bit/dot-product bits...), and the graph rejects a shader whose
+  required tier the device did not enable before `vkCreateShaderModule` runs. Acceleration-structure
+  barriers are queue- and tier-aware: an AS read is the compute stage on a compute ray-query node, the
+  ray-tracing stage on a trace node and the graphics shader stages on a graphics node, while an AS write
+  is the acceleration-structure build stage; a compute/graphics read requires `rayQuery`, a trace read
+  requires `rayTracingPipeline` and every AS use requires `accelerationStructure`, each rejected by name
+  when the device tier or queue cannot stage it. A compute ray-query node builds and runs a TLAS without
+  the RT pipeline, in both the ray-query-only and RT-pipeline-present configurations. The VMA allocator's
+  SBT and BVH pools are created only when the device enabled the matching ray-tracing tier, fixing #287:
+  a non-RT device in an RT build and a ray-query-only device initialize validation-clean, and asking
+  for an absent `PoolType` throws naming the capability. Device-free policy tests cover tier names,
+  reflection features and AS stage/tier rules; device tests cover the tier report, runtime ray query,
+  dependency/duplicate/field rejections, allocator pools and the graph ray-query trace. Docs, failure
+  indexes, Consumers and the API reference are updated.
 - **M3 reduced: byte-exact descriptor-heap structured-buffer probe and documented NVIDIA divergence (#407).**
   `rg_tests` now reads, through actual descriptor-heap descriptors, three elements of a struct with
   scalar/vector/matrix members and array-typed members at offsets 0/16/20/24/48/60/64/320/416/432 (stride 448,
@@ -198,6 +232,19 @@ commit that deprecated it (#87).
 
 ### Changed
 
+- **Breaking: `IsRayTracingSupported()` is a runtime device query, and `FEATURE_RAY_TRACING` no longer
+  changes the library (#398 M4).** The predicate used to be a `constexpr` answer to "was this build
+  compiled with `FEATURE_RAY_TRACING`"; it now reports whether the selected physical device supports the
+  ray-tracing pipeline tier (and returns `false` before `CreateDevice`). The build option remains only for
+  the pre-M4 test fixtures, which still request the RT pipeline in an RT build; no library translation unit
+  sees the definition. Consumers that used the predicate to gate ray queries should use
+  `IsRayQuerySupported()`/`IsRayQueryEnabled()`; consumers gating an RT pipeline should use
+  `IsRayTracingPipelineSupported()`/`IsRayTracingPipelineEnabled()`. A caller-supplied
+  `VkPhysicalDeviceRayQueryFeaturesKHR`, `VkPhysicalDeviceRayTracingPipelineFeaturesKHR` or
+  `VkPhysicalDeviceAccelerationStructureFeaturesKHR` is now a request the device verifies and replaces
+  with its own struct; a duplicate `sType`, a device-owned struct or a field the device reports false is
+  rejected by name. `VkMemoryAllocator::AllocateBuffer` now throws when asked for a ray-tracing `PoolType`
+  the device did not enable, instead of silently using VMA's default path.
 - **`GetHeapIndex` and `RenderGraphNodeContext::getHeapIndex` carry an optional image range (#404, M12b).**
   `RenderGraphNodeContext::GetHeapIndex` gains a defaulted third `std::optional<ImageSubresourceRange>`
   parameter, so existing calls keep compiling; the `getHeapIndex` callback field's type gains the same
@@ -377,6 +424,12 @@ commit that deprecated it (#87).
 
 ### Fixed
 
+- **#287: the allocator's SBT and BVH pools were a validation failure on non-RT devices.** In an
+  `FEATURE_RAY_TRACING=ON` build `VkMemoryAllocator::Initalize` created both pools unconditionally, and
+  their buffer usage bits require `VK_KHR_ray_tracing_pipeline`/`VK_KHR_acceleration_structure` to be
+  enabled. The pools are now created only when the logical device enabled the matching tier, so a non-RT
+  device in an RT build and a ray-query-only device initialize validation-clean; `AllocateBuffer` with an
+  absent `PoolType::SBT`/`PoolType::BVH` throws naming the capability (#398 M4).
 - **Image barriers and views ignored an image's mip levels and array layers (#404, M12a).** Every image
   barrier used to hard-code mip 0/layer 0 (`AppendReleaseTransfer`, `AppendAcquireTransfer`,
   `DeriveUseBarriers` and the present transition), so mip 1+ and layer 1+ were never transitioned; a

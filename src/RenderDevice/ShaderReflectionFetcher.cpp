@@ -7,6 +7,50 @@
 
 namespace Muyo
 {
+namespace
+{
+/// @param capability A SPIR-V capability the module declares.
+/// @return The Vulkan feature name the capability requires, or nullptr when this reflection does not model
+///         it as an optional device tier.
+///
+/// The names match `FeatureTierName(FeatureTier)` so the render graph can map a shader's requirement to the
+/// device's tier answer without a second table. Capabilities that are always enabled by the floor
+/// (`Int64`, `Shader`, ...) and capabilities that are not optional device features return nullptr.
+const char* VulkanFeatureForCapability(SpvCapability capability)
+{
+    switch (capability)
+    {
+        case SpvCapabilityRayQueryKHR:
+        case SpvCapabilityRayQueryProvisionalKHR:
+            return "rayQuery";
+        case SpvCapabilityRayTracingKHR:
+            return "rayTracingPipeline";
+        case SpvCapabilityMeshShadingEXT:
+            return "meshShader";
+        case SpvCapabilityFloat16:
+            return "shaderFloat16";
+        case SpvCapabilityInt16:
+            return "shaderInt16";
+        case SpvCapabilityInt8:
+            return "shaderInt8";
+        case SpvCapabilityStorageBuffer16BitAccess:
+            return "storageBuffer16BitAccess";
+        case SpvCapabilityUniformAndStorageBuffer16BitAccess:
+            return "uniformAndStorageBuffer16BitAccess";
+        case SpvCapabilityStorageBuffer8BitAccess:
+            return "storageBuffer8BitAccess";
+        case SpvCapabilityUniformAndStorageBuffer8BitAccess:
+            return "uniformAndStorageBuffer8BitAccess";
+        case SpvCapabilityDotProductInputAll:
+        case SpvCapabilityDotProductInput4x8Bit:
+        case SpvCapabilityDotProductInput4x8BitPacked:
+        case SpvCapabilityDotProduct:
+            return "shaderIntegerDotProduct";
+        default:
+            return nullptr;
+    }
+}
+}  // namespace
 
 ShaderReflection FetchShaderReflection(const SpirvCode& spirvCode)
 {
@@ -143,6 +187,20 @@ ShaderReflection FetchShaderReflection(const SpirvCode& spirvCode)
                 ep.workgroupSize = wg;
             }
             reflection.entryPoints.push_back(ep);
+        }
+    }
+
+    // Required Vulkan features, from the SPIR-V capabilities the module declares. Reflection reports the
+    // complete capability list, so a shader that uses ray queries, 16/8-bit arithmetic or a dot-product
+    // instruction carries its requirement here before `vkCreateShaderModule` is asked to accept it.
+    for (uint32_t i = 0; i < module.capability_count; ++i)
+    {
+        const char* sFeature = VulkanFeatureForCapability(module.capabilities[i].value);
+        if (sFeature == nullptr) continue;
+        if (std::find(reflection.requiredFeatures.begin(), reflection.requiredFeatures.end(), sFeature) ==
+            reflection.requiredFeatures.end())
+        {
+            reflection.requiredFeatures.emplace_back(sFeature);
         }
     }
 

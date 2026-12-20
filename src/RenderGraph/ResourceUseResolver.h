@@ -169,6 +169,10 @@ inline constexpr std::pair<UsageKey, UsagePolicy> K_USAGE_POLICIES[] = {
     {{ResourceUsage::TRANSFER_DEST, ResourceIOType::TRANSFER_WRITE},
      {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL}},
     // ───────────── Ray Tracing / Mesh / Work Graph ─────────────
+    // The two ACCEL_STRUCTURE rows name the trace/build scopes. `ResolveResourceUse` overrides the read
+    // stage per node queue - compute for a ray-query node, the ray-tracing stage for a trace node, the
+    // graphics shader stages for a graphics ray-query node - because the legal stage depends on what the
+    // node does with the structure (VUIDs 03927/06256). The access masks and the build stage stay here.
     {{ResourceUsage::ACCEL_STRUCTURE, ResourceIOType::READ},
      {VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR, VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR,
       VK_IMAGE_LAYOUT_UNDEFINED}},
@@ -201,18 +205,128 @@ constexpr std::optional<UsagePolicy> ResolvePolicy(UsageKey key)
     return std::nullopt;
 }
 
+/// Which optional device tiers a node's acceleration-structure use depends on.
+///
+/// Carried separately from `ResolveResourceUse` so the graph's tier answers can be tested without a device
+/// and so an unsupported chain fails naming the node, the resource and the missing tier instead of
+/// emitting a stage the device did not enable. A read from a compute or graphics node is a ray-query read
+/// (`bRayQueryEnabled`); a read from a ray-tracing node is a trace (`bRayTracingPipelineEnabled`); a write
+/// is an acceleration-structure build (`bAccelerationStructureEnabled`). Every acceleration-structure use
+/// needs `bAccelerationStructureEnabled` as well, because the build, read and dependency stages all require
+/// `VK_KHR_acceleration_structure` with `accelerationStructure`.
+struct UsageTierPolicy
+{
+    bool bAccelerationStructureEnabled = false;  ///< `VK_KHR_acceleration_structure` with `accelerationStructure`.
+    bool bRayQueryEnabled = false;               ///< `VK_KHR_ray_query` with `rayQuery`.
+    bool bRayTracingPipelineEnabled = false;     ///< `VK_KHR_ray_tracing_pipeline` with `rayTracingPipeline`.
+};
+
+/// @param queueType A node's queue type.
+/// @return The queue name used in diagnostics.
+constexpr const char* QueueTypeName(QueueType queueType)
+{
+    switch (queueType)
+    {
+        case QueueType::GRAPHICS:
+            return "GRAPHICS";
+        case QueueType::COMPUTE:
+            return "COMPUTE";
+        case QueueType::COPY:
+            return "COPY";
+        case QueueType::RAY_TRACING:
+            return "RAY_TRACING";
+        case QueueType::CPU:
+            return "CPU";
+        case QueueType::COUNT:
+            break;
+    }
+    return "(unknown queue)";
+}
+
+/// Rejects an acceleration-structure use whose queue or device tier cannot back its barrier stage.
+///
+/// Device-free: the caller passes the device's tier answers as `policy`, so the unsupported-tier path is
+/// testable on any machine and a device without ray query, an RT pipeline or acceleration structures
+/// reports a named graph error rather than a validation VUID.
+///
+/// @param nodeName  Node that declared the use; named in the message.
+/// @param use       The resolved use.
+/// @param queueType Queue the node runs on.
+/// @param policy    Which acceleration-structure tiers the device enabled.
+/// @throws std::runtime_error if the use is an acceleration-structure read on an unsupported queue or a
+///         device without the required tier, or an acceleration-structure write without
+///         `accelerationStructure`.
+inline void ValidateUsageTierPolicy(const std::string& nodeName, const ResolvedResourceUse& use, QueueType queueType,
+                                    const UsageTierPolicy& policy)
+{
+    if (use.usage != ResourceUsage::ACCEL_STRUCTURE) return;
+
+    const std::string sPrefix = "Node '" + nodeName + "' uses acceleration structure '" + use.handle + "' as " +
+                                NameOf(use.io) + " on a " + QueueTypeName(queueType) + " node";
+    if (!policy.bAccelerationStructureEnabled)
+    {
+        throw std::runtime_error(sPrefix + ", which requires " VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME
+                                           " with accelerationStructure; this device did not enable it.");
+    }
+    if (use.io == ResourceIOType::WRITE)
+    {
+        if (queueType == QueueType::CPU)
+        {
+            throw std::runtime_error(sPrefix +
+                                     ", but a CPU node records no command buffer and cannot build an acceleration "
+                                     "structure; build it in a GPU node.");
+        }
+        return;
+    }
+    if (use.io != ResourceIOType::READ) return;
+
+    switch (queueType)
+    {
+        case QueueType::COMPUTE:
+        case QueueType::GRAPHICS:
+            if (!policy.bRayQueryEnabled)
+            {
+                throw std::runtime_error(sPrefix + ", which requires " VK_KHR_RAY_QUERY_EXTENSION_NAME
+                                                   " with rayQuery; this device did not enable it.");
+            }
+            return;
+        case QueueType::RAY_TRACING:
+            if (!policy.bRayTracingPipelineEnabled)
+            {
+                throw std::runtime_error(sPrefix + ", which requires " VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME
+                                                   " with rayTracingPipeline; this device did not enable it.");
+            }
+            return;
+        case QueueType::COPY:
+        case QueueType::CPU:
+        case QueueType::COUNT:
+            throw std::runtime_error(sPrefix +
+                                     "; an acceleration-structure read is supported on a COMPUTE node (ray query), "
+                                     "a RAY_TRACING node (trace) or a GRAPHICS node (ray query).");
+    }
+    throw std::runtime_error(sPrefix + "; unsupported queue type.");
+}
+
 /// Resolve a node's `ResourceUse` into a `ResolvedResourceUse`.
 ///
 /// Fills in the barrier stages/access and (for images) the target layout from `K_USAGE_POLICIES`, and copies
 /// the binding information through.
 ///
 /// The declaration alone decides what a write means: `WRITE` is a shader store and `HOST_WRITE` is a host
-/// write through a mapping (#152). The node's queue type is deliberately **not** consulted - it was the proxy
-/// that used to make the choice, and it was wrong for a GPU node that maps a buffer.
+/// write through a mapping (#152). The node's queue type is deliberately **not** consulted for that choice -
+/// it was the proxy that used to make it, and it was wrong for a GPU node that maps a buffer. The queue is
+/// consulted only for acceleration-structure stages, where the legal stage is what the node does with the
+/// structure.
 ///
-/// @param use The declared resource use.
+/// @param use       The declared resource use.
+/// @param queueType Queue the node runs on. It selects the acceleration-structure read stage: the compute
+///                  stage for a ray-query node, the ray-tracing shader stage for a trace node, or the
+///                  graphics shader stages for a graphics ray-query node. Every other use is queue
+///                  independent; the default is `QueueType::GRAPHICS`.
 /// @return The resolved use consumed by the graph's barrier and binding logic.
-inline ResolvedResourceUse ResolveResourceUse(const ResourceUse& use)
+/// @throws std::runtime_error if the pair has no barrier policy, or if an acceleration-structure read names
+///         a queue type with no shader stage.
+inline ResolvedResourceUse ResolveResourceUse(const ResourceUse& use, QueueType queueType = QueueType::GRAPHICS)
 {
     // Special handling
     if (use.usage == ResourceUsage::PUSH_CONSTANTS)
@@ -243,6 +357,51 @@ inline ResolvedResourceUse ResolveResourceUse(const ResourceUse& use)
     resolved.access = policy->access;
     resolved.bufferRange = use.bufferRange;
     resolved.imageRange = use.imageRange;
+
+    // Acceleration-structure stages are queue-dependent. The table's read row names the trace stage; a
+    // compute ray query is compute work and a graphics ray query is graphics-stage work. A build is the
+    // acceleration-structure build stage on any GPU queue.
+    if (use.usage == ResourceUsage::ACCEL_STRUCTURE)
+    {
+        if (use.io == ResourceIOType::WRITE)
+        {
+            if (queueType == QueueType::CPU)
+            {
+                throw std::runtime_error("Resource '" + use.handle +
+                                         "': ACCEL_STRUCTURE WRITE has no pipeline stage on a CPU node; build the "
+                                         "structure in a GPU node.");
+            }
+            resolved.stages = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+        }
+        else if (use.io == ResourceIOType::READ)
+        {
+            switch (queueType)
+            {
+                case QueueType::COMPUTE:
+                    resolved.stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                    break;
+                case QueueType::RAY_TRACING:
+                    resolved.stages = VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
+                    break;
+                case QueueType::GRAPHICS:
+                    resolved.stages = VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT |
+                                      VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                                      VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT |
+                                      VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT |
+                                      VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT |
+                                      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                    break;
+                case QueueType::COPY:
+                case QueueType::CPU:
+                case QueueType::COUNT:
+                    throw std::runtime_error(
+                        "Resource '" + use.handle + "': ACCEL_STRUCTURE READ has no shader stage on a " +
+                        QueueTypeName(queueType) +
+                        " node; acceleration-structure reads are supported on COMPUTE (ray query), RAY_TRACING "
+                        "(trace) and GRAPHICS (ray query) nodes.");
+            }
+        }
+    }
 
     if (use.kind == ResourceKind::IMAGE)
     {

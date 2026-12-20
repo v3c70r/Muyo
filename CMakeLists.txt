@@ -50,12 +50,9 @@ endif()
 # the package rules are opt-in there and on by default at the top level (#73).
 option(MUYO_RG_INSTALL "Generate the muyo_rg install rules and CMake package" ${MUYO_TOP_LEVEL})
 # Compile time features
-option (FEATURE_RAY_TRACING "Compile with ray tracing feature" off)
+option (FEATURE_RAY_TRACING "Request the ray-tracing pipeline in the test fixtures (device features are runtime-queried)" off)
 option (FEATURE_SYNCHRONIZATION2 "Compile with ray tracing feature" off)
 option (FEATURE_USE_SDL "Use SDL as window system" off)
-if (${FEATURE_RAY_TRACING})
-    add_compile_definitions(FEATURE_RAY_TRACING)
-endif()
 
 if (${FEATURE_SYNCHRONIZATION2})
     add_compile_definitions(FEATURE_SYNCHRONIZATION2)
@@ -261,13 +258,10 @@ target_link_libraries(muyo_device PUBLIC
     VulkanMemoryAllocator
     SPIRV-Reflect)
 
-# `IsRayTracingSupported` is inline in the device's public header, so a consumer has to compile it with
-# the same definition as the library's translation units. `add_compile_definitions` is directory-scoped
-# and does not cross the target interface, so without this an RT build's consumer sees false while
-# VkMemoryAllocator.cpp compiled the RT path.
-if (FEATURE_RAY_TRACING)
-    target_compile_definitions(muyo_device PUBLIC FEATURE_RAY_TRACING)
-endif()
+# `FEATURE_RAY_TRACING` is deliberately not a definition of the library targets: M4 (#398) retired the
+# compile-time ray-tracing gate, so ray query, the RT pipeline, the allocator's SBT/BVH pools and the graph
+# stages are runtime capability decisions in every build configuration. The option only tells the
+# pre-M4 test fixtures whether to request the RT pipeline; `rg_tests` gets the definition below.
 
 # The device's public headers include each other by bare name ("VkRenderDevice.h"), so `src/RenderDevice`
 # is the whole include interface. `ScopedMarker` lives in `src/Debug/ScopedMarker.h` instead: it composes
@@ -525,6 +519,7 @@ add_executable(tests
     src/tests/CaptureToolTest.cpp
     src/tests/DescriptorHeapServiceTest.cpp
     src/tests/DeviceCapabilityLookupTests.cpp
+    src/tests/DeviceFeatureTierPolicyTests.cpp
     src/tests/DeviceEvidenceTest.cpp
     src/tests/ErrorReportingTests.cpp
     src/tests/PSODescTest.cpp
@@ -557,6 +552,7 @@ add_executable(rg_tests
     src/tests/DebugCallbackTests.cpp
     src/tests/DescriptorHeapServiceDeviceTests.cpp
     src/tests/DeviceCapabilityTests.cpp
+    src/tests/DeviceFeatureTierTests.cpp
     src/tests/DeviceEnumerationProbeTests.cpp
     src/tests/MuyoVersionTest.cpp
     src/tests/RenderGraphDepthClearTests.cpp
@@ -565,6 +561,7 @@ add_executable(rg_tests
     src/tests/RenderGraphImageSubresourceTests.cpp
     src/tests/RenderGraphMeshPipelineTests.cpp
     src/tests/RenderGraphPipelineCacheTests.cpp
+    src/tests/RenderGraphRayQueryTests.cpp
     src/tests/RenderGraphShaderCacheTests.cpp
     src/tests/RenderGraphStandaloneTests.cpp
     src/tests/RenderGraphTimingDeviceTests.cpp
@@ -579,6 +576,11 @@ target_compile_definitions(rg_tests PRIVATE
     MUYO_RG_EXPECTED_MINOR=${PROJECT_VERSION_MINOR}
     MUYO_RG_EXPECTED_PATCH=${PROJECT_VERSION_PATCH}
     MUYO_RG_EXPECTED_STRING=\"${PROJECT_VERSION}\")
+if (FEATURE_RAY_TRACING)
+    # Test-side only: the pre-M4 fixtures request the RT pipeline in an RT build. No library translation
+    # unit sees this definition any more.
+    target_compile_definitions(rg_tests PRIVATE FEATURE_RAY_TRACING)
+endif()
 muyo_enable_deprecation_errors(rg_tests)
 catch_discover_tests(rg_tests)
 

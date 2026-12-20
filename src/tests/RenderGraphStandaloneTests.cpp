@@ -563,10 +563,7 @@ TEST_CASE("RenderGraph standalone: an aliased transient waits for the previous s
     // not share a slot at all: host writes run before the submission's GPU work, so no device barrier can
     // order an earlier member's GPU use before a later member's host write.
     ValidatedGraphDevice standalone;
-    if (!standalone.bAllocatorReady)
-    {
-        SKIP("the ray-tracing allocator needs ray-tracing device extensions this device does not expose");
-    }
+    REQUIRE(standalone.bAllocatorReady);
     REQUIRE(standalone.device.IsValidationLayerEnabled());
     REQUIRE(standalone.device.HasDebugMessenger());
     VkGraphResourceAllocator graphAllocator(standalone.device, standalone.allocator);
