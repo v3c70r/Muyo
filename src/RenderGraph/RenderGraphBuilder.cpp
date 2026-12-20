@@ -188,44 +188,13 @@ void ValidateAccelerationStructureContract(const std::string& sPrefix,
     }
 }
 
-bool IsDepthFormat(VkFormat format)
-{
-    switch (format)
-    {
-        case VK_FORMAT_D16_UNORM:
-        case VK_FORMAT_X8_D24_UNORM_PACK32:
-        case VK_FORMAT_D32_SFLOAT:
-        case VK_FORMAT_D16_UNORM_S8_UINT:
-        case VK_FORMAT_D24_UNORM_S8_UINT:
-        case VK_FORMAT_D32_SFLOAT_S8_UINT:
-            return true;
-        default:
-            return false;
-    }
-}
-
-/// @param format An image format.
-/// @return True when the format carries a stencil aspect.
-bool HasStencilAspect(VkFormat format)
-{
-    switch (format)
-    {
-        case VK_FORMAT_D16_UNORM_S8_UINT:
-        case VK_FORMAT_D24_UNORM_S8_UINT:
-        case VK_FORMAT_D32_SFLOAT_S8_UINT:
-            return true;
-        default:
-            return false;
-    }
-}
-
 VkImageAspectFlags AspectForFormat(VkFormat format)
 {
-    if (HasStencilAspect(format))
+    if (Muyo::RenderGraph::HasStencilAspect(format))
     {
         return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
     }
-    if (IsDepthFormat(format)) return VK_IMAGE_ASPECT_DEPTH_BIT;
+    if (Muyo::RenderGraph::IsDepthStencilFormat(format)) return VK_IMAGE_ASPECT_DEPTH_BIT;
     return VK_IMAGE_ASPECT_COLOR_BIT;
 }
 
@@ -383,6 +352,20 @@ void ValidateResourceDesc(const std::string& handle, const ResourceDesc& desc)
                                              std::to_string(d.mips) + " mips and " + std::to_string(d.layers) +
                                              " layers; both must be at least 1.");
                 }
+                if (!IsValidSampleCount(d.sampleCount))
+                {
+                    throw std::runtime_error("AddResource('" + handle +
+                                             "') declares an image with an invalid sampleCount value " +
+                                             std::to_string(static_cast<uint32_t>(d.sampleCount)) +
+                                             "; use VK_SAMPLE_COUNT_1_BIT, 2, 4, 8, 16, 32 or 64.");
+                }
+                if (SampleCountValue(d.sampleCount) > 1 && d.mips > 1)
+                {
+                    throw std::runtime_error("AddResource('" + handle + "') declares a multisampled image (" +
+                                             NameOfSampleCount(d.sampleCount) + ") with " + std::to_string(d.mips) +
+                                             " mip levels; Vulkan requires mips == 1 when sampleCount is above 1 "
+                                             "(VUID-VkImageCreateInfo-samples-02257).");
+                }
             }
             if (d.usage == 0)
             {
@@ -445,6 +428,7 @@ struct RenderGraphBuilder::Impl
         uint32_t costHint = 1;
         std::vector<VkClearValue> attachmentClearValues;
         std::optional<VkClearDepthStencilValue> depthStencilClearValue;
+        std::vector<ResolveAttachment> resolveAttachments;
         std::vector<SpecializationValue> specializationConstants;
         RenderGraphNodeCallback execute;
     };
@@ -485,9 +469,9 @@ struct RenderGraphBuilder::Impl
         /// Effective declaration: a graph-owned buffer the heap binds carries
         /// `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT` here even when the caller did not declare it (#337).
         ResourceDesc desc;
-        TransientLiveRange liveRange;         ///< First/last execution-order use.
-        uint64_t sharingDomain = 0;           ///< Queue family, one-based; 0 means no GPU use.
-        bool canShareSlot = true;             ///< False when its uses span families or it is host-written.
+        TransientLiveRange liveRange;  ///< First/last execution-order use.
+        uint64_t sharingDomain = 0;    ///< Queue family, one-based; 0 means no GPU use.
+        bool canShareSlot = true;      ///< False when its uses span families or it is host-written.
     };
 
     /// The previous slot occupant's last-use scope, seeded into a successor's first barrier at Execute (#366).
@@ -870,6 +854,21 @@ struct RenderGraphBuilder::Impl
     /// @return Mip level count and array layer count.
     std::pair<uint32_t, uint32_t> ResolveImageMipAndLayerCounts(const ResourceHandle& handle) const;
 
+    /// Resolve the image format a handle declares or an import reports, preferring the import.
+    /// @param handle Image handle to look up.
+    /// @return The image's format, or `VK_FORMAT_UNDEFINED` when it cannot be resolved.
+    VkFormat ResolveImageFormat(const ResourceHandle& handle) const;
+
+    /// Resolve the base extent an image handle declares or an import reports, preferring the import.
+    /// @param handle Image handle to look up.
+    /// @return The image's base extent, or `{0, 0}` when it cannot be resolved.
+    VkExtent2D ResolveImageExtent(const ResourceHandle& handle) const;
+
+    /// Resolve the sample count an image handle declares or an import reports, preferring the import.
+    /// @param handle Image handle to look up.
+    /// @return The image's sample count; `VK_SAMPLE_COUNT_1_BIT` when the handle names no image.
+    VkSampleCountFlagBits ResolveImageSampleCount(const ResourceHandle& handle) const;
+
     /// Validate every image subresource range in one node against the image's current mip/layer counts.
     ///
     /// Also rejects a range on a non-image and a partial range whose image's whole-image view cannot yield a
@@ -902,6 +901,69 @@ struct RenderGraphBuilder::Impl
     ///         level and one array layer, or if it needs a per-use view on an imported image.
     void ValidateNodeAttachmentImageShapes(const std::string& nodeName,
                                            const std::vector<ResolvedResourceUse>& uses) const;
+
+    /// Return the common sample count of a node's rendered attachments, or nothing when it renders to none.
+    ///
+    /// A dynamic-rendering instance requires every colour, depth and stencil attachment to share one sample
+    /// count (`VUID-VkRenderingInfo-multisampledRenderToSingleSampled-06857`); the sample count is read from
+    /// the declared image or the currently imported one, so a re-pointed import is seen.
+    /// @param nodeName Node whose uses are checked, named in the error.
+    /// @param uses     The node's resolved uses.
+    /// @return The common sample count, or nothing when the node has no rendered attachment.
+    /// @throws std::runtime_error if two rendered attachments of the node disagree.
+    std::optional<VkSampleCountFlagBits> CommonAttachmentSampleCount(
+        const std::string& nodeName, const std::vector<ResolvedResourceUse>& uses) const;
+
+    /// Validate the rendered attachments' sample counts and their match with the graphics pipeline.
+    ///
+    /// @param nodeName           Node whose uses are checked, named in the error.
+    /// @param uses               The node's resolved uses.
+    /// @param pipelineSampleCount `PSODesc::multisampleState.sampleCount` for a node that builds a graphics
+    ///                           pipeline, or nothing for a shaderless/non-graphics node.
+    /// @param expectedSampleCount The compiled node's expected sample count at `Execute()`, or nothing at
+    ///                           `Build()` where the declaration is authoritative.
+    /// @throws std::runtime_error if the rendered attachments disagree with each other or with the pipeline
+    ///         or compiled expectation; the message names the node, the attachments and their counts.
+    void ValidateNodeAttachmentSampleCounts(const std::string& nodeName, const std::vector<ResolvedResourceUse>& uses,
+                                            std::optional<uint8_t> pipelineSampleCount,
+                                            std::optional<VkSampleCountFlagBits> expectedSampleCount) const;
+
+    /// Validate each rendered attachment's format and sample count against the device's format properties.
+    ///
+    /// Complements `ValidateImageDeclarationSampleSupport` for imported attachments, whose creation the graph
+    /// cannot see: the graph asks `vkGetPhysicalDeviceImageFormatProperties2` for the attachment role's usage
+    /// and the sample count `IGraphImage::GetImageSampleCount()` reports, so a re-pointed or misreported import
+    /// that the device cannot render is rejected by name.
+    /// @param nodeName Node whose uses are checked, named in the error.
+    /// @param uses     The node's resolved uses.
+    /// @throws std::runtime_error if a rendered attachment's format/sample count is unsupported for its role.
+    void ValidateNodeAttachmentSampleSupport(const std::string& nodeName,
+                                             const std::vector<ResolvedResourceUse>& uses) const;
+
+    /// Validate every resolve pairing of a node for compatibility and, at `Build()`, device support.
+    ///
+    /// Checks the pairing's sample counts (source multisampled, target single-sampled), format and effective
+    /// extent, target attachment usage bit, colour integer/non-integer resolve mode, and the device's depth
+    /// and stencil resolve modes with the `independentResolve`/`independentResolveNone` rules. Also rejects a
+    /// `RESOLVE_ATTACHMENT` use with no pairing and a pairing whose source or target use is missing.
+    ///
+    /// @param nodeName           Node whose uses are checked, named in the error.
+    /// @param uses               The node's resolved uses.
+    /// @param resolveAttachments The node's declared resolve pairings.
+    /// @param bCheckDeviceSupport True at `Build()`/`Execute()` to also query the device's format/sample
+    ///                           support for the source and target; false to check only compatibility.
+    /// @throws std::runtime_error if a pairing is incompatible or unsupported by the device.
+    void ValidateNodeResolveAttachments(const std::string& nodeName, const std::vector<ResolvedResourceUse>& uses,
+                                        const std::vector<ResolveAttachment>& resolveAttachments,
+                                        bool bCheckDeviceSupport) const;
+
+    /// Validate every graph-owned image declaration's format, usage and sample count against the device.
+    ///
+    /// Queries `vkGetPhysicalDeviceImageFormatProperties2` for the usage flags the image is actually created
+    /// with (including the persistent path's `SAMPLED_BIT`), so an unsupported format/sample combination fails
+    /// at `Build()` naming the resource, format, usage and sample count rather than at `vkCreateImage`.
+    /// @throws std::runtime_error if the device does not support the declared format/sample combination.
+    void ValidateImageDeclarationSampleSupport() const;
 
     /// Return the view a rendered-attachment use attaches.
     ///
@@ -1449,6 +1511,7 @@ std::string MakePipelineKey(QueueType queueType, const std::vector<std::uint64_t
     AppendPipelineKey(key, pso.multisampleState.sampleCount);
     AppendPipelineKey(key, static_cast<uint8_t>(pso.multisampleState.sampleShadingEnable));
     AppendPipelineKey(key, pso.multisampleState.minSampleShading);
+    AppendPipelineKey(key, static_cast<uint8_t>(pso.multisampleState.alphaToCoverageEnable));
 
     AppendPipelineKey(key, static_cast<uint32_t>(colorFormats.size()));
     for (const VkFormat format : colorFormats) AppendPipelineKey(key, static_cast<uint32_t>(format));
@@ -2124,6 +2187,9 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
     ValidateNodeAccelerationStructures(rgn.name, result.resourceUses);
     result.attachmentClearValues = rgn.attachmentClearValues;
     result.depthStencilClearValue = rgn.depthStencilClearValue;
+    result.resolveAttachments = rgn.resolveAttachments;
+    result.attachmentSampleCount =
+        CommonAttachmentSampleCount(rgn.name, result.resourceUses).value_or(VK_SAMPLE_COUNT_1_BIT);
     result.async = rgn.async;
     result.queueType = rgn.queueType;
     result.isRayTracing = (rgn.queueType == QueueType::RAY_TRACING);
@@ -2365,11 +2431,21 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
         specializationInfo.pData = specializationValues.empty() ? nullptr : specializationValues.data();
         const VkSpecializationInfo* pSpecializationInfo = specializationEntries.empty() ? nullptr : &specializationInfo;
 
+        // A combined depth/stencil attachment is recorded as both the depth and the stencil attachment in
+        // `VkRenderingInfo`, so the dynamic-rendering pipeline must name its format in both fields
+        // (`VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08917`); a depth-only format leaves the stencil
+        // format undefined because no stencil attachment is recorded. The stencil format is derived from the
+        // depth format, which the pipeline key already records.
+        const VkFormat stencilAttachmentFormat =
+            depthAttachmentFormat != VK_FORMAT_UNDEFINED && HasStencilAspect(depthAttachmentFormat)
+                ? depthAttachmentFormat
+                : VK_FORMAT_UNDEFINED;
         VkPipelineRenderingCreateInfo renderingInfo{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
             .colorAttachmentCount = static_cast<uint32_t>(colorAttachmentFormats.size()),
             .pColorAttachmentFormats = colorAttachmentFormats.empty() ? nullptr : colorAttachmentFormats.data(),
             .depthAttachmentFormat = depthAttachmentFormat,
+            .stencilAttachmentFormat = stencilAttachmentFormat,
         };
 
         // Every GPU pipeline kind is cached on every input that changes its creation and on nothing
@@ -2634,12 +2710,13 @@ bool IsAttachmentUsage(ResourceUsage usage)
 }
 
 /// @param usage A use's semantic role.
-/// @return True when the graph records the image in `VkRenderingInfo`, where one mip level and one layer are
-///         attached through the image's whole-image view.
+/// @return True when the graph records the image in `VkRenderingInfo` (as an attachment or as a resolve
+///         target's `resolveImageView`), where one mip level and one layer are attached through a
+///         single-mip, single-layer view.
 bool IsRenderedAttachmentUsage(ResourceUsage usage)
 {
     return usage == ResourceUsage::COLOR_ATTACHMENT || usage == ResourceUsage::DEPTH_STENCIL_ATTACHMENT ||
-           usage == ResourceUsage::PRESENT;
+           usage == ResourceUsage::PRESENT || usage == ResourceUsage::RESOLVE_ATTACHMENT;
 }
 
 /// Check that a rendered attachment use covers exactly one mip level and one array layer.
@@ -2720,6 +2797,59 @@ void ValidateAttachmentImageShape(const std::string& nodeName, const ResolvedRes
     }
 }
 
+/// Format a `VkSampleCountFlags` mask as the sample counts it names, for diagnostics.
+/// @param counts Sample-count mask to describe.
+/// @return Comma-separated sample counts, or `none` when the mask is zero.
+std::string FormatSampleCounts(VkSampleCountFlags counts)
+{
+    std::string sCounts;
+    constexpr std::array<VkSampleCountFlagBits, 7> kAllCounts{
+        VK_SAMPLE_COUNT_1_BIT,  VK_SAMPLE_COUNT_2_BIT,  VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_8_BIT,
+        VK_SAMPLE_COUNT_16_BIT, VK_SAMPLE_COUNT_32_BIT, VK_SAMPLE_COUNT_64_BIT};
+    for (const VkSampleCountFlagBits count : kAllCounts)
+    {
+        if ((counts & count) == 0) continue;
+        if (!sCounts.empty()) sCounts += ", ";
+        sCounts += std::to_string(SampleCountValue(count));
+    }
+    return sCounts.empty() ? "none" : sCounts;
+}
+
+/// Reject a format/usage/sample-count combination this device does not support.
+/// @param subject        Caller and resource being validated, ending in a colon or "but ".
+/// @param physicalDevice Device whose image format support decides.
+/// @param format         Image format.
+/// @param usage          Usage flags the image is created with.
+/// @param sampleCount    Sample count the image is created with.
+/// @throws std::runtime_error if the format/usage combination is unsupported or does not list `sampleCount`.
+void ValidateImageSampleSupport(const std::string& subject, VkPhysicalDevice physicalDevice, VkFormat format,
+                                VkImageUsageFlags usage, VkSampleCountFlagBits sampleCount)
+{
+    const std::string sSample = std::to_string(static_cast<uint32_t>(SampleCountValue(sampleCount))) + " (" +
+                                NameOfSampleCount(sampleCount) + ")";
+    if (!IsValidSampleCount(sampleCount))
+    {
+        throw std::runtime_error(subject + "sampleCount " + sSample +
+                                 " is not a Vulkan sample count (1, 2, 4, 8, 16, 32 or 64).");
+    }
+    const VkSampleCountFlags supported = QueryOptimalTilingImageSampleCounts(physicalDevice, format, usage);
+    if (supported == 0)
+    {
+        throw std::runtime_error(subject + "format " + std::to_string(static_cast<int>(format)) +
+                                 " is not supported for 2D optimal-tiling images with usage flags " +
+                                 std::to_string(static_cast<uint32_t>(usage)) +
+                                 " on this device (vkGetPhysicalDeviceImageFormatProperties2 reported no supported "
+                                 "sample counts).");
+    }
+    if ((supported & sampleCount) == 0)
+    {
+        throw std::runtime_error(subject + "format " + std::to_string(static_cast<int>(format)) +
+                                 " does not support sampleCount " + sSample + " with usage flags " +
+                                 std::to_string(static_cast<uint32_t>(usage)) +
+                                 " on this device; supported sample counts: " + FormatSampleCounts(supported) + ".");
+    }
+}
+
 /// The allocation usage a semantic role requires, and the kinds that admit it.
 ///
 /// A role selects a barrier policy, but it also promises something about the allocation: `STORAGE_IMAGE`
@@ -2762,6 +2892,9 @@ std::optional<UsageAllocationRequirement> GetUsageAllocationRequirement(Resource
                                               .imageFlagName = "VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT",
                                               .imageFlag = VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT};
         case ResourceUsage::RESOLVE_ATTACHMENT:
+            // Which attachment bit the target needs depends on its paired source's role, so the bit is
+            // checked by resolve-pairing validation at Build/Execute rather than from the use alone.
+            return UsageAllocationRequirement{.bImage = true};
         case ResourceUsage::PRESENT:
             return UsageAllocationRequirement{.bImage = true,
                                               .imageFlagName = "VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT",
@@ -2945,7 +3078,7 @@ void ValidateUseAgainstResource(const std::string& nodeName, const ResourceUse& 
     if (resourceKind == ResourceKind::BUFFER)
     {
         const auto& bufferDesc = std::get<BufferResourceDesc>(*desc);
-        if ((bufferDesc.usage & requirement->bufferFlag) == 0)
+        if (requirement->bufferFlag != 0 && (bufferDesc.usage & requirement->bufferFlag) == 0)
         {
             throw std::runtime_error("Node '" + nodeName + "' uses buffer '" + use.handle + "' as " +
                                      NameOf(use.usage) + ", but it was declared without " +
@@ -2955,7 +3088,9 @@ void ValidateUseAgainstResource(const std::string& nodeName, const ResourceUse& 
     else
     {
         const auto& imageDesc = std::get<ImageResourceDesc>(*desc);
-        if ((imageDesc.usage & requirement->imageFlag) == 0)
+        // A role with no fixed attachment bit (RESOLVE_ATTACHMENT) checks its role-dependent bit in
+        // `ValidateNodeResolveAttachments`, where the paired source's role is known.
+        if (requirement->imageFlag != 0 && (imageDesc.usage & requirement->imageFlag) == 0)
         {
             throw std::runtime_error("Node '" + nodeName + "' uses image '" + use.handle + "' as " + NameOf(use.usage) +
                                      ", but it was declared without " + requirement->imageFlagName + ".");
@@ -2982,6 +3117,60 @@ std::pair<uint32_t, uint32_t> RenderGraphBuilder::Impl::ResolveImageMipAndLayerC
         }
     }
     return {1, 1};
+}
+
+VkFormat RenderGraphBuilder::Impl::ResolveImageFormat(const ResourceHandle& handle) const
+{
+    // Imported first, matching `ResolveResource`: an import wins over a declaration of the same handle.
+    if (const auto it = m_importedResources.find(handle); it != m_importedResources.end() && it->second != nullptr &&
+                                                          it->second->GetResourceKind() == ResourceKind::IMAGE)
+    {
+        return static_cast<const IGraphImage*>(it->second)->GetImageFormat();
+    }
+    if (const std::optional<ResourceDesc> desc = GetResourceDesc(handle); desc.has_value())
+    {
+        if (const auto* pImageDesc = std::get_if<ImageResourceDesc>(&*desc))
+        {
+            return pImageDesc->format;
+        }
+    }
+    return VK_FORMAT_UNDEFINED;
+}
+
+VkExtent2D RenderGraphBuilder::Impl::ResolveImageExtent(const ResourceHandle& handle) const
+{
+    // Imported first, matching `ResolveResource`: an import wins over a declaration of the same handle.
+    if (const auto it = m_importedResources.find(handle); it != m_importedResources.end() && it->second != nullptr &&
+                                                          it->second->GetResourceKind() == ResourceKind::IMAGE)
+    {
+        return static_cast<const IGraphImage*>(it->second)->GetImageExtent();
+    }
+    if (const std::optional<ResourceDesc> desc = GetResourceDesc(handle); desc.has_value())
+    {
+        if (const auto* pImageDesc = std::get_if<ImageResourceDesc>(&*desc))
+        {
+            return pImageDesc->extent;
+        }
+    }
+    return {0, 0};
+}
+
+VkSampleCountFlagBits RenderGraphBuilder::Impl::ResolveImageSampleCount(const ResourceHandle& handle) const
+{
+    // Imported first, matching `ResolveResource`: an import wins over a declaration of the same handle.
+    if (const auto it = m_importedResources.find(handle); it != m_importedResources.end() && it->second != nullptr &&
+                                                          it->second->GetResourceKind() == ResourceKind::IMAGE)
+    {
+        return static_cast<const IGraphImage*>(it->second)->GetImageSampleCount();
+    }
+    if (const std::optional<ResourceDesc> desc = GetResourceDesc(handle); desc.has_value())
+    {
+        if (const auto* pImageDesc = std::get_if<ImageResourceDesc>(&*desc))
+        {
+            return pImageDesc->sampleCount;
+        }
+    }
+    return VK_SAMPLE_COUNT_1_BIT;
 }
 
 void RenderGraphBuilder::Impl::ValidateNodeImageSubresourceRanges(const std::string& nodeName,
@@ -3034,6 +3223,250 @@ void RenderGraphBuilder::Impl::ValidateNodeAttachmentImageShapes(const std::stri
         if (!IsRenderedAttachmentUsage(use.usage) || use.kind != ResourceKind::IMAGE) continue;
         const auto [mipLevels, arrayLayers] = ResolveImageMipAndLayerCounts(use.handle);
         ValidateAttachmentImageShape(nodeName, use, mipLevels, arrayLayers, IsImportedResource(use.handle));
+    }
+}
+
+std::optional<VkSampleCountFlagBits> RenderGraphBuilder::Impl::CommonAttachmentSampleCount(
+    const std::string& nodeName, const std::vector<ResolvedResourceUse>& uses) const
+{
+    const ResolvedResourceUse* pFirstAttachment = nullptr;
+    VkSampleCountFlagBits firstSampleCount = VK_SAMPLE_COUNT_1_BIT;
+    for (const ResolvedResourceUse& use : uses)
+    {
+        if (use.kind != ResourceKind::IMAGE) continue;
+        if (use.usage != ResourceUsage::COLOR_ATTACHMENT && use.usage != ResourceUsage::DEPTH_STENCIL_ATTACHMENT &&
+            use.usage != ResourceUsage::PRESENT)
+        {
+            continue;
+        }
+        const VkSampleCountFlagBits sampleCount = ResolveImageSampleCount(use.handle);
+        if (pFirstAttachment == nullptr)
+        {
+            pFirstAttachment = &use;
+            firstSampleCount = sampleCount;
+            continue;
+        }
+        if (sampleCount != firstSampleCount)
+        {
+            throw std::runtime_error(
+                "Node '" + nodeName + "' renders attachment '" + pFirstAttachment->handle + "' with sampleCount " +
+                std::to_string(SampleCountValue(firstSampleCount)) + " (" + NameOfSampleCount(firstSampleCount) +
+                ") and attachment '" + use.handle + "' with sampleCount " +
+                std::to_string(SampleCountValue(sampleCount)) + " (" + NameOfSampleCount(sampleCount) +
+                "); every colour, depth and stencil attachment of one dynamic-rendering instance must share one "
+                "sample count (VUID-VkRenderingInfo-multisampledRenderToSingleSampled-06857). Declare them with the "
+                "same ImageResourceDesc::sampleCount.");
+        }
+    }
+    if (pFirstAttachment == nullptr) return std::nullopt;
+    return firstSampleCount;
+}
+
+void RenderGraphBuilder::Impl::ValidateNodeAttachmentSampleCounts(
+    const std::string& nodeName, const std::vector<ResolvedResourceUse>& uses,
+    std::optional<uint8_t> pipelineSampleCount, std::optional<VkSampleCountFlagBits> expectedSampleCount) const
+{
+    const std::optional<VkSampleCountFlagBits> commonSampleCount = CommonAttachmentSampleCount(nodeName, uses);
+    if (!commonSampleCount.has_value()) return;
+
+    const uint8_t nAttachmentSamples = SampleCountValue(*commonSampleCount);
+    if (expectedSampleCount.has_value() && *expectedSampleCount != *commonSampleCount)
+    {
+        throw std::runtime_error(
+            "Node '" + nodeName + "' was compiled for " + std::to_string(SampleCountValue(*expectedSampleCount)) +
+            "x attachments, but its rendered attachments now report sampleCount " + std::to_string(nAttachmentSamples) +
+            " (" + NameOfSampleCount(*commonSampleCount) +
+            "); an imported attachment re-pointed to a different sample count does not match the compiled "
+            "pipeline, so re-point it before Build() or rebuild the graph with Build().");
+    }
+    if (!pipelineSampleCount.has_value()) return;
+
+    // An invalid `sampleCount` keeps its established `std::invalid_argument` diagnosis from
+    // `BuildPSODescVulkanState`; only a valid count that disagrees with the attachments is a mismatch here.
+    const bool bValidPipelineSampleCount = *pipelineSampleCount == 1 || *pipelineSampleCount == 2 ||
+                                           *pipelineSampleCount == 4 || *pipelineSampleCount == 8 ||
+                                           *pipelineSampleCount == 16 || *pipelineSampleCount == 32 ||
+                                           *pipelineSampleCount == 64;
+    if (!bValidPipelineSampleCount || *pipelineSampleCount == nAttachmentSamples) return;
+
+    std::string sAttachments;
+    for (const ResolvedResourceUse& use : uses)
+    {
+        if (use.kind != ResourceKind::IMAGE) continue;
+        if (use.usage != ResourceUsage::COLOR_ATTACHMENT && use.usage != ResourceUsage::DEPTH_STENCIL_ATTACHMENT &&
+            use.usage != ResourceUsage::PRESENT)
+        {
+            continue;
+        }
+        if (!sAttachments.empty()) sAttachments += ", ";
+        sAttachments += "'" + use.handle + "'";
+    }
+    throw std::runtime_error(
+        "Node '" + nodeName + "' binds a graphics pipeline with PSODesc::multisampleState.sampleCount = " +
+        std::to_string(*pipelineSampleCount) + ", but its rendered attachment(s) " + sAttachments +
+        " use sampleCount " + std::to_string(nAttachmentSamples) + " (" + NameOfSampleCount(*commonSampleCount) +
+        "); a pipeline's rasterizationSamples must equal every colour, depth and stencil attachment's sample "
+        "count (VUID-vkCmdDraw-multisampledRenderToSingleSampled-07285, -07286 and -07287). Set "
+        "PSODesc::multisampleState.sampleCount to " +
+        std::to_string(nAttachmentSamples) + ".");
+}
+
+void RenderGraphBuilder::Impl::ValidateNodeAttachmentSampleSupport(const std::string& nodeName,
+                                                                   const std::vector<ResolvedResourceUse>& uses) const
+{
+    const VkPhysicalDevice physicalDevice = m_services.device->GetPhysicalDevice();
+    for (const ResolvedResourceUse& use : uses)
+    {
+        if (use.kind != ResourceKind::IMAGE) continue;
+        if (use.usage != ResourceUsage::COLOR_ATTACHMENT && use.usage != ResourceUsage::DEPTH_STENCIL_ATTACHMENT &&
+            use.usage != ResourceUsage::PRESENT)
+        {
+            continue;
+        }
+        // A graph-owned declaration was already queried at Build with the full usage it is created with
+        // (`ValidateImageDeclarationSampleSupport`); only an imported attachment can change after Build.
+        if (!IsImportedResource(use.handle)) continue;
+        const VkImageUsageFlags roleUsage = use.usage == ResourceUsage::DEPTH_STENCIL_ATTACHMENT
+                                                ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                                                : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        ValidateImageSampleSupport("Node '" + nodeName + "' attachment '" + use.handle + "': ", physicalDevice,
+                                   ResolveImageFormat(use.handle), roleUsage, ResolveImageSampleCount(use.handle));
+    }
+}
+
+void RenderGraphBuilder::Impl::ValidateNodeResolveAttachments(const std::string& nodeName,
+                                                              const std::vector<ResolvedResourceUse>& uses,
+                                                              const std::vector<ResolveAttachment>& resolveAttachments,
+                                                              bool bCheckDeviceSupport) const
+{
+    const VkPhysicalDevice physicalDevice = m_services.device->GetPhysicalDevice();
+    const VkPhysicalDeviceDepthStencilResolveProperties& properties =
+        m_services.device->GetDepthStencilResolveProperties();
+    const ResolveModeCapabilities capabilities{
+        .supportedDepthModes = properties.supportedDepthResolveModes,
+        .supportedStencilModes = properties.supportedStencilResolveModes,
+        .independentResolveNone = properties.independentResolveNone == VK_TRUE,
+        .independentResolve = properties.independentResolve == VK_TRUE,
+    };
+    const auto findSource = [&uses](const ResourceHandle& handle) -> const ResolvedResourceUse*
+    {
+        for (const ResolvedResourceUse& use : uses)
+        {
+            if (use.handle != handle) continue;
+            if (use.usage == ResourceUsage::COLOR_ATTACHMENT || use.usage == ResourceUsage::PRESENT ||
+                use.usage == ResourceUsage::DEPTH_STENCIL_ATTACHMENT)
+            {
+                return &use;
+            }
+        }
+        return nullptr;
+    };
+    const auto findTarget = [&uses](const ResourceHandle& handle) -> const ResolvedResourceUse*
+    {
+        for (const ResolvedResourceUse& use : uses)
+        {
+            if (use.handle == handle && use.usage == ResourceUsage::RESOLVE_ATTACHMENT) return &use;
+        }
+        return nullptr;
+    };
+
+    for (const ResolvedResourceUse& use : uses)
+    {
+        if (use.usage != ResourceUsage::RESOLVE_ATTACHMENT) continue;
+        const bool bPaired = std::any_of(resolveAttachments.begin(), resolveAttachments.end(),
+                                         [&use](const ResolveAttachment& entry) { return entry.target == use.handle; });
+        if (!bPaired)
+        {
+            throw std::runtime_error(
+                "Node '" + nodeName + "' declares a RESOLVE_ATTACHMENT use of '" + use.handle +
+                "' without a resolveAttachments entry naming it as a target; every RESOLVE_ATTACHMENT use must "
+                "name its multisampled source in RenderGraphNodeCreateInfo::resolveAttachments.");
+        }
+    }
+
+    for (const ResolveAttachment& entry : resolveAttachments)
+    {
+        const ResolvedResourceUse* pSource = findSource(entry.source);
+        if (pSource == nullptr)
+        {
+            throw std::runtime_error("Node '" + nodeName + "' resolves source '" + entry.source +
+                                     "', but the node has no COLOR_ATTACHMENT, PRESENT or "
+                                     "DEPTH_STENCIL_ATTACHMENT use of that image.");
+        }
+        const ResolvedResourceUse* pTarget = findTarget(entry.target);
+        if (pTarget == nullptr)
+        {
+            throw std::runtime_error("Node '" + nodeName + "' resolves target '" + entry.target +
+                                     "', but the node has no RESOLVE_ATTACHMENT use of that image; declare it with "
+                                     "io = WRITE, usage = RESOLVE_ATTACHMENT, kind = IMAGE.");
+        }
+
+        const bool bDepthStencil = pSource->usage == ResourceUsage::DEPTH_STENCIL_ATTACHMENT;
+        const VkFormat sourceFormat = ResolveImageFormat(entry.source);
+        const VkFormat targetFormat = ResolveImageFormat(entry.target);
+        bool bTargetUsageKnown = false;
+        VkImageUsageFlags targetUsage = 0;
+        if (IsImportedResource(entry.target))
+        {
+            // An import wins over a declaration of the same handle; its usage bits are the host's promise.
+        }
+        else if (const std::optional<ResourceDesc> desc = GetResourceDesc(entry.target); desc.has_value())
+        {
+            if (const auto* pImageDesc = std::get_if<ImageResourceDesc>(&*desc))
+            {
+                bTargetUsageKnown = true;
+                targetUsage = pImageDesc->usage;
+            }
+        }
+
+        ResolveAttachmentFacts facts;
+        facts.attachment = entry;
+        facts.bSourceDepthStencil = bDepthStencil;
+        facts.bSourceHasStencilAspect = HasStencilAspect(sourceFormat);
+        facts.sourceFormat = sourceFormat;
+        facts.targetFormat = targetFormat;
+        facts.sourceSampleCount = ResolveImageSampleCount(entry.source);
+        facts.targetSampleCount = ResolveImageSampleCount(entry.target);
+        facts.sourceExtent = EffectiveAttachmentExtent(*pSource, ResolveImageExtent(entry.source));
+        facts.targetExtent = EffectiveAttachmentExtent(*pTarget, ResolveImageExtent(entry.target));
+        facts.bTargetUsageKnown = bTargetUsageKnown;
+        facts.bTargetHasColorAttachmentUsage = (targetUsage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0;
+        facts.bTargetHasDepthStencilAttachmentUsage = (targetUsage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+        ValidateResolveAttachment(nodeName, facts, capabilities);
+
+        if (!bCheckDeviceSupport) continue;
+        const VkImageUsageFlags sourceUsage =
+            bDepthStencil ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        // Graph-owned images were queried at Build with their full create usage; imported images are the ones
+        // whose format/sample count can change after Build.
+        if (IsImportedResource(entry.source))
+        {
+            ValidateImageSampleSupport("Node '" + nodeName + "' resolve source '" + entry.source + "': ",
+                                       physicalDevice, sourceFormat, sourceUsage, facts.sourceSampleCount);
+        }
+        if (IsImportedResource(entry.target))
+        {
+            ValidateImageSampleSupport("Node '" + nodeName + "' resolve target '" + entry.target + "': ",
+                                       physicalDevice, targetFormat, sourceUsage, facts.targetSampleCount);
+        }
+    }
+}
+
+void RenderGraphBuilder::Impl::ValidateImageDeclarationSampleSupport() const
+{
+    const VkPhysicalDevice physicalDevice = m_services.device->GetPhysicalDevice();
+    for (const auto& [handle, desc] : m_resourceDescRegistry)
+    {
+        if (m_importedResources.find(handle) != m_importedResources.end()) continue;
+        const auto* pImageDesc = std::get_if<ImageResourceDesc>(&desc);
+        if (pImageDesc == nullptr) continue;
+        const VkImageCreateInfo imageInfo = MakeImageCreateInfo(physicalDevice, *pImageDesc);
+        VkImageUsageFlags usage = imageInfo.usage;
+        // The persistent path adds SAMPLED_BIT in `AllocateResource`; a transient image is created with the
+        // declaration's effective usage only. Query the usage the image is actually created with.
+        if (!IsAliasedTransient(desc)) usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+        ValidateImageSampleSupport("Graph-owned image '" + handle + "': ", physicalDevice, pImageDesc->format, usage,
+                                   pImageDesc->sampleCount);
     }
 }
 
@@ -3305,6 +3738,163 @@ void ValidateNodeShape(const RenderGraphNodeCreateInfo& nodeCreateInfo)
                                      ", which is above 255 (the stencil aspect has at most 8 bits).");
         }
     }
+
+    // Resolve declarations are paired here, before resources are resolved or any device is touched, so a
+    // malformed pairing fails at the line that declared it. Compatibility (sample counts, format, extent,
+    // supported modes and target usage) is checked at Build/Execute where the resources and the device are
+    // known.
+    if (!nodeCreateInfo.resolveAttachments.empty() && nodeCreateInfo.queueType != QueueType::GRAPHICS)
+    {
+        throw std::runtime_error("Node '" + nodeName +
+                                 "' declares resolveAttachments, but only GRAPHICS nodes record a dynamic-rendering "
+                                 "instance; a resolve belongs to the pass that renders the multisampled target.");
+    }
+    const auto isValidResolveMode = [](ResolveMode mode)
+    {
+        switch (mode)
+        {
+            case ResolveMode::NONE:
+            case ResolveMode::SAMPLE_ZERO:
+            case ResolveMode::AVERAGE:
+            case ResolveMode::MIN:
+            case ResolveMode::MAX:
+                return true;
+            case ResolveMode::COUNT:
+                return false;
+        }
+        return false;
+    };
+    const auto isRenderedAttachmentUsage = [](ResourceUsage usage)
+    {
+        return usage == ResourceUsage::COLOR_ATTACHMENT || usage == ResourceUsage::DEPTH_STENCIL_ATTACHMENT ||
+               usage == ResourceUsage::PRESENT;
+    };
+    std::unordered_set<ResourceHandle> resolveSources;
+    std::unordered_set<ResourceHandle> resolveTargets;
+    for (const ResolveAttachment& entry : nodeCreateInfo.resolveAttachments)
+    {
+        if (!isValidResolveMode(entry.mode) || !isValidResolveMode(entry.stencilMode))
+        {
+            throw std::runtime_error("Node '" + nodeName +
+                                     "' declares resolveAttachments with an invalid ResolveMode value (mode " +
+                                     std::to_string(static_cast<uint32_t>(entry.mode)) + ", stencilMode " +
+                                     std::to_string(static_cast<uint32_t>(entry.stencilMode)) +
+                                     "); use NONE, SAMPLE_ZERO, AVERAGE, MIN or MAX.");
+        }
+        if (entry.source == entry.target)
+        {
+            throw std::runtime_error("Node '" + nodeName + "' declares resolveAttachments with '" + entry.source +
+                                     "' as both source and target; a resolve needs two distinct images.");
+        }
+        if (!resolveSources.insert(entry.source).second)
+        {
+            throw std::runtime_error("Node '" + nodeName +
+                                     "' declares more than one resolveAttachments entry with "
+                                     "source '" +
+                                     entry.source +
+                                     "'; one multisampled attachment resolves into one "
+                                     "target.");
+        }
+        if (!resolveTargets.insert(entry.target).second)
+        {
+            throw std::runtime_error("Node '" + nodeName +
+                                     "' declares more than one resolveAttachments entry with "
+                                     "target '" +
+                                     entry.target + "'; one single-sampled target receives one resolve.");
+        }
+
+        const ResourceUse* pSourceUse = nullptr;
+        size_t nSourceUses = 0;
+        size_t nTargetResolveUses = 0;
+        for (const ResourceUse& use : nodeCreateInfo.resourceUses)
+        {
+            if (use.handle == entry.source && isRenderedAttachmentUsage(use.usage))
+            {
+                pSourceUse = &use;
+                ++nSourceUses;
+            }
+            if (use.handle == entry.target && use.usage == ResourceUsage::RESOLVE_ATTACHMENT)
+            {
+                ++nTargetResolveUses;
+                if (use.io != ResourceIOType::WRITE || use.kind != ResourceKind::IMAGE)
+                {
+                    throw std::runtime_error("Node '" + nodeName + "' declares resolveAttachments target '" +
+                                             entry.target + "' with a RESOLVE_ATTACHMENT use that is " +
+                                             NameOf(use.io) + " of " + NameOfKind(use.kind) +
+                                             "; a resolve target use must be WRITE and an image.");
+                }
+            }
+        }
+        if (nSourceUses == 0)
+        {
+            throw std::runtime_error("Node '" + nodeName + "' declares resolveAttachments source '" + entry.source +
+                                     "', but the node has no COLOR_ATTACHMENT, PRESENT or DEPTH_STENCIL_ATTACHMENT use "
+                                     "of that image; the source is the multisampled attachment being resolved.");
+        }
+        if (nSourceUses > 1)
+        {
+            throw std::runtime_error("Node '" + nodeName + "' declares resolveAttachments source '" + entry.source +
+                                     "', which matches " + std::to_string(nSourceUses) +
+                                     " rendered attachment uses on this node; declare the source image once.");
+        }
+        if (nTargetResolveUses == 0)
+        {
+            throw std::runtime_error("Node '" + nodeName + "' declares resolveAttachments target '" + entry.target +
+                                     "', but the node has no RESOLVE_ATTACHMENT use of that image; declare it with io "
+                                     "= WRITE, usage = RESOLVE_ATTACHMENT, kind = IMAGE.");
+        }
+        if (nTargetResolveUses > 1)
+        {
+            throw std::runtime_error("Node '" + nodeName + "' declares resolveAttachments target '" + entry.target +
+                                     "', which matches " + std::to_string(nTargetResolveUses) +
+                                     " RESOLVE_ATTACHMENT uses on this node; declare the target image once.");
+        }
+        for (const ResourceUse& use : nodeCreateInfo.resourceUses)
+        {
+            if (use.handle == entry.target && isRenderedAttachmentUsage(use.usage))
+            {
+                throw std::runtime_error("Node '" + nodeName + "' uses resolve target '" + entry.target + "' as " +
+                                         NameOf(use.usage) +
+                                         " as well; a resolve target cannot also be a rendered attachment of the same "
+                                         "node.");
+            }
+        }
+
+        if (pSourceUse->usage == ResourceUsage::DEPTH_STENCIL_ATTACHMENT)
+        {
+            if (entry.mode == ResolveMode::NONE && entry.stencilMode == ResolveMode::NONE)
+            {
+                throw std::runtime_error("Node '" + nodeName + "' resolves depth/stencil attachment '" + entry.source +
+                                         "' with both mode and stencilMode NONE; set at least one resolve mode.");
+            }
+        }
+        else
+        {
+            if (entry.mode != ResolveMode::SAMPLE_ZERO && entry.mode != ResolveMode::AVERAGE)
+            {
+                throw std::runtime_error(
+                    "Node '" + nodeName + "' resolves colour attachment '" + entry.source + "' with mode " +
+                    NameOf(entry.mode) +
+                    "; a colour resolve uses SAMPLE_ZERO for an integer format or AVERAGE for a non-integer format "
+                    "(VUID-VkRenderingAttachmentInfo-imageView-06129 and -06130).");
+            }
+            if (entry.stencilMode != ResolveMode::NONE)
+            {
+                throw std::runtime_error("Node '" + nodeName + "' resolves colour attachment '" + entry.source +
+                                         "' with stencilMode " + NameOf(entry.stencilMode) +
+                                         "; a colour attachment has no stencil aspect to resolve.");
+            }
+        }
+    }
+    for (const ResourceUse& use : nodeCreateInfo.resourceUses)
+    {
+        if (use.usage != ResourceUsage::RESOLVE_ATTACHMENT) continue;
+        if (resolveTargets.find(use.handle) != resolveTargets.end()) continue;
+        throw std::runtime_error(
+            "Node '" + nodeName + "' declares a RESOLVE_ATTACHMENT use of '" + use.handle +
+            "' without a resolveAttachments entry naming it as a target; every RESOLVE_ATTACHMENT use must pair "
+            "with its multisampled source in RenderGraphNodeCreateInfo::resolveAttachments.");
+    }
 }
 
 /// Check that an image role fits the image's format (#143).
@@ -3320,7 +3910,7 @@ void ValidateImageRoleFormat(const std::string& nodeName, const ResolvedResource
 {
     if (use.kind != ResourceKind::IMAGE) return;
 
-    const bool bDepthFormat = IsDepthFormat(use.format);
+    const bool bDepthFormat = IsDepthStencilFormat(use.format);
     const std::string sFormat = std::to_string(static_cast<int>(use.format));
     switch (use.usage)
     {
@@ -3333,12 +3923,16 @@ void ValidateImageRoleFormat(const std::string& nodeName, const ResolvedResource
             }
             break;
         case ResourceUsage::COLOR_ATTACHMENT:
-        case ResourceUsage::RESOLVE_ATTACHMENT:
             if (bDepthFormat)
             {
                 throw std::runtime_error("Node '" + nodeName + "' uses image '" + use.handle +
                                          "' as a colour attachment, but format " + sFormat + " is a depth format.");
             }
+            break;
+        case ResourceUsage::RESOLVE_ATTACHMENT:
+            // The paired source decides whether the target is a colour or a depth/stencil resolve target;
+            // `ValidateNodeResolveAttachments` checks the format, sample count and usage against it at
+            // Build and Execute, where the pairing is known.
             break;
         case ResourceUsage::STORAGE_IMAGE:
         {
@@ -3400,6 +3994,7 @@ void RenderGraphBuilder::Impl::AddNode(const RenderGraphNodeCreateInfo& nodeCrea
     rgn.costHint = nodeCreateInfo.costHint;
     rgn.attachmentClearValues = nodeCreateInfo.attachmentClearValues;
     rgn.depthStencilClearValue = nodeCreateInfo.depthStencilClearValue;
+    rgn.resolveAttachments = nodeCreateInfo.resolveAttachments;
     rgn.specializationConstants = nodeCreateInfo.specializationConstants;
 
     // Load shaders
@@ -3658,6 +4253,7 @@ void RenderGraphBuilder::Impl::AddNode(const RenderGraphNodeCreateInfo& nodeCrea
             {
                 resolved.format = imageDesc->format;
                 resolved.extent = {imageDesc->extent.width, imageDesc->extent.height, 1};
+                resolved.sampleCount = imageDesc->sampleCount;
             }
         }
         else if (resourceUse.kind == ResourceKind::IMAGE)
@@ -3671,9 +4267,34 @@ void RenderGraphBuilder::Impl::AddNode(const RenderGraphNodeCreateInfo& nodeCrea
                 resolved.format = pImage->GetImageFormat();
                 const VkExtent2D extent = pImage->GetImageExtent();
                 resolved.extent = {extent.width, extent.height, 1};
+                resolved.sampleCount = pImage->GetImageSampleCount();
             }
         }
         rgn.resourceUses.push_back(std::move(resolved));
+    }
+
+    // Fixed-function multisample resolves execute in COLOR_ATTACHMENT_OUTPUT for depth/stencil sources too, but
+    // a depth/stencil resolve target's `resolveImageLayout` must be a depth/stencil layout
+    // (`VUID-VkRenderingInfo-pDepthAttachment-06093`). The use's stage/access stay the resolve policy's colour
+    // attachment scope; only the layout follows the paired source's role.
+    for (const ResolveAttachment& resolve : rgn.resolveAttachments)
+    {
+        const auto source = std::find_if(rgn.resourceUses.begin(), rgn.resourceUses.end(),
+                                         [&resolve](const ResolvedResourceUse& use)
+                                         {
+                                             return use.handle == resolve.source &&
+                                                    (use.usage == ResourceUsage::COLOR_ATTACHMENT ||
+                                                     use.usage == ResourceUsage::PRESENT ||
+                                                     use.usage == ResourceUsage::DEPTH_STENCIL_ATTACHMENT);
+                                         });
+        if (source == rgn.resourceUses.end() || source->usage != ResourceUsage::DEPTH_STENCIL_ATTACHMENT) continue;
+        for (ResolvedResourceUse& use : rgn.resourceUses)
+        {
+            if (use.handle == resolve.target && use.usage == ResourceUsage::RESOLVE_ATTACHMENT)
+            {
+                use.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            }
+        }
     }
 
     // A node's image ranges are declaration-level: validate them against the declared or imported mip/layer
@@ -3990,6 +4611,7 @@ std::string RenderGraphBuilder::Impl::MakeTransientPlanKey(const std::vector<Tra
             AppendPipelineKey(key, imageDesc.extent.height);
             AppendPipelineKey(key, imageDesc.mips);
             AppendPipelineKey(key, imageDesc.layers);
+            AppendPipelineKey(key, static_cast<uint32_t>(imageDesc.sampleCount));
             AppendPipelineKey(key, static_cast<uint32_t>(imageDesc.usage));
         }
         AppendPipelineKey(key, static_cast<uint64_t>(input.liveRange.firstUse));
@@ -4156,6 +4778,24 @@ void RenderGraphBuilder::Impl::Build()
     for (const std::string& nodeName : executionOrder)
     {
         ValidateNodeAttachmentImageShapes(nodeName, m_renderGraphNodes.at(nodeName).resourceUses);
+    }
+    // Sample counts and resolve pairings are declaration-level too, and each depends on the device: every
+    // rendered attachment of one node must share one sample count
+    // (`VUID-VkRenderingInfo-multisampledRenderToSingleSampled-06857`), a graphics pipeline's
+    // `rasterizationSamples` must equal that count (`VUID-vkCmdDraw-multisampledRenderToSingleSampled-07285`
+    // and `-07286`), a resolve pairing must be compatible, and the device must support every declared and
+    // resolved format/sample-count pair. All of it runs before any allocation.
+    ValidateImageDeclarationSampleSupport();
+    for (const std::string& nodeName : executionOrder)
+    {
+        const RenderGraphNode& node = m_renderGraphNodes.at(nodeName);
+        const std::optional<uint8_t> pipelineSampleCount =
+            (node.queueType == QueueType::GRAPHICS && !node.graphicsStages.empty())
+                ? std::optional<uint8_t>(node.psoDesc.multisampleState.sampleCount)
+                : std::nullopt;
+        ValidateNodeAttachmentSampleSupport(nodeName, node.resourceUses);
+        ValidateNodeAttachmentSampleCounts(nodeName, node.resourceUses, pipelineSampleCount, std::nullopt);
+        ValidateNodeResolveAttachments(nodeName, node.resourceUses, node.resolveAttachments, true);
     }
     // Heap prerequisites are declaration-level too: imported buffers must carry the device-address bit,
     // buffer ranges are checked against their buffers and the device limits, graph-owned heap buffers are
@@ -4378,6 +5018,62 @@ bool RenderGraphBuilder::Impl::BeginRendering(VkCommandBuffer cmdBuf, const Comp
         attachment.imageLayout = use.usage == ResourceUsage::DEPTH_STENCIL_ATTACHMENT
                                      ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
                                      : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+        // A paired resolve fills this attachment's `resolveMode`, `resolveImageView` and `resolveImageLayout`,
+        // so the resolve runs at the end of this dynamic-rendering instance. The target's view is resolved the
+        // same way any per-use image view is (the M12a/M12b single-mip/single-layer rules apply to it), and its
+        // write is recorded in `alreadyWritten` so a later attachment write does not clear over the result.
+        const auto resolveEntry =
+            std::find_if(rgn.resolveAttachments.begin(), rgn.resolveAttachments.end(),
+                         [&use](const ResolveAttachment& entry) { return entry.source == use.handle; });
+        VkImageView resolveView = VK_NULL_HANDLE;
+        VkImageLayout resolveLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (resolveEntry != rgn.resolveAttachments.end())
+        {
+            const auto targetUse = std::find_if(rgn.resourceUses.begin(), rgn.resourceUses.end(),
+                                                [&resolveEntry](const ResolvedResourceUse& candidate) {
+                                                    return candidate.handle == resolveEntry->target &&
+                                                           candidate.usage == ResourceUsage::RESOLVE_ATTACHMENT;
+                                                });
+            const IGraphResource* pTargetResource = ResolveResource(resolveEntry->target);
+            if (targetUse == rgn.resourceUses.end() || pTargetResource == nullptr ||
+                pTargetResource->GetResourceKind() != ResourceKind::IMAGE)
+            {
+                throw std::runtime_error("Node '" + rgn.name + "' resolves attachment '" + use.handle +
+                                         "' into target '" + resolveEntry->target +
+                                         "', but the target does not resolve to an image with a RESOLVE_ATTACHMENT "
+                                         "use; Build()/Execute() validate resolve pairings before recording, so the "
+                                         "target was changed after validation.");
+            }
+            const auto* targetImage = static_cast<const IGraphImage*>(pTargetResource);
+            resolveView = ResolveAttachmentView(rgn.name, *targetUse, *targetImage);
+            resolveLayout = targetUse->imageLayout;
+            const ImageSubresourceRange targetRange = ResolveEffectiveImageRange(
+                *targetUse, targetImage->GetImageMipCount(), targetImage->GetImageLayerCount());
+            alreadyWritten.insert(AttachmentWriteKey{.handle = targetUse->handle,
+                                                     .baseMip = targetRange.baseMip,
+                                                     .mipCount = targetRange.mipCount,
+                                                     .baseLayer = targetRange.baseLayer,
+                                                     .layerCount = targetRange.layerCount});
+        }
+        const auto applyResolve = [&resolveView, &resolveLayout](VkRenderingAttachmentInfo& info, ResolveMode mode)
+        {
+            if (mode == ResolveMode::NONE)
+            {
+                info.resolveMode = VK_RESOLVE_MODE_NONE;
+                info.resolveImageView = VK_NULL_HANDLE;
+                info.resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                return;
+            }
+            info.resolveMode = ToVkResolveMode(mode);
+            info.resolveImageView = resolveView;
+            info.resolveImageLayout = resolveLayout;
+        };
+        if (resolveEntry != rgn.resolveAttachments.end())
+        {
+            applyResolve(attachment, resolveEntry->mode);
+        }
+
         const bool firstWrite = alreadyWritten.find(writeKey) == alreadyWritten.end();
         // Clear only a pure first write. A READ_WRITE (or READ) attachment means "keep what is
         // already there", e.g. blending on top of a previous pass, so it must LOAD.
@@ -4415,6 +5111,10 @@ bool RenderGraphBuilder::Impl::BeginRendering(VkCommandBuffer cmdBuf, const Comp
             if (HasStencilAspect(image->GetImageFormat()))
             {
                 stencilAttachment = attachment;
+                if (resolveEntry != rgn.resolveAttachments.end())
+                {
+                    applyResolve(stencilAttachment, resolveEntry->stencilMode);
+                }
                 hasStencil = true;
             }
         }
@@ -5015,6 +5715,11 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
     for (const CompiledRenderGraphNode& node : nodes)
     {
         ValidateNodeAttachmentImageShapes(node.name, node.resourceUses);
+        ValidateNodeAttachmentSampleSupport(node.name, node.resourceUses);
+        // A re-pointed imported attachment may also report a different sample count; the compiled pipeline
+        // and resolve pairing still assume the count Build() validated.
+        ValidateNodeAttachmentSampleCounts(node.name, node.resourceUses, std::nullopt, node.attachmentSampleCount);
+        ValidateNodeResolveAttachments(node.name, node.resourceUses, node.resolveAttachments, true);
         // An imported acceleration structure may have been re-pointed since Build without a rebuild (#83),
         // so re-check the handle, backing buffer and 256-byte-aligned device address before any barrier or
         // shader can use it (#399).

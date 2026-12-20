@@ -74,13 +74,6 @@ Which vertex layout a graphics node's pipeline expects.
 
 Minor version component (`MUYO_RG_VERSION_MINOR`).
 
-<a id="namespacemuyo11rendergraph1a86be4b0163c01e66f8d1c5723d37424a"></a>
-### `constexpr VkDeviceAddress kAccelerationStructureAlignment`
-
-The byte alignment an acceleration structure's device address must satisfy.
-
-The graph passes an acceleration structure to a shader as a root-data device address converted by `OpConvertUToAccelerationStructureKHR`, and the same address is what a heap acceleration-structure descriptor carries; both require a 256-byte-aligned structure address. The address must therefore be created at a 256-byte-aligned `VkAccelerationStructureCreateInfoKHR::offset` from a buffer whose base address is 256-byte aligned. The device allocator's `PoolType::BVH` pool enforces this bound for the buffers it allocates, and the graph validates every imported structure's device address against it at import and before every use (M5, #399; M6, #400).
-
 <a id="structmuyo11rendergraph11compiledrendergraphnode"></a>
 ### `struct Muyo::RenderGraph::CompiledRenderGraphNode`
 
@@ -94,6 +87,8 @@ Immutable between builds: `Execute()` only reads it. The definition carries ever
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1a6edfbfe3a6f7b77acd8a191b2e8e4250"></a> `std::vector<ResolvedResourceUse> resourceUses` | Resolved resource accesses, used to emit barriers between nodes. |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1aa437361ee64a2fb84e76e01bfd3b606e"></a> `std::vector<VkClearValue> attachmentClearValues` | Clear values for the node's colour and present attachments, in attachment declaration order. |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1a5411eccece40131878209535fccb39e5"></a> `std::optional<VkClearDepthStencilValue> depthStencilClearValue` | Declared depth/stencil clear value, when the node set one; unset keeps the graph's default `{1.0f, 0}`.<br><br>Recorded during `Execute` only for a first-write clear of the depth/stencil attachment. |
+| <a id="structmuyo11rendergraph11compiledrendergraphnode1a499e69d59d34e337fff0af8ac1e8c882"></a> `std::vector<ResolveAttachment> resolveAttachments` | Multisample resolves the node performs, copied from its declaration.<br><br>Each entry pairs a rendered attachment with its single-sampled resolve target; `BeginRendering` turns it into the source attachment's `VkRenderingAttachmentInfo` resolve fields. |
+| <a id="structmuyo11rendergraph11compiledrendergraphnode1af8d7c3f0778443e57c9c40a1254e25ea"></a> `VkSampleCountFlagBits attachmentSampleCount` | Sample count every rendered attachment of this node was compiled with; `VK_SAMPLE_COUNT_1_BIT` when the node renders to no attachment.<br><br>`Execute()` rechecks a re-pointed import against it. |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1a44c110acb35d5e5ed5ba6c44039b1b01"></a> `bool async` | True when the node opted into the dedicated async compute queue. |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1a33d6aefe1554727d1ee22343efcb0a46"></a> `VkPipeline pipeline` | Compiled pipeline, or `VK_NULL_HANDLE` for CPU nodes.<br><br>Every graph pipeline is created with `VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT` and `layout = VK_NULL_HANDLE` (B1b). |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1ad0fb5a0ed684f7820bd4706345837e62"></a> `bool bOwnsPipeline` | True when this node owns [pipeline](#structmuyo11rendergraph11compiledrendergraphnode1a33d6aefe1554727d1ee22343efcb0a46).<br><br>False for a pipeline reused from the builder's pipeline cache: [Destroy()](#structmuyo11rendergraph11compiledrendergraphnode1a17e4a6b157c0c1facbc430cac7082db9) must then leave it alive, because another node or the next Build still uses it. |
@@ -111,6 +106,13 @@ Immutable between builds: `Execute()` only reads it. The definition carries ever
 ### `constexpr std::uint32_t VERSION_PATCH`
 
 Patch version component (`MUYO_RG_VERSION_PATCH`).
+
+<a id="namespacemuyo11rendergraph1a86be4b0163c01e66f8d1c5723d37424a"></a>
+### `constexpr VkDeviceAddress kAccelerationStructureAlignment`
+
+The byte alignment an acceleration structure's device address must satisfy.
+
+The graph passes an acceleration structure to a shader as a root-data device address converted by `OpConvertUToAccelerationStructureKHR`, and the same address is what a heap acceleration-structure descriptor carries; both require a 256-byte-aligned structure address. The address must therefore be created at a 256-byte-aligned `VkAccelerationStructureCreateInfoKHR::offset` from a buffer whose base address is 256-byte aligned. The device allocator's `PoolType::BVH` pool enforces this bound for the buffers it allocates, and the graph validates every imported structure's device address against it at import and before every use (M5, #399; M6, #400).
 
 <a id="namespacemuyo1acaae953b459e6018a94cecf3771e0321"></a>
 ### `void Muyo::InitializeDeviceWithValidation(VkRenderDevice *pDevice, const std::vector<const char *> &vInstanceExtensions)`
@@ -200,13 +202,6 @@ Stable string name identifying a resource, node or imported object in the graph.
 
 The same name used in `AddResource` / `ImportResource` is how nodes refer to it in their [ResourceUse](#structmuyo11rendergraph11resourceuse) lists.
 
-<a id="namespacemuyo11rendergraph1a80f1463a85e8e306faed707200642ece"></a>
-### `constexpr VkBufferUsageFlags kAccelerationStructureBackingBufferUsage`
-
-The backing-buffer usage flags an imported acceleration structure must carry.
-
-A `VkAccelerationStructureCreateInfoKHR` requires its buffer to carry `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR`, and the graph's root-data path needs the structure's device address, which requires `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`. The graph checks both bits on [IGraphAccelerationStructure::GetBackingBufferUsage()](#classmuyo11rendergraph11igraphaccelerationstructure1a2b3969e3efa82babedb8f79b4d9a710e) at import and before every use, so a structure created in a buffer without them is a named error rather than a validation failure at build time (M6, #400).
-
 <a id="namespacemuyo1a913c4aea39407f0160fe8cca83684b1a"></a>
 ### `ShaderReflection Muyo::FetchShaderReflection(const SpirvCode &spirvCode)`
 
@@ -223,6 +218,13 @@ Fills the descriptor bindings, push-constant ranges, input variables, output var
 **Throws**
 
 - `std::runtime_error` — if SPIRV-Reflect cannot create its module from the code; the message names the `SpvReflectResult`.
+
+<a id="namespacemuyo11rendergraph1a80f1463a85e8e306faed707200642ece"></a>
+### `constexpr VkBufferUsageFlags kAccelerationStructureBackingBufferUsage`
+
+The backing-buffer usage flags an imported acceleration structure must carry.
+
+A `VkAccelerationStructureCreateInfoKHR` requires its buffer to carry `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR`, and the graph's root-data path needs the structure's device address, which requires `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`. The graph checks both bits on [IGraphAccelerationStructure::GetBackingBufferUsage()](#classmuyo11rendergraph11igraphaccelerationstructure1a2b3969e3efa82babedb8f79b4d9a710e) at import and before every use, so a structure created in a buffer without them is a named error rather than a validation failure at build time (M6, #400).
 
 <a id="namespacemuyo1a4daee61112fdbc920c71b9bd0eec0fa3"></a>
 ### `bool Muyo::HasLayer(const std::vector<VkLayerProperties> &vSupportedLayers, const char *sName)`
@@ -374,11 +376,6 @@ The semantic role of a resource within a node.
 
 Together with [ResourceIOType](#namespacemuyo11rendergraph1a052dcd6b4d94382e0c5f35b4c8ee182e) this selects a `UsagePolicy` (barrier stage/access/layout), and for graphics nodes it also determines how the resource is bound (attachment, vertex buffer...).
 
-<a id="namespacemuyo11rendergraph1a489cee6d3fb3a56315ab44f2e601017e"></a>
-### `using ResourceDesc = std::variant<BufferResourceDesc, ImageResourceDesc>`
-
-The complete set of resource types the graph knows how to allocate.
-
 <a id="namespacemuyo1aaf2ea8359085b13323135a3483441e0b"></a>
 ### `VkResult Muyo::setDebugUtilsObjectName(VkDevice device, VkInstance instance, uint64_t objectHandle, VkObjectType objectType, const std::string &sName)`
 
@@ -430,19 +427,21 @@ One optional device feature tier the capability report covers.
 
 A tier names one optional Vulkan feature (or one promotion of several related bits) independently of the build configuration: `IsRayQueryEnabled()`, `GetFeatureTierStatus()` and the device line answer what the *device* supports and what the *logical device* enabled, never whether the library was compiled with an optional feature macro. Mesh shading, ray query, the ray-tracing pipeline, the 16-bit/8-bit/dot-product arithmetic bits, 64-bit atomics and cooperative matrix each have their own entry, and a feature whose extension or feature the physical device does not report is simply unsupported rather than an error.
 
-<a id="namespacemuyo11rendergraph1ad2133d99ae57cf1bda7f5e80f60a05c9"></a>
-### `VkImageCreateInfo Muyo::RenderGraph::MakeImageCreateInfo(VkPhysicalDevice physicalDevice, const ImageResourceDesc &desc)`
+<a id="namespacemuyo11rendergraph1a489cee6d3fb3a56315ab44f2e601017e"></a>
+### `using ResourceDesc = std::variant<BufferResourceDesc, ImageResourceDesc>`
 
-Builds the `VkImageCreateInfo` a graph-owned image is created with.
+The complete set of resource types the graph knows how to allocate.
+
+<a id="namespacemuyo11rendergraph1ac0aedccff83fa2282ec1fd61d7e0329c"></a>
+### `uint8_t Muyo::RenderGraph::SampleCountValue(VkSampleCountFlagBits sampleCount)`
+
+Returns the number of samples a Vulkan sample-count bit names.
 
 | Parameter | Description |
 | --- | --- |
-| `physicalDevice` | Physical device the format is queried against. |
-| `desc` | Image declaration. |
+| `sampleCount` | A Vulkan sample-count bit. |
 
-**Returns** — The create info an image of `desc` is created with.
-
-One place builds it, so the graph's persistent and transient paths cannot disagree about usage flags, extent, mip count or layer count - a disagreement the aliasing classes key as two different images.
+**Returns** — The number of samples that bit names, or 0 when it is not one of the seven single-bit counts.
 
 <a id="namespacemuyo1a126eb8a0bd35dfdc2c0eddf9d845996b"></a>
 ### `void Muyo::beginMarker(VkDevice device, VkQueue queue, std::string &&name, uint64_t color)`
@@ -460,21 +459,6 @@ The owning device is a parameter rather than a lookup: a caller can own a device
 | `name` | Label text; consumed by the call. |
 | `color` | Unused; the label is colourless. |
 
-<a id="namespacemuyo11rendergraph1acb8077f5563b84a48b0b0f71b5dd9a1d"></a>
-### `VkImageUsageFlags Muyo::RenderGraph::EffectiveImageUsageFlags(VkPhysicalDevice physicalDevice, VkFormat format, VkImageUsageFlags additionalUsageFlags)`
-
-The usage flags an image of this format is created with, before the caller's own are added.
-
-A shared function rather than a line inside one allocator because two paths create images: the consumer's resource manager and the graph allocating a transient unbound so it can be bound into a shared block. If those two disagreed about the usage flags, the same declaration would produce two different create infos - which is exactly what the graph's aliasing classes assume cannot happen, since they key an image on its create info.
-
-| Parameter | Description |
-| --- | --- |
-| `physicalDevice` | Physical device the format is queried against. |
-| `format` | Image format. |
-| `additionalUsageFlags` | Usage flags the caller asked for. |
-
-**Returns** — The flags to create the image with.
-
 <a id="namespacemuyo1ac49e4c7b50106d9340e358bc82faa5f5"></a>
 ### `LaneLayout Muyo::BuildLaneLayout(const RenderGraph::RenderGraphTrace &trace, const LaneViewport &viewport)`
 
@@ -491,22 +475,19 @@ Device-free and pure, so the geometry is asserted without a window, an ImGui con
 
 **Returns** — Blocks, arrows and lane order, in view units.
 
-<a id="classmuyo11rendergraph11compiledrendergraph"></a>
-### `class Muyo::RenderGraph::CompiledRenderGraph`
+<a id="namespacemuyo11rendergraph1ad2133d99ae57cf1bda7f5e80f60a05c9"></a>
+### `VkImageCreateInfo Muyo::RenderGraph::MakeImageCreateInfo(VkPhysicalDevice physicalDevice, const ImageResourceDesc &desc)`
 
-The compiled, reusable result of [RenderGraphBuilder::Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8).
+Builds the `VkImageCreateInfo` a graph-owned image is created with.
 
-Owns the per-node GPU objects and the metadata an executor needs. It is immutable between builds and deliberately holds no per-execution state: barrier bookkeeping, command buffers and in-flight slots belong to whoever executes it.
-
-| Member | Description |
+| Parameter | Description |
 | --- | --- |
-| <a id="classmuyo11rendergraph11compiledrendergraph1a886368308503c5ebe4415ade8629b134"></a> `const std::vector<CompiledRenderGraphNode> & GetNodes() const` | The nodes the last `Build()` compiled.<br><br>Returns: The compiled nodes, in execution (topological) order. |
-| <a id="classmuyo11rendergraph11compiledrendergraph1a593201a2582a636a4532c325fc6a05ac"></a> `std::size_t GetNodeCount() const` | The number of nodes the last `Build()` compiled.<br><br>Returns: The node count. |
-| <a id="classmuyo11rendergraph11compiledrendergraph1abd91531a3e9c0e973ac7e62b9d80bd16"></a> `void AddNode(CompiledRenderGraphNode node)` | Append a compiled node.<br><br>Used by [RenderGraphBuilder::Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) when compiling.<br><br>Parameters: `node` - Compiled node to append. |
-| <a id="classmuyo11rendergraph11compiledrendergraph1a92fa2e9cd1857e003172d20daf3eea1c"></a> `void ReserveNodes(std::size_t count)` | Reserve room for `count` nodes, to avoid reallocation while compiling.<br><br>Parameters: `count` - Number of nodes expected. |
-| <a id="classmuyo11rendergraph11compiledrendergraph1a7ee70bde8bd3d86b84f9d0eb3f2458f2"></a> `void RebuildExecutionPlan(const RenderGraphQueueFamilies &families)` | Recompute the scheduling plan from the current nodes.<br><br>Called by [RenderGraphBuilder::Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) after the nodes are compiled.<br><br>Parameters: `families` - Queue family indices used to decide which resources cross a queue family. |
-| <a id="classmuyo11rendergraph11compiledrendergraph1a676d5691551138ce0ae6e75e5ae66ef6"></a> `const RenderGraphExecutionPlan & GetExecutionPlan() const` | The scheduling plan for the current nodes.<br><br>Returns: The plan. Read-only during execution. |
-| <a id="classmuyo11rendergraph11compiledrendergraph1a197a05767806ff713d3374f4b0684729"></a> `void Destroy(VkDevice device)` | Destroy every node's GPU objects and clear the node list.<br><br>Safe to call repeatedly.<br><br>Parameters: `device` - Device the objects were created on. |
+| `physicalDevice` | Physical device the format is queried against. |
+| `desc` | Image declaration. |
+
+**Returns** — The create info an image of `desc` is created with.
+
+One place builds it, so the graph's persistent and transient paths cannot disagree about usage flags, extent, mip count or layer count - a disagreement the aliasing classes key as two different images.
 
 <a id="namespacemuyo1a9bde7a97f5ad9a7b8042e5cd98a1e8bc"></a>
 ### `void Muyo::SetCaptureTool(ICaptureTool *pTool)`
@@ -551,6 +532,23 @@ Returns the installed capture tool.
 
 **Returns** — The installed tool, or the no-op default. Never null.
 
+<a id="classmuyo11rendergraph11compiledrendergraph"></a>
+### `class Muyo::RenderGraph::CompiledRenderGraph`
+
+The compiled, reusable result of [RenderGraphBuilder::Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8).
+
+Owns the per-node GPU objects and the metadata an executor needs. It is immutable between builds and deliberately holds no per-execution state: barrier bookkeeping, command buffers and in-flight slots belong to whoever executes it.
+
+| Member | Description |
+| --- | --- |
+| <a id="classmuyo11rendergraph11compiledrendergraph1a886368308503c5ebe4415ade8629b134"></a> `const std::vector<CompiledRenderGraphNode> & GetNodes() const` | The nodes the last `Build()` compiled.<br><br>Returns: The compiled nodes, in execution (topological) order. |
+| <a id="classmuyo11rendergraph11compiledrendergraph1a593201a2582a636a4532c325fc6a05ac"></a> `std::size_t GetNodeCount() const` | The number of nodes the last `Build()` compiled.<br><br>Returns: The node count. |
+| <a id="classmuyo11rendergraph11compiledrendergraph1abd91531a3e9c0e973ac7e62b9d80bd16"></a> `void AddNode(CompiledRenderGraphNode node)` | Append a compiled node.<br><br>Used by [RenderGraphBuilder::Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) when compiling.<br><br>Parameters: `node` - Compiled node to append. |
+| <a id="classmuyo11rendergraph11compiledrendergraph1a92fa2e9cd1857e003172d20daf3eea1c"></a> `void ReserveNodes(std::size_t count)` | Reserve room for `count` nodes, to avoid reallocation while compiling.<br><br>Parameters: `count` - Number of nodes expected. |
+| <a id="classmuyo11rendergraph11compiledrendergraph1a7ee70bde8bd3d86b84f9d0eb3f2458f2"></a> `void RebuildExecutionPlan(const RenderGraphQueueFamilies &families)` | Recompute the scheduling plan from the current nodes.<br><br>Called by [RenderGraphBuilder::Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) after the nodes are compiled.<br><br>Parameters: `families` - Queue family indices used to decide which resources cross a queue family. |
+| <a id="classmuyo11rendergraph11compiledrendergraph1a676d5691551138ce0ae6e75e5ae66ef6"></a> `const RenderGraphExecutionPlan & GetExecutionPlan() const` | The scheduling plan for the current nodes.<br><br>Returns: The plan. Read-only during execution. |
+| <a id="classmuyo11rendergraph11compiledrendergraph1a197a05767806ff713d3374f4b0684729"></a> `void Destroy(VkDevice device)` | Destroy every node's GPU objects and clear the node list.<br><br>Safe to call repeatedly.<br><br>Parameters: `device` - Device the objects were created on. |
+
 <a id="namespacemuyo1ae2c0a5545b9488eb8edc45ebe96b0540"></a>
 ### `bool Muyo::IsCaptureToolAvailable()`
 
@@ -594,38 +592,21 @@ Ends the innermost debug-utils label on a command buffer.
 
 Polygon fill mode.
 
-<a id="namespacemuyo11rendergraph1a8263459c9f86793001a1c60024f4b6d9"></a>
-### `VkImageViewType Muyo::RenderGraph::ImageViewTypeForArrayLayers(uint32_t arrayLayers)`
+<a id="namespacemuyo11rendergraph1aef5f7330ff673d4f39014d1e39758a57"></a>
+### `bool Muyo::RenderGraph::IsValidSampleCount(VkSampleCountFlagBits sampleCount)`
 
-The view type a graph-owned whole-image view of a 2D image uses.
-
-Vulkan requires a `VK_IMAGE_VIEW_TYPE_2D` view to have `subresourceRange.layerCount == 1` (`VUID-VkImageViewCreateInfo-imageViewType-04973`), so a 2D image with more than one array layer needs a 2D-array view. Graph-owned images are created as `VK_IMAGE_TYPE_2D` without `VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT`, so a six-layer image is a 2D array rather than a cube.
+Reports whether a value names one of Vulkan's seven sample counts.
 
 | Parameter | Description |
 | --- | --- |
-| `arrayLayers` | Array layer count of the image; at least 1. |
+| `sampleCount` | The value to check. |
 
-**Returns** — `VK_IMAGE_VIEW_TYPE_2D_ARRAY` when `arrayLayers` is greater than 1; otherwise `VK_IMAGE_VIEW_TYPE_2D`.
+**Returns** — True when `sampleCount` is one of `VK_SAMPLE_COUNT_1_BIT` through `VK_SAMPLE_COUNT_64_BIT`; false for zero, a multi-bit mask or any value outside the enumeration.
 
 <a id="namespacemuyo11rendergraph1a6443bc81845189d9ed242f04d3efcf0e"></a>
 ### `enum class TraceWaitReason`
 
 Why a segment waits.
-
-<a id="namespacemuyo11rendergraph1ab54f763d37390d0213834068d576d7a1"></a>
-### `bool Muyo::RenderGraph::ResourceMatchesDesc(VkPhysicalDevice physicalDevice, const IGraphResource &resource, const ResourceDesc &desc)`
-
-| Parameter | Description |
-| --- | --- |
-| `physicalDevice` | Physical device the image format is queried against. |
-| `resource` | Existing resource to test. |
-| `desc` | Declaration from this Build(). |
-
-**Returns** — True when `resource` already has the characteristics `desc` declares, so Build() may reuse it.
-
-This is the descriptor-keyed half of the reuse rule (#209): a changed extent, format, usage or a size that no longer fits is a mismatch and the resource is recreated; a repeated Build() with the same declaration reuses the same object.
-
-Images compare the full create info the allocator would use, including the attachment bits [EffectiveImageUsageFlags](#namespacemuyo11rendergraph1acb8077f5563b84a48b0b0f71b5dd9a1d) derives from the format. Buffers compare usage, memory usage and **capacity**: a host write that grows a buffer's size within its capacity is not a declaration change, so it must not force a recreation.
 
 <a id="namespacemuyo1ab4db704046772ec36c42e855f35f9b30"></a>
 ### `void Muyo::VKAssertFailed(VkResult result, const std::source_location &location)`
@@ -650,10 +631,16 @@ Returns the Vulkan feature name a tier reports.
 
 **Returns** — The Vulkan feature name (`rayQuery`, `shaderFloat16`...), or `"(unknown feature tier)"` for an out-of-range value.
 
-<a id="namespacemuyo11rendergraph1a71093d1913e92fdc97b197f44f941863"></a>
-### `using ResourceVersion = uint64_t`
+<a id="namespacemuyo11rendergraph1a7a8c8565b156580f8a091eea2ab2816d"></a>
+### `const char * Muyo::RenderGraph::NameOfSampleCount(VkSampleCountFlagBits sampleCount)`
 
-Monotonic version counter used to track resource writes across nodes.
+Returns the diagnostic spelling of a Vulkan sample-count bit.
+
+| Parameter | Description |
+| --- | --- |
+| `sampleCount` | A Vulkan sample-count bit. |
+
+**Returns** — The spelling used in diagnostics, for example `VK_SAMPLE_COUNT_4_BIT`; an invalid value is named as such rather than printed as a number.
 
 <a id="namespacemuyo11rendergraph1aa532a767789c61949b1da4040e242bb7"></a>
 ### `enum class TraceEdgeKind`
@@ -675,6 +662,21 @@ Maps [FillMode](#namespacemuyo11rendergraph1a31e348e4b58493fa3f394f3310da5f75) t
 
 - `std::invalid_argument` — when `fillMode` is not one of its enumerators.
 
+<a id="namespacemuyo11rendergraph1ab54f763d37390d0213834068d576d7a1"></a>
+### `bool Muyo::RenderGraph::ResourceMatchesDesc(VkPhysicalDevice physicalDevice, const IGraphResource &resource, const ResourceDesc &desc)`
+
+| Parameter | Description |
+| --- | --- |
+| `physicalDevice` | Physical device the image format is queried against. |
+| `resource` | Existing resource to test. |
+| `desc` | Declaration from this Build(). |
+
+**Returns** — True when `resource` already has the characteristics `desc` declares, so Build() may reuse it.
+
+This is the descriptor-keyed half of the reuse rule (#209): a changed extent, format, usage or a size that no longer fits is a mismatch and the resource is recreated; a repeated Build() with the same declaration reuses the same object.
+
+Images compare the full create info the allocator would use, including the attachment bits [EffectiveImageUsageFlags](#namespacemuyo11rendergraph1acb8077f5563b84a48b0b0f71b5dd9a1d) derives from the format. Buffers compare usage, memory usage and **capacity**: a host write that grows a buffer's size within its capacity is not a declaration change, so it must not force a recreation.
+
 <a id="namespacemuyo1a840162cd1a366adae5f548d400b4f35d"></a>
 ### `std::optional<FeatureTier> Muyo::FindFeatureTier(const std::string &sFeatureName)`
 
@@ -686,16 +688,10 @@ Finds an optional feature tier by the Vulkan feature name it reports.
 
 **Returns** — The matching tier, or nothing when the name is not an optional tier this device models.
 
-<a id="namespacemuyo11rendergraph1ab1968e9c8bb69040af7aab78e82afe35"></a>
-### `constexpr bool Muyo::RenderGraph::IsWrite(ResourceIOType io)`
+<a id="namespacemuyo11rendergraph1a71093d1913e92fdc97b197f44f941863"></a>
+### `using ResourceVersion = uint64_t`
 
-| Parameter | Description |
-| --- | --- |
-| `io` | An IO type. |
-
-**Returns** — Whether the access writes the resource.
-
-One place instead of five: every check that asks "is this a write" has to answer the same way, and adding `HOST_WRITE` (#152) is the demonstration - the transient-lifetime validation counted writes by listing the enumerators, so a host write stopped being a write the moment a new one appeared.
+Monotonic version counter used to track resource writes across nodes.
 
 <a id="namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511"></a>
 ### `void Muyo::VK_ASSERT(VkResult result, const std::source_location &location=std::source_location::current())`
@@ -728,6 +724,17 @@ Hashes the SPIR-V words of a shader.
 **Returns** — A word-wise FNV-1a hash identifying the shader content.
 
 This is the same function (and the same offset basis) the pipeline key uses for its shader hashes. It must stay so: changing either the iteration order or the constant changes every pipeline key and turns a shared cache into a cold one. The module cache and the pipeline cache therefore agree on what "the same shader" means.
+
+<a id="namespacemuyo11rendergraph1ab1968e9c8bb69040af7aab78e82afe35"></a>
+### `constexpr bool Muyo::RenderGraph::IsWrite(ResourceIOType io)`
+
+| Parameter | Description |
+| --- | --- |
+| `io` | An IO type. |
+
+**Returns** — Whether the access writes the resource.
+
+One place instead of five: every check that asks "is this a write" has to answer the same way, and adding `HOST_WRITE` (#152) is the demonstration - the transient-lifetime validation counted writes by listing the enumerators, so a host write stopped being a write the moment a new one appeared.
 
 <a id="namespacemuyo11rendergraph1a57789d5a5cffe523a0524e5b565423e5"></a>
 ### `constexpr const char * Muyo::RenderGraph::NameOf(ResourceIOType io)`
@@ -780,49 +787,18 @@ Throws rather than aborting, unlike [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4
 
 - `std::runtime_error` — always, with `message` followed by the call site as " (at file:line)".
 
-<a id="namespacemuyo11rendergraph1a8ba9fb2883d8349d7084e2c41912176f"></a>
-### `void Muyo::RenderGraph::ValidateNodeShape(const RenderGraphNodeCreateInfo &nodeCreateInfo)`
+<a id="namespacemuyo11rendergraph1a0b6bd59fa2e3549fda971096a7e5484c"></a>
+### `VkSampleCountFlags Muyo::RenderGraph::QueryOptimalTilingImageSampleCounts(VkPhysicalDevice physicalDevice, VkFormat format, VkImageUsageFlags usage)`
 
-Check a node declaration's shape without building a graph.
-
-`AddNode()` runs this before storing a node, so a declaration error is reported at the call that made it rather than later at `Build()`. A host can call it directly to validate a declaration before it constructs a builder or a device. This is the pre-shader-load half of graph validation: it checks counts and queue types but cannot see reflected stage sets. `AddNode()` additionally derives and validates the graphics stage layout from the loaded shaders.
+Query the sample counts a 2D optimal-tiling image format supports for a usage.
 
 | Parameter | Description |
 | --- | --- |
-| `nodeCreateInfo` | Declaration to validate. |
+| `physicalDevice` | Physical device to ask. |
+| `format` | Image format. |
+| `usage` | Image usage flags the image would be created with. |
 
-**Throws**
-
-- `std::runtime_error` — if a node that is not `CPU` has no `execute` callback; a graphics node declares shaders other than two (vertex + fragment or mesh + fragment) or three (task + mesh + fragment); a compute node declares anything other than one shader; a graphics or compute node declares `rtShaderNames`, or a ray-tracing node declares `shaderNames`; or a `CPU`/`COPY` node declares any `shaderNames` or `rtShaderNames` (those queue types create no pipeline, so shader names on them would be ignored - and before #375 still acquired heap descriptors no pipeline read). It also rejects a `depthStencilClearValue` without a `DEPTH_STENCIL_ATTACHMENT` use, a depth outside [0, 1], a stencil above 255, or more than one depth/stencil attachment use.
-
-<a id="namespacemuyo11rendergraph1a43ed0482495fba69d5df20d4fab18bd5"></a>
-### `const char * Muyo::RenderGraph::NameOf(ResourceKind kind)`
-
-Names a resource kind, for diagnostics.
-
-| Parameter | Description |
-| --- | --- |
-| `kind` | A resource kind. |
-
-**Returns** — Its lower-case name, for diagnostics.
-
-An overload of [NameOf](#namespacemuyo11rendergraph1a57789d5a5cffe523a0524e5b565423e5) rather than a second `NameOfKind`, because every diagnostic that names a kind wants the same word and the existing overloads already cover a usage and an IO type.
-
-<a id="namespacemuyo11rendergraph1a07f1cc7992e03f85897df7708ca27d8b"></a>
-### `std::unique_ptr<IGraphResource> Muyo::RenderGraph::AllocateResource(const ResourceDesc &desc, IGraphResourceAllocator &allocator, VkPhysicalDevice physicalDevice, const ResourceHandle &handle)`
-
-Allocate a physical resource from a desc through the injected allocator.
-
-The graph does not know whether the result is VMA-backed, and that is the point of #272: the concrete type is the allocator's ([VkGraphResourceAllocator](RenderDevice-api.md#classmuyo11vkgraphresourceallocator) in `muyo_device`), and the graph holds it through [IGraphResource](#classmuyo11rendergraph11igraphresource).
-
-| Parameter | Description |
-| --- | --- |
-| `desc` | Allocation description (buffer or image). |
-| `allocator` | Allocator the graph was given. |
-| `physicalDevice` | Physical device the image format is queried against. |
-| `handle` | Name to allocate under; used as the debug name. |
-
-**Returns** — The allocated resource.
+**Returns** — The `VkImageFormatProperties::sampleCounts` mask for that format/usage combination, or 0 when the combination is unsupported or the query fails. A 1x-only combination reports `VK_SAMPLE_COUNT_1_BIT`.
 
 <a id="namespacemuyo11rendergraph1a525379ad19d1a2c7a316de4e000fc731"></a>
 ### `constexpr VkFrontFace Muyo::RenderGraph::ToVkFrontFace(FrontFace frontFace)`
@@ -851,6 +827,124 @@ The same idea as [FatalError](#namespacemuyo1a79743688b2f8ddec457973058321e386),
 | `message` | What failed. |
 | `location` | Call site, supplied by the default argument. |
 
+<a id="namespacemuyo11rendergraph1a43ed0482495fba69d5df20d4fab18bd5"></a>
+### `const char * Muyo::RenderGraph::NameOf(ResourceKind kind)`
+
+Names a resource kind, for diagnostics.
+
+| Parameter | Description |
+| --- | --- |
+| `kind` | A resource kind. |
+
+**Returns** — Its lower-case name, for diagnostics.
+
+An overload of [NameOf](#namespacemuyo11rendergraph1a57789d5a5cffe523a0524e5b565423e5) rather than a second `NameOfKind`, because every diagnostic that names a kind wants the same word and the existing overloads already cover a usage and an IO type.
+
+<a id="namespacemuyo11rendergraph1a8ba9fb2883d8349d7084e2c41912176f"></a>
+### `void Muyo::RenderGraph::ValidateNodeShape(const RenderGraphNodeCreateInfo &nodeCreateInfo)`
+
+Check a node declaration's shape without building a graph.
+
+`AddNode()` runs this before storing a node, so a declaration error is reported at the call that made it rather than later at `Build()`. A host can call it directly to validate a declaration before it constructs a builder or a device. This is the pre-shader-load half of graph validation: it checks counts and queue types but cannot see reflected stage sets. `AddNode()` additionally derives and validates the graphics stage layout from the loaded shaders.
+
+| Parameter | Description |
+| --- | --- |
+| `nodeCreateInfo` | Declaration to validate. |
+
+**Throws**
+
+- `std::runtime_error` — if a node that is not `CPU` has no `execute` callback; a graphics node declares shaders other than two (vertex + fragment or mesh + fragment) or three (task + mesh + fragment); a compute node declares anything other than one shader; a graphics or compute node declares `rtShaderNames`, or a ray-tracing node declares `shaderNames`; or a `CPU`/`COPY` node declares any `shaderNames` or `rtShaderNames` (those queue types create no pipeline, so shader names on them would be ignored - and before #375 still acquired heap descriptors no pipeline read). It also rejects a `depthStencilClearValue` without a `DEPTH_STENCIL_ATTACHMENT` use, a depth outside [0, 1], a stencil above 255, or more than one depth/stencil attachment use. A `resolveAttachments` declaration is rejected when an entry names a source that is not a rendered attachment use, a target that is not a `RESOLVE_ATTACHMENT` `WRITE` use, a duplicate source or target, a colour source with `MIN`/`MAX`/`NONE` or a stencil mode, a depth/stencil source with both modes `NONE`, or an invalid mode value; and a `RESOLVE_ATTACHMENT` use with no pairing is rejected by name.
+
+<a id="namespacemuyo11rendergraph1a07f1cc7992e03f85897df7708ca27d8b"></a>
+### `std::unique_ptr<IGraphResource> Muyo::RenderGraph::AllocateResource(const ResourceDesc &desc, IGraphResourceAllocator &allocator, VkPhysicalDevice physicalDevice, const ResourceHandle &handle)`
+
+Allocate a physical resource from a desc through the injected allocator.
+
+The graph does not know whether the result is VMA-backed, and that is the point of #272: the concrete type is the allocator's ([VkGraphResourceAllocator](RenderDevice-api.md#classmuyo11vkgraphresourceallocator) in `muyo_device`), and the graph holds it through [IGraphResource](#classmuyo11rendergraph11igraphresource).
+
+| Parameter | Description |
+| --- | --- |
+| `desc` | Allocation description (buffer or image). |
+| `allocator` | Allocator the graph was given. |
+| `physicalDevice` | Physical device the image format is queried against. |
+| `handle` | Name to allocate under; used as the debug name. |
+
+**Returns** — The allocated resource.
+
+<a id="namespacemuyo11rendergraph1acb8077f5563b84a48b0b0f71b5dd9a1d"></a>
+### `VkImageUsageFlags Muyo::RenderGraph::EffectiveImageUsageFlags(VkPhysicalDevice physicalDevice, VkFormat format, VkImageUsageFlags additionalUsageFlags)`
+
+The usage flags an image of this format is created with, before the caller's own are added.
+
+A shared function rather than a line inside one allocator because two paths create images: the consumer's resource manager and the graph allocating a transient unbound so it can be bound into a shared block. If those two disagreed about the usage flags, the same declaration would produce two different create infos - which is exactly what the graph's aliasing classes assume cannot happen, since they key an image on its create info.
+
+| Parameter | Description |
+| --- | --- |
+| `physicalDevice` | Physical device the format is queried against. |
+| `format` | Image format. |
+| `additionalUsageFlags` | Usage flags the caller asked for. |
+
+**Returns** — The flags to create the image with.
+
+<a id="namespacemuyo11rendergraph1ad4e464849f788f256f3187c1e54af455"></a>
+### `enum class CompareOp`
+
+Comparison operation used by depth/stencil state.
+
+<a id="namespacemuyo11rendergraph1a07c96d753f62dad382eda4de6d0dde49"></a>
+### `constexpr const char * Muyo::RenderGraph::NameOf(ResourceUsage usage)`
+
+Names a resource usage, for diagnostics.
+
+| Parameter | Description |
+| --- | --- |
+| `usage` | The usage to name. |
+
+**Returns** — The name used in diagnostics.
+
+<a id="namespacemuyo11rendergraph1a9c23d8219d60d48d80dbc030b07bb81c"></a>
+### `constexpr VkCompareOp Muyo::RenderGraph::ToVkCompareOp(CompareOp compareOp)`
+
+Maps [CompareOp](#namespacemuyo11rendergraph1ad4e464849f788f256f3187c1e54af455) to the Vulkan enum.
+
+| Parameter | Description |
+| --- | --- |
+| `compareOp` | The graph's comparison operator value to convert. |
+
+**Returns** — The `VkCompareOp` it maps to.
+
+**Throws**
+
+- `std::invalid_argument` — when `compareOp` is not one of its enumerators.
+
+<a id="namespacemuyo11rendergraph1a8263459c9f86793001a1c60024f4b6d9"></a>
+### `VkImageViewType Muyo::RenderGraph::ImageViewTypeForArrayLayers(uint32_t arrayLayers)`
+
+The view type a graph-owned whole-image view of a 2D image uses.
+
+Vulkan requires a `VK_IMAGE_VIEW_TYPE_2D` view to have `subresourceRange.layerCount == 1` (`VUID-VkImageViewCreateInfo-imageViewType-04973`), so a 2D image with more than one array layer needs a 2D-array view. Graph-owned images are created as `VK_IMAGE_TYPE_2D` without `VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT`, so a six-layer image is a 2D array rather than a cube.
+
+| Parameter | Description |
+| --- | --- |
+| `arrayLayers` | Array layer count of the image; at least 1. |
+
+**Returns** — `VK_IMAGE_VIEW_TYPE_2D_ARRAY` when `arrayLayers` is greater than 1; otherwise `VK_IMAGE_VIEW_TYPE_2D`.
+
+<a id="namespacemuyo11rendergraph1a7930b62faf9c4c2dec297da668935ac4"></a>
+### `constexpr VkStencilOp Muyo::RenderGraph::ToVkStencilOp(uint8_t stencilOp)`
+
+Maps a `VkStencilOp` value stored in [StencilOpState](#structmuyo11rendergraph11stencilopstate) to the Vulkan enumerator.
+
+| Parameter | Description |
+| --- | --- |
+| `stencilOp` | Stencil operation value. |
+
+**Returns** — The `VkStencilOp` it names.
+
+**Throws**
+
+- `std::invalid_argument` — when `stencilOp` is not one of the `VkStencilOp` enumerators.
+
 <a id="namespacemuyo11rendergraph1af1a240c466edb65ad4ccc683a6411b64"></a>
 ### `enum class GraphMemoryUsage`
 
@@ -873,51 +967,10 @@ A graph-owned vocabulary rather than VMA's memory-usage enum, so the graph's pub
 
 Failure modes belong to the allocator implementation. The VMA-backed allocator aborts via [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511) when an allocation fails; `GpuLazilyAllocated` needs a lazily allocated memory type to exist on the device, and VMA's `Auto*` modes are accepted only where the allocator has the resource's create info - a transient buffer reaches `AllocateAliasingBlock` and aborts inside VMA instead of failing as a named declaration error (#381).
 
-<a id="namespacemuyo11rendergraph1a07c96d753f62dad382eda4de6d0dde49"></a>
-### `constexpr const char * Muyo::RenderGraph::NameOf(ResourceUsage usage)`
+<a id="namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea"></a>
+### `constexpr uint32_t MAX_COLOR_ATTACHMENTS`
 
-Names a resource usage, for diagnostics.
-
-| Parameter | Description |
-| --- | --- |
-| `usage` | The usage to name. |
-
-**Returns** — The name used in diagnostics.
-
-<a id="namespacemuyo11rendergraph1ad4e464849f788f256f3187c1e54af455"></a>
-### `enum class CompareOp`
-
-Comparison operation used by depth/stencil state.
-
-<a id="namespacemuyo11rendergraph1a9c23d8219d60d48d80dbc030b07bb81c"></a>
-### `constexpr VkCompareOp Muyo::RenderGraph::ToVkCompareOp(CompareOp compareOp)`
-
-Maps [CompareOp](#namespacemuyo11rendergraph1ad4e464849f788f256f3187c1e54af455) to the Vulkan enum.
-
-| Parameter | Description |
-| --- | --- |
-| `compareOp` | The graph's comparison operator value to convert. |
-
-**Returns** — The `VkCompareOp` it maps to.
-
-**Throws**
-
-- `std::invalid_argument` — when `compareOp` is not one of its enumerators.
-
-<a id="namespacemuyo11rendergraph1a7930b62faf9c4c2dec297da668935ac4"></a>
-### `constexpr VkStencilOp Muyo::RenderGraph::ToVkStencilOp(uint8_t stencilOp)`
-
-Maps a `VkStencilOp` value stored in [StencilOpState](#structmuyo11rendergraph11stencilopstate) to the Vulkan enumerator.
-
-| Parameter | Description |
-| --- | --- |
-| `stencilOp` | Stencil operation value. |
-
-**Returns** — The `VkStencilOp` it names.
-
-**Throws**
-
-- `std::invalid_argument` — when `stencilOp` is not one of the `VkStencilOp` enumerators.
+Maximum number of color attachments a node can declare.
 
 <a id="namespacemuyo11rendergraph1aa38fa5fab34d4e5ee6b2af2bd5d192ed"></a>
 ### `void Muyo::RenderGraph::ValidateBufferRange(const ResourceHandle &nodeName, const ResourceHandle &handle, const BufferRange &range, uint64_t bufferSize, uint64_t requiredAlignment)`
@@ -939,11 +992,6 @@ Both checks exist because neither is caught where the mistake is made: an out-of
 **Throws**
 
 - `std::runtime_error` — if the range is zero-sized, out of bounds, or misaligned.
-
-<a id="namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea"></a>
-### `constexpr uint32_t MAX_COLOR_ATTACHMENTS`
-
-Maximum number of color attachments a node can declare.
 
 <a id="namespacemuyo11rendergraph1ac22afcb9ea526693d531ac61db6e6811"></a>
 ### `enum class BlendFactor`
@@ -1068,6 +1116,17 @@ An unrecognised bit renders as `0x…` rather than disappearing, so a new stage 
 
 **Returns** — A name such as `COLOR_ATTACHMENT_OUTPUT` or `EARLY_FRAGMENT\|LATE_FRAGMENT`.
 
+<a id="namespacemuyo11rendergraph1aacc19cd32b7d579aeed06873ed6e9a43"></a>
+### `std::string Muyo::RenderGraph::NameOfAccesses(VkAccessFlags2 accesses)`
+
+Render an access mask as names, joined by `\|`, with `NONE` for an empty mask.
+
+| Parameter | Description |
+| --- | --- |
+| `accesses` | Access mask to render. |
+
+**Returns** — A name such as `SHADER_READ`, with unrecognised bits rendered as `0x…`.
+
 <a id="namespacemuyo11rendergraph1ab903d14465aa006956b1b7a74ff83b0e"></a>
 ### `void Muyo::RenderGraph::ValidateImageSubresourceRange(const ResourceHandle &nodeName, const ResourceHandle &handle, const ImageSubresourceRange &range, uint32_t mipLevels, uint32_t arrayLayers)`
 
@@ -1087,17 +1146,6 @@ Free and device-free, like [ValidateBufferRange](#namespacemuyo11rendergraph1aa3
 
 - `std::runtime_error` — if the range covers no mip levels or array layers, or extends past the image's mip-level or array-layer count.
 
-<a id="namespacemuyo11rendergraph1aacc19cd32b7d579aeed06873ed6e9a43"></a>
-### `std::string Muyo::RenderGraph::NameOfAccesses(VkAccessFlags2 accesses)`
-
-Render an access mask as names, joined by `\|`, with `NONE` for an empty mask.
-
-| Parameter | Description |
-| --- | --- |
-| `accesses` | Access mask to render. |
-
-**Returns** — A name such as `SHADER_READ`, with unrecognised bits rendered as `0x…`.
-
 <a id="namespacemuyo11rendergraph1ad2f11e588ad2398e9dedf5084f7d1ef9"></a>
 ### `using RenderGraphNodeCallback = std::function<void(RenderGraphNodeContext &)>`
 
@@ -1109,13 +1157,6 @@ Callback a node provides to record its GPU or host work.
 Lists the fields the serialised trace carries.
 
 **Returns** — Every field the serialised trace carries, in emission order.
-
-<a id="namespacemuyo11rendergraph1ac23bc9dc39efb4a992179a2b56ef6f38"></a>
-### `enum class GraphBufferPool`
-
-Which allocation pool a buffer belongs to.
-
-A graph-owned enum rather than the device allocator's [PoolType](#namespacemuyo1aeb833fe9301b153d621a23c3929a3238), so the graph can ask for the shader-binding-table alignment without including a device header. VMA's SBT pool exists because a shader binding table's device address must meet `shaderGroupBaseAlignment`; the caller states the intent and the implementation maps it.
 
 <a id="namespacemuyo11rendergraph1a9068a988f82980267ac3ce5e66d6c387"></a>
 ### `std::string Muyo::RenderGraph::ToJson(const RenderGraphTrace &trace)`
@@ -1129,6 +1170,26 @@ NDJSON rather than an array so a capture file stays streamable and `tail -1` is 
 | `trace` | Trace to serialise. |
 
 **Returns** — The object, without a trailing newline.
+
+<a id="namespacemuyo11rendergraph1af2525d8bcd2aa4b0e4eab5eed6e67228"></a>
+### `std::string Muyo::RenderGraph::ToText(const RenderGraphTrace &trace)`
+
+Render a trace as aligned text: lanes, node order, dependency edges and the barrier table.
+
+This is what a person reads in a log and what the debug panel's text tab shows, so the two can never disagree.
+
+| Parameter | Description |
+| --- | --- |
+| `trace` | Trace to render. |
+
+**Returns** — A multi-line block.
+
+<a id="namespacemuyo11rendergraph1a65dd6f3610cc1e7f488bf85ad7c6481a"></a>
+### `enum class ResolveMode`
+
+How a graphics node's multisample resolve combines the samples of its source attachment.
+
+The graph maps this to `VkResolveModeFlagBits`. A colour source accepts only `AVERAGE` (non-integer colour formats) or `SAMPLE_ZERO` (integer colour formats); a depth/stencil source accepts any mode the device reports in `VkPhysicalDeviceDepthStencilResolveProperties::supportedDepthResolveModes` or `supportedStencilResolveModes`. `MIN` and `MAX` are depth/stencil modes and are rejected for colour by name.
 
 <a id="namespacemuyo11rendergraph1afc18a2c24ebbfdced6587ac6a533fc3c"></a>
 ### `constexpr VkSampleCountFlagBits Muyo::RenderGraph::ToVkSampleCount(uint8_t sampleCount)`
@@ -1145,18 +1206,16 @@ Maps a sample count to the Vulkan sample-count bit it names.
 
 - `std::invalid_argument` — when `sampleCount` is not one of those values.
 
-<a id="namespacemuyo11rendergraph1af2525d8bcd2aa4b0e4eab5eed6e67228"></a>
-### `std::string Muyo::RenderGraph::ToText(const RenderGraphTrace &trace)`
+<a id="namespacemuyo11rendergraph1a2cfc87ec83762d8cf6118e8c12ac5375"></a>
+### `constexpr const char * Muyo::RenderGraph::NameOf(ResolveMode mode)`
 
-Render a trace as aligned text: lanes, node order, dependency edges and the barrier table.
-
-This is what a person reads in a log and what the debug panel's text tab shows, so the two can never disagree.
+Names a resolve mode, for diagnostics.
 
 | Parameter | Description |
 | --- | --- |
-| `trace` | Trace to render. |
+| `mode` | The resolve mode to name. |
 
-**Returns** — A multi-line block.
+**Returns** — The name used in diagnostics.
 
 <a id="namespacemuyo11rendergraph1ab87949e827a652da14f353f2de458c71"></a>
 ### `TraceGraph Muyo::RenderGraph::ToGraph(const RenderGraphTrace &trace)`
@@ -1191,6 +1250,21 @@ Render a graph as a Mermaid flowchart, which GitHub renders inline in issues, pu
 
 **Returns** — A Mermaid document.
 
+<a id="namespacemuyo11rendergraph1abb9da71a2f365cc44f5409c91ad9dc95"></a>
+### `constexpr VkResolveModeFlagBits Muyo::RenderGraph::ToVkResolveMode(ResolveMode mode)`
+
+Maps a [ResolveMode](#namespacemuyo11rendergraph1a65dd6f3610cc1e7f488bf85ad7c6481a) to the Vulkan resolve-mode bit it names.
+
+| Parameter | Description |
+| --- | --- |
+| `mode` | The graph's resolve mode. |
+
+**Returns** — The `VkResolveModeFlagBits` for that mode.
+
+**Throws**
+
+- `std::invalid_argument` — when `mode` is not one of the enumerators.
+
 <a id="namespacemuyo11rendergraph1abc8869cee7235d63c3a1c6bbb5d19433"></a>
 ### `void Muyo::RenderGraph::ValidateGraphicsShaderStages(std::span<const VkShaderStageFlagBits> shaderStages, std::string_view nodeName={})`
 
@@ -1208,6 +1282,13 @@ Stage order is not significant: the validator checks the set of stages.
 **Throws**
 
 - `std::runtime_error` — if `shaderStages` is empty, contains a stage more than once, mixes vertex with mesh or task stages, omits a fragment stage, declares a task stage without a mesh stage, or names a stage a graphics pipeline cannot use; the message names the rejected stage and, when given, the node.
+
+<a id="namespacemuyo11rendergraph1ac23bc9dc39efb4a992179a2b56ef6f38"></a>
+### `enum class GraphBufferPool`
+
+Which allocation pool a buffer belongs to.
+
+A graph-owned enum rather than the device allocator's [PoolType](#namespacemuyo1aeb833fe9301b153d621a23c3929a3238), so the graph can ask for the shader-binding-table alignment without including a device header. VMA's SBT pool exists because a shader binding table's device address must meet `shaderGroupBaseAlignment`; the caller states the intent and the implementation maps it.
 
 <a id="namespacemuyo11rendergraph1a5e0867d886e3a199f28b6f7a0de78f10"></a>
 ### `bool Muyo::RenderGraph::IsMeshPipeline(std::span<const VkShaderStageFlagBits> shaderStages)`
@@ -1258,7 +1339,7 @@ The owning device is a parameter rather than a lookup: `muyo_device` can be used
 
 Fill `state` with the Vulkan pipeline state that `psoDesc` describes, without creating a pipeline.
 
-The conversion validates the descriptor's caller-supplied values and its optional feature prerequisites before any Vulkan call: the blend attachment count is bounded, declarations needing `depthClamp`, `fillModeNonSolid` or `sampleRateShading` are checked against `featureSupport`, and the sample count, `minSampleShading`, stencil operations and enum fields are validated. The graph calls this with the node's name, the device's enabled features and the node's derived stage layout; callers outside a graph can leave `nodeName` empty and pass the capabilities of their device.
+The conversion validates the descriptor's caller-supplied values and its optional feature prerequisites before any Vulkan call: the blend attachment count is bounded, declarations needing `depthClamp`, `fillModeNonSolid` or `sampleRateShading` are checked against `featureSupport`, and the sample count, `minSampleShading`, stencil operations and enum fields are validated. `alphaToCoverageEnable` is core Vulkan state with no feature bit, so it is converted unconditionally. The graph calls this with the node's name, the device's enabled features and the node's derived stage layout; callers outside a graph can leave `nodeName` empty and pass the capabilities of their device.
 
 A mesh stage layout (`shaderStages` names `VK_SHADER_STAGE_MESH_BIT_EXT` or `VK_SHADER_STAGE_TASK_BIT_EXT`) produces no vertex input or input assembly: `state.vertexInput` and `state.inputAssembly` stay zero-filled, `psoDesc.vertexType` and `psoDesc.inputAssembly` are validated but not converted, and `featureSupport.meshShader` (and `featureSupport.taskShader` for a task stage) must be true.
 
@@ -1422,9 +1503,10 @@ Multisample state.
 
 | Member | Description |
 | --- | --- |
-| <a id="structmuyo11rendergraph11multisamplestate1ab2dac4b3e098a1faeca4058368016164"></a> `uint8_t sampleCount` | Number of samples per pixel; one of 1, 2, 4, 8, 16, 32 or 64. |
+| <a id="structmuyo11rendergraph11multisamplestate1ab2dac4b3e098a1faeca4058368016164"></a> `uint8_t sampleCount` | Number of samples per pixel; one of 1, 2, 4, 8, 16, 32 or 64.<br><br>For a graphics node with shaders, the graph requires it to equal the sample count of every rendered attachment and rejects a mismatch at `Build()` naming the node, the attachment image(s) and this value; [alphaToCoverageEnable](#structmuyo11rendergraph11multisamplestate1ac286a7027e25ebc9c1f4fcc10a574041) is applied with no optional feature bit. |
 | <a id="structmuyo11rendergraph11multisamplestate1ad13d718b9199f8b46bc978292f4660e7"></a> `bool sampleShadingEnable` | Enable sample shading; requires the device's `sampleRateShading` feature. |
 | <a id="structmuyo11rendergraph11multisamplestate1aa995fa2495eb764f3e0aa4ebaf5ef308"></a> `float minSampleShading` | Minimum fraction of sample shading; finite and in [0, 1]. |
+| <a id="structmuyo11rendergraph11multisamplestate1ac286a7027e25ebc9c1f4fcc10a574041"></a> `bool alphaToCoverageEnable` | Generate coverage from the fragment's alpha.<br><br>The graph applies this to the pipeline's `VkPipelineMultisampleStateCreateInfo::alphaToCoverageEnable` and records it in the pipeline key. Alpha-to-coverage is core Vulkan 1.0 functionality with no `VkPhysicalDeviceFeatures` bit (the feature struct carries `alphaToOne`, not `alphaToCoverage`), so there is nothing to enable, query or reject; the field reaches the pipeline whenever the declaration sets it. Sample masks and sample locations are owned by M13 (#405), not here. |
 
 <a id="structmuyo11rendergraph11psodesc"></a>
 ### `struct Muyo::RenderGraph::PSODesc`
@@ -1484,7 +1566,7 @@ A Vulkan pipeline-state snapshot whose create infos point into its own storage.
 | <a id="structmuyo11rendergraph11psodescvulkanstate1ab08da14ab83bcbf89444563e6ff0bc13"></a> `VkPipelineVertexInputStateCreateInfo vertexInput` | Vertex binding and attributes; zero-filled (`sType == 0`) for a mesh pipeline, which has neither. |
 | <a id="structmuyo11rendergraph11psodescvulkanstate1a55fb63a5b588f996f7aff3ed01e7d76a"></a> `VkPipelineInputAssemblyStateCreateInfo inputAssembly` | Topology and primitive restart; zero-filled (`sType == 0`) for a mesh pipeline, which has neither. |
 | <a id="structmuyo11rendergraph11psodescvulkanstate1ab92ea68f5557f1e7d7e9aa5e55e03c4c"></a> `VkPipelineRasterizationStateCreateInfo rasterization` | Fill, cull, winding, depth clamp and depth bias. |
-| <a id="structmuyo11rendergraph11psodescvulkanstate1a6321d61a84c042b22f1d69f1f24296c0"></a> `VkPipelineMultisampleStateCreateInfo multisample` | Sample count and sample shading. |
+| <a id="structmuyo11rendergraph11psodescvulkanstate1a6321d61a84c042b22f1d69f1f24296c0"></a> `VkPipelineMultisampleStateCreateInfo multisample` | Sample count, sample shading and alpha-to-coverage. |
 | <a id="structmuyo11rendergraph11psodescvulkanstate1a820bf547bf963572ea0ee8922a8739a8"></a> `VkPipelineColorBlendStateCreateInfo colorBlending` | Per-attachment blend state. |
 | <a id="structmuyo11rendergraph11psodescvulkanstate1a41652671ec3002f981ec0c44296d288b"></a> `VkPipelineDepthStencilStateCreateInfo depthStencil` | Depth test/write/compare and stencil state. |
 | <a id="structmuyo11rendergraph11psodescvulkanstate1af4626894a269c6b7463c595d9ff56151"></a> `VertexInputLayout vertexInputLayout` | Storage [vertexInput](#structmuyo11rendergraph11psodescvulkanstate1ab08da14ab83bcbf89444563e6ff0bc13) points into. |
@@ -1566,6 +1648,7 @@ User-facing declaration of a single render graph node (pass).
 | <a id="structmuyo11rendergraph11rendergraphnodecreateinfo1ac1ea3813764957ef2e620fef936ad1b5"></a> `uint32_t costHint` | Reserved for the future scheduler. |
 | <a id="structmuyo11rendergraph11rendergraphnodecreateinfo1a45aea6358d27e0a46f51d2f21e833eee"></a> `std::vector<VkClearValue> attachmentClearValues` | Optional clear values for the node's colour and present attachments, in attachment declaration order.<br><br>Depth/stencil attachments use [depthStencilClearValue](#structmuyo11rendergraph11rendergraphnodecreateinfo1a36199546bb3e0ea493c50108f81bd06b) instead; this vector does not index them. |
 | <a id="structmuyo11rendergraph11rendergraphnodecreateinfo1a36199546bb3e0ea493c50108f81bd06b"></a> `std::optional<VkClearDepthStencilValue> depthStencilClearValue` | Optional clear value for the node's depth/stencil attachment.<br><br>Used only when the node's first use of its depth/stencil attachment is a `WRITE`, so the graph clears it. When unset, the attachment keeps the graph's default clear `{1.0f, 0}`. A reversed-Z node declares `{.depth = 0.0f, .stencil = 0}`; `depth` must be finite and in [0, 1] because the graph does not enable `VK_EXT_depth_range_unrestricted`, and `stencil` must be in [0, 255]. `AddNode()` rejects a declared value on a node without a `DEPTH_STENCIL_ATTACHMENT` use, and a non-zero `stencil` on a depth-only format. |
+| <a id="structmuyo11rendergraph11rendergraphnodecreateinfo1a85de941518990f55102c33a824cbec9d"></a> `std::vector<ResolveAttachment> resolveAttachments` | Multisample resolves the node performs.<br><br>Each entry pairs a multisampled rendered attachment use with a single-sampled `RESOLVE_ATTACHMENT` target use and gives the resolve mode(s); see [ResolveAttachment](#structmuyo11rendergraph11resolveattachment).<br><br>The target must also appear in [resourceUses](#structmuyo11rendergraph11rendergraphnodecreateinfo1adf729b30eaea5a22f7cf9b529d7f3f27) as a `WRITE` use with role `RESOLVE_ATTACHMENT`, and every `RESOLVE_ATTACHMENT` use must be named as a target; `AddNode()` rejects an unpaired or malformed declaration by name. `Build()` and `Execute()` validate the pairing (source multisampled, target single-sampled, same format and effective extent, device-supported modes and target attachment usage) and set the source attachment's `VkRenderingAttachmentInfo::resolveMode`, `resolveImageView` and `resolveImageLayout`, so the resolve runs as part of the node's dynamic-rendering instance. |
 | <a id="structmuyo11rendergraph11rendergraphnodecreateinfo1ae2bcb94759327146ebcb8c1f77f8c1c7"></a> `RenderGraphNodeCallback execute` | Records the node's work. |
 
 <a id="classmuyo11rendergraph11igraphcapturemarker"></a>
@@ -1627,14 +1710,14 @@ builder.Execute();
 | <a id="classmuyo11rendergraph11rendergraphbuilder1aaae7c785f1593656ef07dd5fd74b3631"></a> `const CompiledRenderGraph & GetCompiledGraph() const` | The graph the last successful [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) compiled.<br><br>Returns: The compiled graph; empty before the first [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) and after a failed one. Exposed for diagnostics and tests that inspect the compiled pipelines. |
 | <a id="classmuyo11rendergraph11rendergraphbuilder1ad402cafec965ea661fc4015588ffb919"></a> `void WaitIdle()` | Block until every submitted execution has completed.<br><br>Does not record or submit work; use it before reading back an imported resource written by a non-blocking [Execute()](#classmuyo11rendergraph11rendergraphbuilder1a090ee54a7d2a2976e099d5145971440a). Any pending timing traces are read back and delivered to the timing sink first. |
 | <a id="classmuyo11rendergraph11rendergraphbuilder1a93c513defc0d697f47d87e93db33abe5"></a> `void ReleaseCachedDeviceObjects()` | Release the descriptor slots and the pipelines this builder owns from earlier Builds.<br><br>Call only when every execution that used them has completed - the app's swapchain recreation does this right after `vkDeviceWaitIdle`. The next Build recreates what it needs; graph-owned resources are untouched.<br><br>A pipeline borrowed from an injected [PipelineCache](#classmuyo11rendergraph11pipelinecache) is deliberately left alone: another graph may still be using it, and the cache is the thing that knows when it is safe to release entries. The swapchain's formats are part of the pipeline key, so a recreated swapchain with a different format compiles a new pipeline on the next Build rather than reusing one built for the old format. |
-| <a id="classmuyo11rendergraph11rendergraphbuilder1a83c6facfd890a72ee186c70cd57cf165"></a> `RenderGraphBuilder & AddResource(const ResourceHandle &handle, ResourceDesc desc)` | Declare a graph-owned resource.<br><br>It is allocated at [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) from `desc`.<br><br>Parameters: `handle` - Name the graph and the nodes use for it.; `desc` - Allocation: buffer size, or image format/extent/usage, plus its lifetime.<br><br>Returns: `*this` for chaining.<br><br>Throws: `std::runtime_error` - if `desc` cannot describe an allocation - a zero `count`/`stride`, a zero extent, `VK_FORMAT_UNDEFINED`, zero mips/layers, or `usage == 0` - or if it asks for `ResourceLifetime::Imported`; use [ImportResource](#classmuyo11rendergraph11rendergraphbuilder1a256392acd460d45fe905ca4286fb658c) for a resource the graph does not own. |
-| <a id="classmuyo11rendergraph11rendergraphbuilder1a256392acd460d45fe905ca4286fb658c"></a> `RenderGraphBuilder & ImportResource(const ResourceHandle &handle, IGraphResource *resource, VkImageLayout currentLayout=VK_IMAGE_LAYOUT_UNDEFINED)` | Register an externally owned resource (mesh buffers, scene data, TLAS...).<br><br>Not allocated or freed by the graph.<br><br>A buffer a node binds through the descriptor heap (`STORAGE_BUFFER`, `UNIFORM_BUFFER` or `DRAW_COMMAND_BUFFER`) must have been created with `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`: the graph cannot change an imported buffer's usage, and [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) rejects one without the bit naming the resource and the missing usage (#337). A graph-owned buffer bound the same way is allocated with the bit added automatically.<br><br>Re-importing a handle may re-point it between executions (#83) or before [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8), but the replacement must keep the same [ResourceKind](#namespacemuyo11rendergraph1a223cd3162203f3f1a5467469d68e7205): [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8)'s ring-capacity ledger and [Execute()](#classmuyo11rendergraph11rendergraphbuilder1a090ee54a7d2a2976e099d5145971440a)'s descriptor binding classify a use from the resolved resource's kind.<br><br>An **acceleration structure** is validated when it is imported (M6, #400): the structure handle, its backing buffer and device address must be present and the address 256-byte aligned, and the backing buffer must carry `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR` and `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`; [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8), [Execute()](#classmuyo11rendergraph11rendergraphbuilder1a090ee54a7d2a2976e099d5145971440a) and `GetAccelerationStructureAddress()` re-check them, so an import mutated or re-pointed after import is still rejected. An acceleration structure import is kind-stable: re-importing that handle with a buffer or image is rejected rather than silently changing what the AS uses address. Prefer one import per structure; an in-place refit keeps the handle and address and needs no re-import, while a recreated structure is a new import whose address the per-execution root data resolves. The imported handle, device address, backing buffer and backing usage are captured at import: changing any of them in place without re-importing is rejected at [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) and [Execute()](#classmuyo11rendergraph11rendergraphbuilder1a090ee54a7d2a2976e099d5145971440a), naming the node and structure.<br><br>The graph only calls the const interface on an imported resource and never writes it itself, but the resolver hands resources back as mutable pointers for host upload and readback (see [ResolveResource](#classmuyo11rendergraph11rendergraphbuilder1a02ad009a500608ecffa5050640e5873c)); `resource` is therefore `IGraphResource*`. The caller owns the object and must keep it alive for every builder and execution that names it.<br><br>Parameters: `handle` - Name the graph and the nodes use for it.; `resource` - The resource; the graph never frees it.; `currentLayout` - For an imported **image**, the layout it is in when an execution begins. The default, `VK_IMAGE_LAYOUT_UNDEFINED`, promises nothing about its contents: the first node to use it transitions from `UNDEFINED`, which discards them. A caller importing content produced outside the graph - a scene pass that has not been ported yet, or a capture - passes the layout that content is in, and the graph's first-use barrier transitions from there instead. The stated layout covers every mip level and array layer, so a first use with an `imageRange` transitions only its rectangle from that layout and leaves the rest of the image in it. The graph cannot see the caller's outside writes, so the statement has to stay true for every execution; re-import when the layout changes. A non-`UNDEFINED` layout on a non-image is rejected.<br><br>Returns: `*this` for chaining.<br><br>Throws: `std::runtime_error` - if `resource` is null, if `currentLayout` is non-`UNDEFINED` on a non-image, if an acceleration-structure handle is re-imported with another resource kind, or if an imported acceleration structure violates the backing-buffer, handle or 256-byte address contract. |
+| <a id="classmuyo11rendergraph11rendergraphbuilder1a83c6facfd890a72ee186c70cd57cf165"></a> `RenderGraphBuilder & AddResource(const ResourceHandle &handle, ResourceDesc desc)` | Declare a graph-owned resource.<br><br>It is allocated at [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) from `desc`.<br><br>Parameters: `handle` - Name the graph and the nodes use for it.; `desc` - Allocation: buffer size, or image format/extent/usage, plus its lifetime.<br><br>Returns: `*this` for chaining.<br><br>Throws: `std::runtime_error` - if `desc` cannot describe an allocation - a zero `count`/`stride`, a zero extent, `VK_FORMAT_UNDEFINED`, zero mips/layers, an invalid `sampleCount`, a multisampled image with more than one mip level (`VUID-VkImageCreateInfo-samples-02257`), or `usage == 0` - or if it asks for `ResourceLifetime::Imported`; use [ImportResource](#classmuyo11rendergraph11rendergraphbuilder1a256392acd460d45fe905ca4286fb658c) for a resource the graph does not own. |
+| <a id="classmuyo11rendergraph11rendergraphbuilder1a256392acd460d45fe905ca4286fb658c"></a> `RenderGraphBuilder & ImportResource(const ResourceHandle &handle, IGraphResource *resource, VkImageLayout currentLayout=VK_IMAGE_LAYOUT_UNDEFINED)` | Register an externally owned resource (mesh buffers, scene data, TLAS...).<br><br>Not allocated or freed by the graph.<br><br>A buffer a node binds through the descriptor heap (`STORAGE_BUFFER`, `UNIFORM_BUFFER` or `DRAW_COMMAND_BUFFER`) must have been created with `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`: the graph cannot change an imported buffer's usage, and [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) rejects one without the bit naming the resource and the missing usage (#337). A graph-owned buffer bound the same way is allocated with the bit added automatically.<br><br>Re-importing a handle may re-point it between executions (#83) or before [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8), but the replacement must keep the same [ResourceKind](#namespacemuyo11rendergraph1a223cd3162203f3f1a5467469d68e7205): [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8)'s ring-capacity ledger and [Execute()](#classmuyo11rendergraph11rendergraphbuilder1a090ee54a7d2a2976e099d5145971440a)'s descriptor binding classify a use from the resolved resource's kind.<br><br>An **acceleration structure** is validated when it is imported (M6, #400): the structure handle, its backing buffer and device address must be present and the address 256-byte aligned, and the backing buffer must carry `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR` and `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`; [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8), [Execute()](#classmuyo11rendergraph11rendergraphbuilder1a090ee54a7d2a2976e099d5145971440a) and `GetAccelerationStructureAddress()` re-check them, so an import mutated or re-pointed after import is still rejected. An acceleration structure import is kind-stable: re-importing that handle with a buffer or image is rejected rather than silently changing what the AS uses address. Prefer one import per structure; an in-place refit keeps the handle and address and needs no re-import, while a recreated structure is a new import whose address the per-execution root data resolves. The imported handle, device address, backing buffer and backing usage are captured at import: changing any of them in place without re-importing is rejected at [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) and [Execute()](#classmuyo11rendergraph11rendergraphbuilder1a090ee54a7d2a2976e099d5145971440a), naming the node and structure.<br><br>The graph only calls the const interface on an imported resource and never writes it itself, but the resolver hands resources back as mutable pointers for host upload and readback (see [ResolveResource](#classmuyo11rendergraph11rendergraphbuilder1a02ad009a500608ecffa5050640e5873c)); `resource` is therefore `IGraphResource*`. The caller owns the object and must keep it alive for every builder and execution that names it.<br><br>Parameters: `handle` - Name the graph and the nodes use for it.; `resource` - The resource; the graph never frees it.; `currentLayout` - For an imported **image**, the layout it is in when an execution begins. The default, `VK_IMAGE_LAYOUT_UNDEFINED`, promises nothing about its contents: the first node to use it transitions from `UNDEFINED`, which discards them. A caller importing content produced outside the graph - a scene pass that has not been ported yet, or a capture - passes the layout that content is in, and the graph's first-use barrier transitions from there instead. The stated layout covers every mip level and array layer, so a first use with an `imageRange` transitions only its rectangle from that layout and leaves the rest of the image in it. The graph cannot see the caller's outside writes, so the statement has to stay true for every execution; re-import when the layout changes. A non-`UNDEFINED` layout on a non-image is rejected. An imported image must report its created format, extent, mip/layer counts and sample count through [IGraphImage](#classmuyo11rendergraph11igraphimage) (`GetImageFormat()`, `GetImageExtent()`, `GetImageMipCount()`, `GetImageLayerCount()`, `GetImageSampleCount()`); [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) and [Execute()](#classmuyo11rendergraph11rendergraphbuilder1a090ee54a7d2a2976e099d5145971440a) validate a resolve pairing and a pipeline's sample count against those values.<br><br>Returns: `*this` for chaining.<br><br>Throws: `std::runtime_error` - if `resource` is null, if `currentLayout` is non-`UNDEFINED` on a non-image, if an acceleration-structure handle is re-imported with another resource kind, or if an imported acceleration structure violates the backing-buffer, handle or 256-byte address contract. |
 | <a id="classmuyo11rendergraph11rendergraphbuilder1a7fff6f461964ea4f18f25d2a6ddc34d5"></a> `std::optional<ResourceDesc> GetResourceDesc(const ResourceHandle &handle) const` | The allocation description a graph-owned resource was declared with.<br><br>Parameters: `handle` - The resource to look up.<br><br>Returns: The allocation description, or an empty optional for an imported or unknown resource. |
 | <a id="classmuyo11rendergraph11rendergraphbuilder1a02ad009a500608ecffa5050640e5873c"></a> `IGraphResource * ResolveResource(const ResourceHandle &handle) const` | Resolve a handle to the resource it names: an imported resource first, then the execution slot's transient copy, then a graph-owned persistent resource.<br><br>This is the graph's own resolution order, exposed because a caller that uploads to or reads back what a node wrote to a graph-owned resource needs the same answer the graph's barrier and descriptor paths use. A graph-owned resource is deliberately **not** exposed anywhere else: the graph owns its object and memory, and a second resource under one name would have a different lifetime and a different address.<br><br>**The returned pointer is mutable.** The host's upload and readback interface on [IGraphBuffer](#classmuyo11rendergraph11igraphbuffer) (`Map`, `Unmap`, `SetData`) is non-const, and the graph owns the objects it allocates, so a host uploads to or reads back a graph-owned buffer through the resolved pointer without a `const_cast`. The method itself is `const` because resolving changes none of the builder's declaration or plan state; the resource it names is writable. An imported resource is the caller's object and is returned the same way the caller imported it (mutable, as [ImportResource](#classmuyo11rendergraph11rendergraphbuilder1a256392acd460d45fe905ca4286fb658c) takes `IGraphResource*`).<br><br>**A transient is per in-flight slot.** Each execution owns a complete copy of the graph's transients, so the answer is the copy belonging to the most recent execution's slot; before the first execution it is slot 0's. A caller reading back after [WaitIdle()](#classmuyo11rendergraph11rendergraphbuilder1ad402cafec965ea661fc4015588ffb919) therefore sees what the last execution used, while a node callback during [Execute()](#classmuyo11rendergraph11rendergraphbuilder1a090ee54a7d2a2976e099d5145971440a) sees the execution's own copy. A host write through the resolver lands in that slot's copy too, so a write that must be seen by the next execution either targets a `Persistent` resource or keeps the graph at one execution in flight. A caller that needs a *specific* past execution's content must copy it into an imported resource, or keep at most one execution in flight.<br><br>Parameters: `handle` - Resource handle.<br><br>Returns: The resource as a mutable pointer, or nullptr when the handle names nothing the graph can see. |
 | <a id="classmuyo11rendergraph11rendergraphbuilder1a18731d02f2bedac0be73d02d187a54a4"></a> `const TransientMemoryPlan & GetTransientMemoryPlan() const` | The transient memory plan of the last build.<br><br>Returns: The last build's transient memory plan: the blocks, their slots, and the two byte totals for **one in-flight slot**. The builder allocates one copy of this plan per slot, so the graph's total transient memory is `reservedBytes * inFlightCount`; the plan is shared because every slot binds the same resources at the same offsets. `reservedBytes < individualBytes` is what sharing memory looks like from outside, and `reservedBytes == individualBytes` is a legitimate answer for a graph whose transients all overlap in time. Empty before the first build. |
-| <a id="classmuyo11rendergraph11rendergraphbuilder1a83f87571ada944777598a1d4b847d360"></a> `void AddNode(const RenderGraphNodeCreateInfo &nodeCreateInfo)` | Declare a node.<br><br>Parameters: `nodeCreateInfo` - The node's name, queue, shaders, resource uses, pipeline state and execute callback.<br><br>Throws: `std::runtime_error` - if the name is already used; a resource use names something neither declared with [AddResource](#classmuyo11rendergraph11rendergraphbuilder1a83c6facfd890a72ee186c70cd57cf165) nor imported; a use's `kind` or `usage` does not agree with the resource it names (a sampled-only image bound as `STORAGE_IMAGE`, an image role on a buffer); a node's shader count does not match its queue type; a `CPU`/`COPY` node declares any shaders; a non-CPU node has no `execute` callback; its attachments resolve to different extents; a graphics node's reflected stage layout is malformed (duplicate stages, vertex mixed with mesh, a missing fragment, a task stage without a mesh stage, or a non-graphics stage); a mesh or task shader stage is used on a device that did not enable its feature; or a mesh pipeline declares a `VERTEX_BUFFER` or `INDEX_BUFFER` use. A shader whose SPIR-V capabilities require a tier the device did not enable (`rayQuery`, `rayTracingPipeline`, `shaderFloat16`, `shaderInt8`, the 8-bit/dot-product bits...) is rejected by name, as is a ray-tracing shader stage without the RT pipeline tier. A shader that declares an acceleration-structure type (`OpTypeAccelerationStructureKHR`) requires the `accelerationStructure` tier and an `ACCEL_STRUCTURE` READ use on the node: the graph binds the structure through a root-data device address, not a descriptor-heap slot (M5, #399), and the use is what emits the build-to-read barrier and keeps it alive. An acceleration-structure use is stage- and tier-aware: a compute or graphics read needs `rayQuery`, a ray-tracing read needs `rayTracingPipeline`, a write needs `accelerationStructure`, and each is rejected naming the node, resource and missing tier. Shader load and stage feature failures are reported before a module is created, so a missing feature is a named graph error rather than a validation-layer abort.<br><br>It also validates each image's optional `imageRange` against the declared or imported mip level and array layer counts, naming the node and resource; a range on a non-image, an empty range, or one extending past the image is rejected here. For a rendered attachment (`COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`) the effective range must cover exactly one mip level and one array layer: without a range the graph attaches the image's whole-image view, so a multi-mip or multi-layer image is rejected by name (a multi-mip view would violate `VUID-VkRenderingAttachmentInfo-imageView-12486`, and a multi-layer view would render only layer 0); with an explicit single-mip, single-layer `imageRange` a graph-owned image attaches a per-use view of that cell (#404, M12b). An imported image attaches the caller's whole-image view, so it still needs a single-mip, single-layer image and a partial range on it is rejected by name. |
+| <a id="classmuyo11rendergraph11rendergraphbuilder1a83f87571ada944777598a1d4b847d360"></a> `void AddNode(const RenderGraphNodeCreateInfo &nodeCreateInfo)` | Declare a node.<br><br>Parameters: `nodeCreateInfo` - The node's name, queue, shaders, resource uses, pipeline state and execute callback.<br><br>Throws: `std::runtime_error` - if the name is already used; a resource use names something neither declared with [AddResource](#classmuyo11rendergraph11rendergraphbuilder1a83c6facfd890a72ee186c70cd57cf165) nor imported; a use's `kind` or `usage` does not agree with the resource it names (a sampled-only image bound as `STORAGE_IMAGE`, an image role on a buffer); a node's shader count does not match its queue type; a `CPU`/`COPY` node declares any shaders; a non-CPU node has no `execute` callback; its attachments resolve to different extents; a graphics node's reflected stage layout is malformed (duplicate stages, vertex mixed with mesh, a missing fragment, a task stage without a mesh stage, or a non-graphics stage); a mesh or task shader stage is used on a device that did not enable its feature; or a mesh pipeline declares a `VERTEX_BUFFER` or `INDEX_BUFFER` use. A shader whose SPIR-V capabilities require a tier the device did not enable (`rayQuery`, `rayTracingPipeline`, `shaderFloat16`, `shaderInt8`, the 8-bit/dot-product bits...) is rejected by name, as is a ray-tracing shader stage without the RT pipeline tier. A shader that declares an acceleration-structure type (`OpTypeAccelerationStructureKHR`) requires the `accelerationStructure` tier and an `ACCEL_STRUCTURE` READ use on the node: the graph binds the structure through a root-data device address, not a descriptor-heap slot (M5, #399), and the use is what emits the build-to-read barrier and keeps it alive. An acceleration-structure use is stage- and tier-aware: a compute or graphics read needs `rayQuery`, a ray-tracing read needs `rayTracingPipeline`, a write needs `accelerationStructure`, and each is rejected naming the node, resource and missing tier. Shader load and stage feature failures are reported before a module is created, so a missing feature is a named graph error rather than a validation-layer abort.<br><br>It also validates each image's optional `imageRange` against the declared or imported mip level and array layer counts, naming the node and resource; a range on a non-image, an empty range, or one extending past the image is rejected here. For a rendered attachment (`COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`) or resolve target (`RESOLVE_ATTACHMENT`) the effective range must cover exactly one mip level and one array layer: without a range the graph attaches the image's whole-image view, so a multi-mip or multi-layer image is rejected by name (a multi-mip view would violate `VUID-VkRenderingAttachmentInfo-imageView-12486`, and a multi-layer view would render only layer 0); with an explicit single-mip, single-layer `imageRange` a graph-owned image attaches a per-use view of that cell (#404, M12b). An imported image attaches the caller's whole-image view, so it still needs a single-mip, single-layer image and a partial range on it is rejected by name.<br><br>A `resolveAttachments` entry must pair a rendered attachment source with a `RESOLVE_ATTACHMENT` `WRITE` image target; every `RESOLVE_ATTACHMENT` use must be a target, sources and targets are unique and distinct, a colour source accepts only `SAMPLE_ZERO` or `AVERAGE`, and a depth/stencil source needs at least one non-`NONE` mode. Those declaration errors are reported here by name; the compatibility and device-support checks run at [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8)/[Execute()](#classmuyo11rendergraph11rendergraphbuilder1a090ee54a7d2a2976e099d5145971440a). |
 | <a id="classmuyo11rendergraph11rendergraphbuilder1ae4121cd65bf8d9a124dada90fd23f23d"></a> `void AddDependency(const std::string &fromNode, const std::string &toNode)` | Add an ordering edge: `toNode` runs after `fromNode`.<br><br>Throws if either node is unknown or if the edge would create a cycle.<br><br>Parameters: `fromNode` - The node that must run first.; `toNode` - The node that runs after it. |
-| <a id="classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8"></a> `void Build()` | Compile the graph: topological sort, resource allocation, pipeline/descriptor compilation and barrier planning.<br><br>Call after all resources and nodes are declared.<br><br>Pipelines are cached across builds - including ray-tracing pipelines - on the builder or the injected [PipelineCache](#classmuyo11rendergraph11pipelinecache), so a per-frame [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) borrows a pipeline an in-flight execution may still use instead of destroying it (#253). The ray-tracing shader binding table is retained per node: an unchanged handle set is not rewritten, and a changed one is written only after the in-flight executions have drained (#307).<br><br>Throws: `std::runtime_error` - for a declaration error, naming the node and resource: a dependency cycle; a transient read with no writer; an image use range that is empty or outside the mip level or array layer counts the image, or a re-pointed import, currently reports; a rendered attachment whose effective range does not cover one mip and one layer; a heap-bound imported buffer created without `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`; a heap buffer range that is out of bounds, misaligned, or above the device's `maxStorageBufferRange` / `maxUniformBufferRange`; a graph whose static or per-execution descriptor requirement exceeds the injected heap's `Config` (the error names the requirement and the configured capacity); a [PSODesc](#structmuyo11rendergraph11psodesc) or shader stage layout that needs an optional device feature the device did not enable (for example `meshShader`, `taskShader`, `rayQuery` or `rayTracingPipeline`); an acceleration-structure use on a queue or device tier that cannot stage it; an acceleration structure whose imported handle or backing buffer is null, whose backing buffer lacks a required usage bit, whose device address is zero or not 256-byte aligned, or whose identity changed since import (M5, #399; M6, #400); and anything else `CompileRenderGraphNode` rejects (shader load, specialization ids, a missing heap service). `docs/RenderGraph.md` has the failure index. |
+| <a id="classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8"></a> `void Build()` | Compile the graph: topological sort, resource allocation, pipeline/descriptor compilation and barrier planning.<br><br>Call after all resources and nodes are declared.<br><br>Pipelines are cached across builds - including ray-tracing pipelines - on the builder or the injected [PipelineCache](#classmuyo11rendergraph11pipelinecache), so a per-frame [Build()](#classmuyo11rendergraph11rendergraphbuilder1a792ad4be674c9b51fd1324450f7c5cc8) borrows a pipeline an in-flight execution may still use instead of destroying it (#253). The ray-tracing shader binding table is retained per node: an unchanged handle set is not rewritten, and a changed one is written only after the in-flight executions have drained (#307).<br><br>Throws: `std::runtime_error` - for a declaration error, naming the node and resource: a dependency cycle; a transient read with no writer; an image use range that is empty or outside the mip level or array layer counts the image, or a re-pointed import, currently reports; a rendered attachment whose effective range does not cover one mip and one layer; a heap-bound imported buffer created without `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`; a heap buffer range that is out of bounds, misaligned, or above the device's `maxStorageBufferRange` / `maxUniformBufferRange`; a graph whose static or per-execution descriptor requirement exceeds the injected heap's `Config` (the error names the requirement and the configured capacity); a [PSODesc](#structmuyo11rendergraph11psodesc) or shader stage layout that needs an optional device feature the device did not enable (for example `meshShader`, `taskShader`, `sampleRateShading`, `rayQuery` or `rayTracingPipeline`); a graphics node whose rendered attachments do not share one sample count (`VUID-VkRenderingInfo-multisampledRenderToSingleSampled-06857`) or whose pipeline's `PSODesc::multisampleState.sampleCount` does not match them (named with the node, image and pipeline sample count); an image format/sample-count pair the device does not support; a resolve pairing that is incompatible (source not multisampled, target not single-sampled, different format or extent, unsupported resolve mode, missing target attachment usage, or depth/stencil resolve modes the device does not report); an acceleration-structure use on a queue or device tier that cannot stage it; an acceleration structure whose imported handle or backing buffer is null, whose backing buffer lacks a required usage bit, whose device address is zero or not 256-byte aligned, or whose identity changed since import (M5, #399; M6, #400); and anything else `CompileRenderGraphNode` rejects (shader load, specialization ids, a missing heap service). `docs/RenderGraph.md` has the failure index. |
 | <a id="classmuyo11rendergraph11rendergraphbuilder1a090ee54a7d2a2976e099d5145971440a"></a> `void Execute()` | Run every node once in execution order, inserting barriers between nodes and synchronising cross-queue handovers. |
 | <a id="classmuyo11rendergraph11rendergraphbuilder1ae6e527f226bef2699be8e4dc981c8520"></a> `void SetTraceSink(std::function<void(RenderGraphTrace)> sink)` | Receive the synchronous structural trace of every execution from now on.<br><br>The sink's presence *is* the switch: there is no separate enabled flag to get out of step with it. The trace is handed over by value, so a sink that keeps history owns it, and a sink that formats it can drop it.<br><br>This trace is structural: it is delivered when the execution is submitted, every GPU interval is invalid, and `capabilities.timings` is false. Timings are a separate, opt-in asynchronous result; see [SetTimingSink](#classmuyo11rendergraph11rendergraphbuilder1afaa9d4597e559a79c0e3d55dc2ad204b) and [PollTimings](#classmuyo11rendergraph11rendergraphbuilder1ada483e0813e6c8abdf858e1124ef375b).<br><br>Cost when unset is one null check per node and per submit; when set, the plan half is strings the compiled graph already owns.<br><br>Parameters: `sink` - Called after each execution is submitted, with that execution's structural record. |
 | <a id="classmuyo11rendergraph11rendergraphbuilder1afaa9d4597e559a79c0e3d55dc2ad204b"></a> `void SetTimingSink(std::function<void(RenderGraphTrace)> sink)` | Receive asynchronous GPU timings for every execution from now on.<br><br>Installing a sink opts in to timestamp queries. The graph creates one timestamp query pool per in-flight slot and queue that can timestamp, records timestamps around each GPU node, each segment and each whole queue, and reads them back after the execution's timeline value has been reached, without a queue wait. Each delivered trace is the execution's structural record with its GPU intervals filled and `capabilities.timings` true; [TraceInterval::valid](#structmuyo11rendergraph11traceinterval1a753aa07ca9a055c433243a49ada920a0) is false (never zero) for a lane that cannot timestamp or a query that was unavailable.<br><br>The sink is called from [PollTimings()](#classmuyo11rendergraph11rendergraphbuilder1ada483e0813e6c8abdf858e1124ef375b), from [Execute()](#classmuyo11rendergraph11rendergraphbuilder1a090ee54a7d2a2976e099d5145971440a) when an earlier execution has completed, and from [WaitIdle()](#classmuyo11rendergraph11rendergraphbuilder1ad402cafec965ea661fc4015588ffb919) when it drains, always in execution order. The synchronous [SetTraceSink](#classmuyo11rendergraph11rendergraphbuilder1ae6e527f226bef2699be8e4dc981c8520) trace is unchanged. Setting a null sink disables timing for subsequent executions; already-recorded results are delivered to the sink present when they are polled, or dropped when none is installed. Results still pending when the builder is destroyed are dropped; call [PollTimings()](#classmuyo11rendergraph11rendergraphbuilder1ada483e0813e6c8abdf858e1124ef375b) or [WaitIdle()](#classmuyo11rendergraph11rendergraphbuilder1ad402cafec965ea661fc4015588ffb919) first.<br><br>The sink must not re-enter the builder. When no queue family reports a usable `timestampValidBits`, timing is unavailable and the sink is not called; the structural trace still reports `capabilities.timings` false and every interval invalid.<br><br>Parameters: `sink` - Called once per timed execution, after its query results were read back, in execution order. |
@@ -1835,6 +1918,22 @@ A node's declaration that it uses a resource (the interface passed to [RenderGra
 | <a id="structmuyo11rendergraph11resourceuse1adaded3126d2c015f1625e447eaaecf6f"></a> `std::optional<BufferRange> bufferRange` | Optional byte range of a buffer resource to bind. Absent binds the whole buffer. |
 | <a id="structmuyo11rendergraph11resourceuse1a85258a4df4588a1d7a0355d28216b73c"></a> `std::optional<ImageSubresourceRange> imageRange` | Optional mip-level and array-layer rectangle of an image resource to address.<br><br>Absent addresses the whole image. Validated against the declared or imported counts at `AddNode()`, `Build()` and `Execute()`; setting it on a non-image is rejected. A rendered attachment with an explicit range attaches a per-use view of that single mip and single layer (graph-owned images only); an imported image still needs a single-mip, single-layer attachment. |
 
+<a id="structmuyo11rendergraph11resolveattachment"></a>
+### `struct Muyo::RenderGraph::ResolveAttachment`
+
+One multisample resolve a graphics node performs in its dynamic-rendering instance.
+
+[source](#structmuyo11rendergraph11resolveattachment1a40bab291bee258f11fb487187eb7fcf1) names the node's multisampled `COLOR_ATTACHMENT`, `PRESENT` or `DEPTH_STENCIL_ATTACHMENT` use; [target](#structmuyo11rendergraph11resolveattachment1a22637674d6af89daabc6a8dc0cb812ab) names its single-sampled `RESOLVE_ATTACHMENT` use. Both are ordinary `resourceUses` entries, so their barriers, lifetimes and queue transfers come from the same machinery as every other use; the graph sets `VkRenderingAttachmentInfo::resolveMode`, `resolveImageView` and `resolveImageLayout` on the source attachment from this pairing.
+
+A colour source resolves with [mode](#structmuyo11rendergraph11resolveattachment1aa96d9103d9a0d346198a2c3a4658986b) only ([stencilMode](#structmuyo11rendergraph11resolveattachment1a981d4f134bdb92c82ad508702b0cd27e) must be `NONE`): `AVERAGE` for a non-integer colour format or `SAMPLE_ZERO` for an integer one (`VUID-VkRenderingAttachmentInfo-imageView-06129` and `-06130`). A depth-only source resolves with [mode](#structmuyo11rendergraph11resolveattachment1aa96d9103d9a0d346198a2c3a4658986b) from the device's `supportedDepthResolveModes` and must leave [stencilMode](#structmuyo11rendergraph11resolveattachment1a981d4f134bdb92c82ad508702b0cd27e) as `NONE`. A combined depth/stencil source resolves with [mode](#structmuyo11rendergraph11resolveattachment1aa96d9103d9a0d346198a2c3a4658986b) for depth and/or [stencilMode](#structmuyo11rendergraph11resolveattachment1a981d4f134bdb92c82ad508702b0cd27e) for stencil; the device's `independentResolve` and `independentResolveNone` properties decide whether the two aspects may use different or partially empty modes (`VUID-VkRenderingInfo-pDepthAttachment-06104` and `-06105`).
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11resolveattachment1a40bab291bee258f11fb487187eb7fcf1"></a> `ResourceHandle source` | Multisampled rendered attachment use on this node. |
+| <a id="structmuyo11rendergraph11resolveattachment1a22637674d6af89daabc6a8dc0cb812ab"></a> `ResourceHandle target` | Single-sampled resolve target use on this node; `RESOLVE_ATTACHMENT`, `WRITE`. |
+| <a id="structmuyo11rendergraph11resolveattachment1aa96d9103d9a0d346198a2c3a4658986b"></a> `ResolveMode mode` | Colour resolve mode, or the depth resolve mode for a depth source. |
+| <a id="structmuyo11rendergraph11resolveattachment1a981d4f134bdb92c82ad508702b0cd27e"></a> `ResolveMode stencilMode` | Stencil resolve mode for a combined depth/stencil source. |
+
 <a id="structmuyo11rendergraph11resolvedresourceuse"></a>
 ### `struct Muyo::RenderGraph::ResolvedResourceUse`
 
@@ -1854,6 +1953,7 @@ Produced by `ResolveResourceUse()`; mostly consumed internally by [RenderGraphBu
 | <a id="structmuyo11rendergraph11resolvedresourceuse1a0468ca640c72a8dd274727fb1c54961e"></a> `VkImageLayout imageLayout` | Image layout (images only). |
 | <a id="structmuyo11rendergraph11resolvedresourceuse1a85098c2dc20c6b66cb2c19ae182392dd"></a> `VkFormat format` | Optional format (validation / pipeline creation). |
 | <a id="structmuyo11rendergraph11resolvedresourceuse1a66c6869bbb53ea7137c7b8d08c7cc6bd"></a> `VkExtent3D extent` | Optional extent (validation / trace dispatch). |
+| <a id="structmuyo11rendergraph11resolvedresourceuse1a5d848ea14b5c748083b5fc3e5bf8888c"></a> `VkSampleCountFlagBits sampleCount` | Image sample count, for images; `VK_SAMPLE_COUNT_1_BIT` for everything else.<br><br>Used to match the graphics pipeline's `PSODesc::multisampleState.sampleCount` and to validate a resolve pairing. |
 | <a id="structmuyo11rendergraph11resolvedresourceuse1a16b0f36fd7cc58cc15e0b0ab4f63e97b"></a> `std::optional<BufferRange> bufferRange` | Byte range of a buffer resource bound by the heap descriptor, carried through from the declaration.<br><br>The barrier path deliberately ignores it - a range is a *binding* claim, not a claim that two uses touch disjoint bytes, so hazards stay per-resource and conservative. |
 | <a id="structmuyo11rendergraph11resolvedresourceuse1a4a33e2aeff23c9d97000f70f101d37f8"></a> `std::optional<ImageSubresourceRange> imageRange` | Mip-level and array-layer rectangle of an image resource, carried through from the declaration.<br><br>Unlike [bufferRange](#structmuyo11rendergraph11resolvedresourceuse1a16b0f36fd7cc58cc15e0b0ab4f63e97b), the barrier path *does* track state per subresource for it: uses that address disjoint mip/layer rectangles do not order each other, and adjacent subresources in the same state coalesce into one barrier range. A whole-image fallback applies where disjoint tracking is unsafe; `docs/RenderGraph.md`, "Image subresource ranges", lists the rules. |
 
@@ -1887,6 +1987,7 @@ Graph-owned images are always requested as device-local (`GraphMemoryUsage::GpuO
 | --- | --- |
 | <a id="structmuyo11rendergraph11imageresourcedesc1aa480a9a271d9bcd67398986a524c3113"></a> `VkFormat format` | Pixel format. |
 | <a id="structmuyo11rendergraph11imageresourcedesc1a94bd5f8bf896ae1fd89ebae3671db765"></a> `VkExtent2D extent` | Width x height. |
+| <a id="structmuyo11rendergraph11imageresourcedesc1ad9ce77db47d664fd24c04562fcddeb0d"></a> `VkSampleCountFlagBits sampleCount` | Sample count per pixel.<br><br>Defaults to `VK_SAMPLE_COUNT_1_BIT`; a value above 1 requires `[mips](#structmuyo11rendergraph11imageresourcedesc1af6c51c1076f8bfa3809930ad5239943c) == 1` (`VUID-VkImageCreateInfo-samples-02257`), is checked against the device's format/sample support at `Build()`, and makes the image's aliasing class differ from a single-sampled image of the same shape.<br><br>Rendered attachments of one node must share one sample count, a resolve source must be multisampled and its target single-sampled, and a graphics pipeline's `PSODesc::multisampleState.sampleCount` must match the attachments; the graph rejects a mismatch by name. |
 | <a id="structmuyo11rendergraph11imageresourcedesc1af6c51c1076f8bfa3809930ad5239943c"></a> `uint32_t mips` | Mip level count.<br><br>A use without an `imageRange` addresses every level; the graph tracks layout and hazard state per subresource, coalesces adjacent equal states, and falls back to whole-image barriers where disjoint tracking is unsafe (#404, M12b). A rendered attachment needs an `imageRange` selecting one mip level when this is greater than 1, or `AddNode` rejects it by name; see [ResourceUse](#structmuyo11rendergraph11resourceuse). |
 | <a id="structmuyo11rendergraph11imageresourcedesc1a3edfb138205103b80f266ab7a3d3d552"></a> `uint32_t layers` | Array layer count.<br><br>A graph-owned whole-image view is `VK_IMAGE_VIEW_TYPE_2D_ARRAY` when this is greater than 1. A rendered attachment needs an `imageRange` selecting one array layer when this is greater than 1, or `AddNode` rejects it by name (#404). |
 | <a id="structmuyo11rendergraph11imageresourcedesc1a1d50504880046d08823a6471cbe02877"></a> `VkImageUsageFlags usage` | Vulkan image usage flags. |
@@ -1978,6 +2079,7 @@ The image counterpart of [IGraphBuffer](#classmuyo11rendergraph11igraphbuffer), 
 | <a id="classmuyo11rendergraph11igraphimage1a70a8cd12adc7a926c45f420805c1c036"></a> `virtual VkImageUsageFlags GetImageUsage() const =0` | The usage flags the image was created with.<br><br>Returns: The usage flags the image was created with. |
 | <a id="classmuyo11rendergraph11igraphimage1a5fe0bfd691c98a2ae9c8ba135deca2a1"></a> `virtual uint32_t GetImageMipCount() const =0` | The mip level count the image was created with.<br><br>Returns: The created mip level count. |
 | <a id="classmuyo11rendergraph11igraphimage1a9eafe8e9a91c76539dde24392135b6c3"></a> `virtual uint32_t GetImageLayerCount() const =0` | The array layer count the image was created with.<br><br>Returns: The created array layer count. |
+| <a id="classmuyo11rendergraph11igraphimage1aa01c4f953b25e038bc2836cf4d07072b"></a> `virtual VkSampleCountFlagBits GetImageSampleCount() const =0` | The sample count the image was created with.<br><br>Returns: The created sample count. |
 
 <a id="classmuyo11rendergraph11igraphaccelerationstructure"></a>
 ### `class Muyo::RenderGraph::IGraphAccelerationStructure`
@@ -2454,6 +2556,7 @@ One field is not shape and belongs here anyway: [memoryTypeBits](#structmuyo11re
 | <a id="structmuyo11rendergraph11transientmemoryclass1a3302bef252c1226f980222018fbafb4a"></a> `VkExtent2D extent` | Image extent, for images. Unused for buffers. |
 | <a id="structmuyo11rendergraph11transientmemoryclass1accbcbed2c5b0ee6e3b5e35e06237d51c"></a> `uint32_t mips` | Mip level count, for images. Unused for buffers. |
 | <a id="structmuyo11rendergraph11transientmemoryclass1afedab6db74a1b25151dee62f6e68b7c7"></a> `uint32_t layers` | Array layer count, for images. Unused for buffers. |
+| <a id="structmuyo11rendergraph11transientmemoryclass1a6512f4dad6d1e7b8c46a1ab493041dc5"></a> `VkSampleCountFlagBits samples` | Sample count, for images.<br><br>A multi-sampled image has a different memory layout from a single-sampled one of the same format and extent, so two transients with different sample counts never share a slot. |
 | <a id="structmuyo11rendergraph11transientmemoryclass1a18be50babc7455106faf34d43617ebab"></a> `VkImageUsageFlags usage` | Image usage flags, for images. Unused for buffers. |
 | <a id="structmuyo11rendergraph11transientmemoryclass1ac255575cd7ac181462263b76ea46c9ea"></a> `uint32_t memoryTypeBits` | Memory type bits the device allows for this resource, from its memory requirements. |
 | <a id="structmuyo11rendergraph11transientmemoryclass1af6dc29910be68f1e2d6922ca194caea2"></a> `GraphMemoryUsage memoryUsage` | The memory usage its block will be allocated with.<br><br>A block is one allocation, so everything in it is created with one usage - and two resources asking for different usages are asking for different contracts even when the device offers them the same memory types. |

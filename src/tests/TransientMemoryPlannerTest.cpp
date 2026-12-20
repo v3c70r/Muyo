@@ -32,11 +32,13 @@ TransientMemoryRequest BufferRequest(std::string handle, VkDeviceSize size, VkDe
 /// An image-class request. The class comes from the create info, which is why the extent and format are
 /// arguments here rather than a size: two images share a block only when every one of these matches.
 TransientMemoryRequest ImageRequest(std::string handle, VkFormat format, VkExtent2D extent, VkDeviceSize size,
-                                    std::size_t firstUse, std::size_t lastUse, uint32_t typeBits = 0xFFu)
+                                    std::size_t firstUse, std::size_t lastUse, uint32_t typeBits = 0xFFu,
+                                    VkSampleCountFlagBits sampleCount = VK_SAMPLE_COUNT_1_BIT)
 {
     ImageResourceDesc desc{};
     desc.format = format;
     desc.extent = extent;
+    desc.sampleCount = sampleCount;
 
     TransientMemoryRequest request;
     request.handle = std::move(handle);
@@ -259,6 +261,36 @@ TEST_CASE("TransientMemoryPlanner: images with identical create info do share", 
     CHECK(plan.individualBytes == 16588800);
     CHECK(plan.SharesMemory());
     CHECK(VerifyTransientMemoryPlan(plan, requests).empty());
+}
+
+TEST_CASE("TransientMemoryPlanner: different sample counts never share a slot", "[TransientMemoryPlanner]")
+{
+    // A multisampled image has a different memory layout from a single-sampled one with the same format and
+    // extent. Disjoint live ranges would otherwise put them at one offset; the sample count in the class keeps
+    // them in separate blocks, so they can never alias even if a driver reported the same memory types.
+    const std::vector<TransientMemoryRequest> requests = {
+        ImageRequest("SingleSampled", VK_FORMAT_R8G8B8A8_UNORM, VkExtent2D{64, 64}, 16384, 0, 1),
+        ImageRequest("QuadSampled", VK_FORMAT_R8G8B8A8_UNORM, VkExtent2D{64, 64}, 16384, 2, 3, 0xFFu,
+                     VK_SAMPLE_COUNT_4_BIT),
+    };
+
+    const TransientMemoryPlan plan = PlanTransientMemory(requests);
+
+    CHECK(plan.blocks.size() == 2);
+    CHECK(plan.SlotCount() == 2);
+    CHECK_FALSE(plan.SharesMemory());
+    CHECK(VerifyTransientMemoryPlan(plan, requests).empty());
+
+    // Two multisampled images of the same class still share, so the field separates only what it must.
+    const std::vector<TransientMemoryRequest> sameClass = {
+        ImageRequest("QuadA", VK_FORMAT_R8G8B8A8_UNORM, VkExtent2D{64, 64}, 16384, 0, 1, 0xFFu, VK_SAMPLE_COUNT_4_BIT),
+        ImageRequest("QuadB", VK_FORMAT_R8G8B8A8_UNORM, VkExtent2D{64, 64}, 16384, 2, 3, 0xFFu, VK_SAMPLE_COUNT_4_BIT),
+    };
+    const TransientMemoryPlan shared = PlanTransientMemory(sameClass);
+    REQUIRE(shared.blocks.size() == 1);
+    CHECK(shared.SlotCount() == 1);
+    CHECK(shared.SharesMemory());
+    CHECK(VerifyTransientMemoryPlan(shared, sameClass).empty());
 }
 
 TEST_CASE("TransientMemoryPlanner: resources with disjoint memory types do not share a block",

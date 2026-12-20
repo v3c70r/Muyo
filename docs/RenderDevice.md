@@ -130,9 +130,13 @@ Re-verifying that stride rule on the RDNA3/RDNA4 hosts (where `imageDescriptorSi
 
 | Row | Device / host | Driver, Mesa, API | Loader / VVL | Descriptor sizes (S/I/B/AS) | Run record |
 | --- | --- | --- | --- | --- | --- |
-| RDNA2 | `AMD Radeon Graphics (RADV REMBRANDT)` / `qgu-z13`, Radeon 680M | RADV, Mesa 26.3.1 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 64 / 16 / 16 | **Measured on the batch-2 stack head (M12b+M4+M5+M6+M9, 2026-12-19), Debug / Release / Debug+RT / Release+RT:** `tests` 1714 assertions / 130 cases; `rg_tests` 99 cases (98 passed, 1 skipped) / 2234 assertions in all four; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages; skip is the pre-existing `maxResourceHeapSize` case. M9 alone at `325700f`: `tests` 1395/114, `rg_tests` 74 cases / 1413 assertions (RT 1414). |
+| RDNA2 | `AMD Radeon Graphics (RADV REMBRANDT)` / `qgu-z13`, Radeon 680M | RADV, Mesa 26.3.1 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 64 / 16 / 16 | **Measured on the M7 stack head (M12b+M4+M5+M6+M9+M7, 2026-12-20), Debug / Release / Debug+RT / Release+RT:** `tests` 1802 assertions / 137 cases; `rg_tests` 112 cases (111 passed, 1 skipped) / 2836 assertions in all four; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages; skip is the pre-existing `maxResourceHeapSize` case. The MSAA cases ran on 2x/4x RGBA8 colour resolves (resolved target sampled from the dedicated compute queue), alpha-to-coverage, every reported depth resolve mode (`supportedDepthResolveModes=0x2f`), a combined `D32_SFLOAT_S8_UINT` resolve and the queried stencil mask (`supportedStencilResolveModes=0x2d`, `independentResolve=1`, `independentResolveNone=1`); `D24_UNORM_S8_UINT` reports unsupported. Earlier: batch-2 stack head (M12b+M4+M5+M6+M9, 2026-12-19) `tests` 1714/130, `rg_tests` 99 cases / 2234 assertions; M9 alone at `325700f` `tests` 1395/114, `rg_tests` 74 cases / 1413 assertions (RT 1414). |
 | RDNA3 | `AMD Radeon 740M Graphics (RADV PHOENIX2)` / `qgu-mini-builder` | RADV, Mesa 26.3.1 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 32 / 16 / 16 | **Measured on the batch-2 stack head (M12b+M4+M5+M6+M9, `c304cc3`, 2026-12-19), headless Debug:** `tests` 1714 assertions / 130 cases; `rg_tests` 99 cases (98 passed, 1 skipped) / 2233 assertions; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages; skip is `maxResourceHeapSize`; mesh, task, ray-query, RT-pipeline, AS and cooperative-matrix tiers supported. Earlier: 2026-12-18 `d636ee7` row (`tests` 1012/95; `rg_tests` 49+2 / 656) and `325700f` stack (1395/114; 73 cases / 1409). |
 | RDNA4 | `AMD Radeon AI PRO R9700 (RADV GFX1201)` / `qgu-big-brain`, GPU0 (`0000:03:00.0`) | RADV, Mesa 26.3.2 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 32 / 16 / 16 | **Measured on the batch-2 stack head (M12b+M4+M5+M6+M9, `c304cc3`, 2026-12-19), headless Debug, GPU0 only (`DRI_PRIME=pci-0000_03_00_0!`, GPU1 untouched):** `tests` 1714 assertions / 130 cases; `rg_tests` 99 cases (98 passed, 1 skipped) / 2233 assertions; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages; skip is `maxResourceHeapSize`; mesh, task, ray-query, RT-pipeline, AS and cooperative-matrix tiers supported. Earlier: 2026-12-18 `d636ee7` row (`tests` 1012/95; `rg_tests` 49+2 / 656) and `325700f` stack (1395/114; 73 cases / 1409). |
+
+The RDNA3 and RDNA4 rows above are their last measurements on those hosts (batch-2 stack head);
+the M7 rows for them are recorded when the stack head is run there, and the RDNA2 row is the M7
+hardware evidence in this change.
 
 The single default and RT RDNA2 skip is `Descriptor heap: a failed Initialize leaves the service shut down`
 (the device's `maxResourceHeapSize` is too large to exceed with a `uint32_t` `ringSlots`). The earlier
@@ -141,13 +145,14 @@ M4's runtime tiers and M5's root-data representation. The two `VUID-vkWaitForFen
 messages are deliberate: one provoked validation error from the `Debug callback: a validation error aborts in
 every build configuration` case, printed once as `[ERROR]` and once in the `[FATAL]` abort report.
 
-The RDNA2 device lines recorded from the heap-enabled `[StructuredProbe]` run on the batch-2 stack
-(2026-12-19); M4 adds a `feature tiers:` line to every `[test device]` record:
+The RDNA2 device lines recorded from the M7 `rg_tests` run (Debug, 2026-12-20); M4 adds a `feature tiers:`
+line to every `[test device]` record and M7 adds the depth/stencil resolve fields to it and the
+optional-raster/depth-resolve `[device]` line:
 
 ```text
-[test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA, loader=1.4.363) - validation: layer=enabled, messenger=installed, heap: descriptorHeap=supported (enabled), shaderStorageBufferArrayNonUniformIndexing=enabled, optional-raster: depthClamp=on, fillModeNonSolid=on, sampleRateShading=on, mesh: meshShader=supported (enabled), taskShader=supported (not enabled), timestamps: validBits gfx=64 compute=64, period=10 ns, calibrated=supported/not-requested, shared-clock=no, families graphics=0, compute=1 (dedicated compute family present, the COMPUTE segment runs on it)
+[test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA, loader=1.4.363) - validation: layer=enabled, messenger=installed, heap: descriptorHeap=supported (not enabled), shaderStorageBufferArrayNonUniformIndexing=not enabled, optional-raster: depthClamp=on, fillModeNonSolid=on, sampleRateShading=on, depthResolveModes=0x2f, stencilResolveModes=0x2d, independentResolve=1, independentResolveNone=1, mesh: meshShader=supported (not enabled), taskShader=supported (not enabled), timestamps: validBits gfx=64 compute=64, period=10 ns, calibrated=supported/not-requested, shared-clock=no, families graphics=0, compute=1 (dedicated compute family present, the COMPUTE segment runs on it)
+[device] AMD Radeon Graphics (RADV REMBRANDT): optional raster: depthClamp=on, fillModeNonSolid=on, sampleRateShading=on; depth/stencil resolve: depthModes=0x2f stencilModes=0x2d independentResolve=1 independentResolveNone=1
 [heap test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA) - validation: layer enabled, messenger=installed; heap: descriptorHeap=supported (enabled), shaderStorageBufferArrayNonUniformIndexing=supported (enabled); mesh: VK_EXT_mesh_shader=supported (enabled), taskShader=supported (not enabled), maxMeshOutputVertices=256, maxMeshOutputPrimitives=256; limits: maxStorageBufferRange=4294967295, maxUniformBufferRange=4294967295, maxPushDataSize=256
-[heap structured probe] 3 records x 61 words matched the uploaded bytes exactly (record stride 448; offsets 0/16/20/24/48/60/64/320/416/432)
 ```
 
 For RDNA3 and RDNA4 the recorded device-line fields are `AMD Radeon 740M Graphics (RADV PHOENIX2)` /
@@ -238,12 +243,17 @@ does): it applies the same requests and also rejects a null device pointer.
 than later as a validation error or a crash. Three optional rasterization features - `depthClamp`,
 `fillModeNonSolid` and `sampleRateShading` - are enabled when the physical device reports them;
 `PSODesc` declarations that need one the device did not enable are rejected by the graph at `Build()`
-naming the feature, rather than reaching a pipeline-creation VUID.
+naming the feature, rather than reaching a pipeline-creation VUID. Alpha-to-coverage is not in this list:
+Vulkan has no `alphaToCoverage` feature bit (the core feature struct carries `alphaToOne`), so the graph
+applies `PSODesc::multisampleState.alphaToCoverageEnable` without a device request. The core 1.2
+depth/stencil resolve properties are queried whether or not a resolve is declared and exposed through
+`GetDepthStencilResolveProperties()`; depth/stencil resolve also has no feature bit to enable.
 
 | Category | What is enabled | When |
 | --- | --- | --- |
 | Core 1.0 features | `multiDrawIndirect`, `shaderInt64`, `shaderStorageImageReadWithoutFormat`, `shaderStorageImageWriteWithoutFormat` | always |
 | Core 1.0 optional raster features | `depthClamp`, `fillModeNonSolid`, `sampleRateShading` | when the physical device reports them; the graph rejects a `PSODesc` that needs an absent one |
+| Core 1.2 depth/stencil resolve | `VkPhysicalDeviceDepthStencilResolveProperties` (`supportedDepthResolveModes`, `supportedStencilResolveModes`, `independentResolve`, `independentResolveNone`) | queried always; no feature bit, the graph validates a resolve pairing's modes against it |
 | Vulkan 1.1 | `multiview`, `shaderDrawParameters`, `storageBuffer16BitAccess`, `uniformAndStorageBuffer16BitAccess` | always |
 | Vulkan 1.2 | `bufferDeviceAddress`, `timelineSemaphore`, `separateDepthStencilLayouts`, `runtimeDescriptorArray`, `shaderSampledImageArrayNonUniformIndexing`, `drawIndirectCount`, `scalarBlockLayout`, `shaderFloat16` | always |
 | Vulkan 1.3 | `synchronization2`, `dynamicRendering`, `maintenance4` | always |
@@ -327,6 +337,7 @@ return "unsupported" before `CreateDevice`:
 | `IsShaderUntypedPointersEnabled()` / `…Supported()` | the same for untyped pointers |
 | `IsShaderStorageBufferArrayNonUniformIndexingEnabled()` | the heap path enabled the storage-buffer array-indexing feature GLSL dynamic heap indices need; false if the device lacks it or the heap was not requested |
 | `IsDepthClampEnabled()` / `IsFillModeNonSolidEnabled()` / `IsSampleRateShadingEnabled()` | the physical device reported the optional rasterization feature at creation and `CreateDevice` enabled it |
+| `GetDepthStencilResolveProperties()` | not a predicate: returns the queried `supportedDepthResolveModes`, `supportedStencilResolveModes`, `independentResolve` and `independentResolveNone` (zeroed before `CreateDevice`); the graph uses it to accept or reject a depth/stencil resolve mode by name |
 | `IsMeshShaderSupported()` / `IsMeshShaderEnabled()` | the device exposes `VK_EXT_mesh_shader` with `meshShader` / the extension was requested and the feature enabled |
 | `IsTaskShaderSupported()` / `IsTaskShaderEnabled()` | the device reports `taskShader` / a caller feature struct requested it and `CreateDevice` enabled it (off by default) |
 | `IsCooperativeMatrixSupported()` | the device exposes `VK_KHR_cooperative_matrix` and the feature that gates it |

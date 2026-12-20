@@ -140,6 +140,9 @@ public:
     /// Returns the array layer count the image was created with.
     /// @return The created array layer count.
     uint32_t GetImageLayerCount() const override { return m_imageInfo.arrayLayers; }
+    /// Returns the sample count the image was created with.
+    /// @return The created sample count.
+    VkSampleCountFlagBits GetImageSampleCount() const override { return m_imageInfo.samples; }
     /// Returns the kind of resource this object is, for the graph's switches on resource kind.
     /// @return `ResourceKind::IMAGE`.
     RenderGraph::ResourceKind GetResourceKind() const override { return RenderGraph::ResourceKind::IMAGE; }

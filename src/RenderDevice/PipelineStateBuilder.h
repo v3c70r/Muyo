@@ -403,7 +403,7 @@ public:
     }
 };
 
-/// Builder for a `VkPipelineMultisampleStateCreateInfo` with fixed defaults and three setters.
+/// Builder for a `VkPipelineMultisampleStateCreateInfo` with fixed defaults and four setters.
 ///
 /// Defaults: one sample per pixel (`VK_SAMPLE_COUNT_1_BIT`), sample shading off with a minimum of 1.0,
 /// a null sample mask, alpha-to-coverage off and alpha-to-one off. `pNext` stays null.
@@ -443,6 +443,14 @@ public:
     MultisampleStateCIBuilder& SetMinSampleShading(float minSampleShading)
     {
         m_info.minSampleShading = minSampleShading;
+        return *this;
+    }
+    /// Enables or disables alpha-to-coverage.
+    /// @param isEnabled True to set `alphaToCoverageEnable`; false to clear it.
+    /// @return `*this`, for chaining.
+    MultisampleStateCIBuilder& SetAlphaToCoverageEnable(bool isEnabled)
+    {
+        m_info.alphaToCoverageEnable = isEnabled;
         return *this;
     }
 };

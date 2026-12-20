@@ -111,6 +111,16 @@ struct RenderGraphNodeCreateInfo
     /// `AddNode()` rejects a declared value on a node without a `DEPTH_STENCIL_ATTACHMENT` use, and a
     /// non-zero `stencil` on a depth-only format.
     std::optional<VkClearDepthStencilValue> depthStencilClearValue = std::nullopt;
+    /// Multisample resolves the node performs. Each entry pairs a multisampled rendered attachment use with a
+    /// single-sampled `RESOLVE_ATTACHMENT` target use and gives the resolve mode(s); see `ResolveAttachment`.
+    ///
+    /// The target must also appear in `resourceUses` as a `WRITE` use with role `RESOLVE_ATTACHMENT`, and
+    /// every `RESOLVE_ATTACHMENT` use must be named as a target; `AddNode()` rejects an unpaired or malformed
+    /// declaration by name. `Build()` and `Execute()` validate the pairing (source multisampled, target
+    /// single-sampled, same format and effective extent, device-supported modes and target attachment usage)
+    /// and set the source attachment's `VkRenderingAttachmentInfo::resolveMode`, `resolveImageView` and
+    /// `resolveImageLayout`, so the resolve runs as part of the node's dynamic-rendering instance.
+    std::vector<ResolveAttachment> resolveAttachments;
     RenderGraphNodeCallback execute;  ///< Records the node's work.
 };
 
@@ -130,7 +140,12 @@ struct RenderGraphNodeCreateInfo
 ///         declares any `shaderNames` or `rtShaderNames` (those queue types create no pipeline, so shader
 ///         names on them would be ignored - and before #375 still acquired heap descriptors no pipeline
 ///         read). It also rejects a `depthStencilClearValue` without a `DEPTH_STENCIL_ATTACHMENT` use, a
-///         depth outside [0, 1], a stencil above 255, or more than one depth/stencil attachment use.
+///         depth outside [0, 1], a stencil above 255, or more than one depth/stencil attachment use. A
+///         `resolveAttachments` declaration is rejected when an entry names a source that is not a rendered
+///         attachment use, a target that is not a `RESOLVE_ATTACHMENT` `WRITE` use, a duplicate source or
+///         target, a colour source with `MIN`/`MAX`/`NONE` or a stencil mode, a depth/stencil source with
+///         both modes `NONE`, or an invalid mode value; and a `RESOLVE_ATTACHMENT` use with no pairing is
+///         rejected by name.
 void ValidateNodeShape(const RenderGraphNodeCreateInfo& nodeCreateInfo);
 
 /// The host's capture-tool marker for a node scope.
@@ -282,8 +297,10 @@ public:
     /// @param desc   Allocation: buffer size, or image format/extent/usage, plus its lifetime.
     /// @return `*this` for chaining.
     /// @throws std::runtime_error if `desc` cannot describe an allocation - a zero `count`/`stride`, a
-    ///         zero extent, `VK_FORMAT_UNDEFINED`, zero mips/layers, or `usage == 0` - or if it asks for
-    ///         `ResourceLifetime::Imported`; use `ImportResource` for a resource the graph does not own.
+    ///         zero extent, `VK_FORMAT_UNDEFINED`, zero mips/layers, an invalid `sampleCount`, a multisampled
+    ///         image with more than one mip level (`VUID-VkImageCreateInfo-samples-02257`), or `usage == 0` -
+    ///         or if it asks for `ResourceLifetime::Imported`; use `ImportResource` for a resource the graph
+    ///         does not own.
     RenderGraphBuilder& AddResource(const ResourceHandle& handle, ResourceDesc desc);
     /// Register an externally owned resource (mesh buffers, scene data, TLAS...). Not allocated
     /// or freed by the graph.
@@ -327,6 +344,10 @@ public:
     ///        the rest of the image in it. The graph cannot see the caller's outside writes, so the
     ///        statement has to stay true for every execution; re-import when the layout changes. A
     ///        non-`UNDEFINED` layout on a non-image is rejected.
+    ///        An imported image must report its created format, extent, mip/layer counts and sample count
+    ///        through `IGraphImage` (`GetImageFormat()`, `GetImageExtent()`, `GetImageMipCount()`,
+    ///        `GetImageLayerCount()`, `GetImageSampleCount()`); `Build()` and `Execute()` validate a resolve
+    ///        pairing and a pipeline's sample count against those values.
     /// @return `*this` for chaining.
     /// @throws std::runtime_error if `resource` is null, if `currentLayout` is non-`UNDEFINED` on a non-image,
     ///         if an acceleration-structure handle is re-imported with another resource kind, or if an
@@ -408,14 +429,22 @@ public:
     ///         It also validates each image's optional `imageRange` against the declared or imported mip
     ///         level and array layer counts, naming the node and resource; a range on a non-image, an empty
     ///         range, or one extending past the image is rejected here. For a rendered attachment
-    ///         (`COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`) the effective range must cover
-    ///         exactly one mip level and one array layer: without a range the graph attaches the image's
-    ///         whole-image view, so a multi-mip or multi-layer image is rejected by name (a multi-mip view
-    ///         would violate `VUID-VkRenderingAttachmentInfo-imageView-12486`, and a multi-layer view would
-    ///         render only layer 0); with an explicit single-mip, single-layer `imageRange` a graph-owned
-    ///         image attaches a per-use view of that cell (#404, M12b). An imported image attaches the
-    ///         caller's whole-image view, so it still needs a single-mip, single-layer image and a partial
-    ///         range on it is rejected by name.
+    ///         (`COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`) or resolve target
+    ///         (`RESOLVE_ATTACHMENT`) the effective range must cover exactly one mip level and one array
+    ///         layer: without a range the graph attaches the image's whole-image view, so a multi-mip or
+    ///         multi-layer image is rejected by name (a multi-mip view would violate
+    ///         `VUID-VkRenderingAttachmentInfo-imageView-12486`, and a multi-layer view would render only
+    ///         layer 0); with an explicit single-mip, single-layer `imageRange` a graph-owned image attaches
+    ///         a per-use view of that cell (#404, M12b). An imported image attaches the caller's whole-image
+    ///         view, so it still needs a single-mip, single-layer image and a partial range on it is rejected
+    ///         by name.
+    ///
+    ///         A `resolveAttachments` entry must pair a rendered attachment source with a
+    ///         `RESOLVE_ATTACHMENT` `WRITE` image target; every `RESOLVE_ATTACHMENT` use must be a target,
+    ///         sources and targets are unique and distinct, a colour source accepts only `SAMPLE_ZERO` or
+    ///         `AVERAGE`, and a depth/stencil source needs at least one non-`NONE` mode. Those declaration
+    ///         errors are reported here by name; the compatibility and device-support checks run at
+    ///         `Build()`/`Execute()`.
     void AddNode(const RenderGraphNodeCreateInfo& nodeCreateInfo);
     /// Add an ordering edge: `toNode` runs after `fromNode`. Throws if either node is unknown or
     /// if the edge would create a cycle.
@@ -441,7 +470,14 @@ public:
     ///         `maxUniformBufferRange`; a graph whose static or per-execution descriptor requirement exceeds
     ///         the injected heap's `Config` (the error names the requirement and the configured capacity); a
     ///         `PSODesc` or shader stage layout that needs an optional device feature the device did not
-    ///         enable (for example `meshShader`, `taskShader`, `rayQuery` or `rayTracingPipeline`); an
+    ///         enable (for example `meshShader`, `taskShader`, `sampleRateShading`, `rayQuery` or
+    ///         `rayTracingPipeline`); a graphics node whose rendered attachments do not share one
+    ///         sample count (`VUID-VkRenderingInfo-multisampledRenderToSingleSampled-06857`) or whose
+    ///         pipeline's `PSODesc::multisampleState.sampleCount` does not match them (named with the node,
+    ///         image and pipeline sample count); an image format/sample-count pair the device does not support;
+    ///         a resolve pairing that is incompatible (source not multisampled, target not single-sampled,
+    ///         different format or extent, unsupported resolve mode, missing target attachment usage, or
+    ///         depth/stencil resolve modes the device does not report); an
     ///         acceleration-structure use on a queue or device tier that cannot stage it; an acceleration
     ///         structure whose imported handle or backing buffer is null, whose backing buffer lacks a required
     ///         usage bit, whose device address is zero or not 256-byte aligned, or whose identity changed since

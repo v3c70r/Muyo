@@ -86,6 +86,7 @@ inline TransientMemoryClass ClassOf(const ResourceDesc& desc, uint32_t memoryTyp
                 cls.extent = d.extent;
                 cls.mips = d.mips;
                 cls.layers = d.layers;
+                cls.samples = d.sampleCount;
                 cls.usage = d.usage;
                 cls.memoryTypeBits = memoryTypeBits;
                 return cls;

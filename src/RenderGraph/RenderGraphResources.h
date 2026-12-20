@@ -6,6 +6,7 @@
 #include <vulkan/vulkan.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -59,6 +60,91 @@ inline bool FormatSupportsOptimalTilingColorAttachment(VkPhysicalDevice physical
     VkFormatProperties properties{};
     vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &properties);
     return (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0U;
+}
+
+/// Returns the number of samples a Vulkan sample-count bit names.
+/// @param sampleCount A Vulkan sample-count bit.
+/// @return The number of samples that bit names, or 0 when it is not one of the seven single-bit counts.
+inline uint8_t SampleCountValue(VkSampleCountFlagBits sampleCount)
+{
+    switch (sampleCount)
+    {
+        case VK_SAMPLE_COUNT_1_BIT:
+            return 1;
+        case VK_SAMPLE_COUNT_2_BIT:
+            return 2;
+        case VK_SAMPLE_COUNT_4_BIT:
+            return 4;
+        case VK_SAMPLE_COUNT_8_BIT:
+            return 8;
+        case VK_SAMPLE_COUNT_16_BIT:
+            return 16;
+        case VK_SAMPLE_COUNT_32_BIT:
+            return 32;
+        case VK_SAMPLE_COUNT_64_BIT:
+            return 64;
+        case VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM:
+            return 0;
+    }
+    return 0;
+}
+
+/// Reports whether a value names one of Vulkan's seven sample counts.
+/// @param sampleCount The value to check.
+/// @return True when `sampleCount` is one of `VK_SAMPLE_COUNT_1_BIT` through `VK_SAMPLE_COUNT_64_BIT`; false
+///         for zero, a multi-bit mask or any value outside the enumeration.
+inline bool IsValidSampleCount(VkSampleCountFlagBits sampleCount) { return SampleCountValue(sampleCount) != 0; }
+
+/// Returns the diagnostic spelling of a Vulkan sample-count bit.
+/// @param sampleCount A Vulkan sample-count bit.
+/// @return The spelling used in diagnostics, for example `VK_SAMPLE_COUNT_4_BIT`; an invalid value is named
+///         as such rather than printed as a number.
+inline const char* NameOfSampleCount(VkSampleCountFlagBits sampleCount)
+{
+    switch (sampleCount)
+    {
+        case VK_SAMPLE_COUNT_1_BIT:
+            return "VK_SAMPLE_COUNT_1_BIT";
+        case VK_SAMPLE_COUNT_2_BIT:
+            return "VK_SAMPLE_COUNT_2_BIT";
+        case VK_SAMPLE_COUNT_4_BIT:
+            return "VK_SAMPLE_COUNT_4_BIT";
+        case VK_SAMPLE_COUNT_8_BIT:
+            return "VK_SAMPLE_COUNT_8_BIT";
+        case VK_SAMPLE_COUNT_16_BIT:
+            return "VK_SAMPLE_COUNT_16_BIT";
+        case VK_SAMPLE_COUNT_32_BIT:
+            return "VK_SAMPLE_COUNT_32_BIT";
+        case VK_SAMPLE_COUNT_64_BIT:
+            return "VK_SAMPLE_COUNT_64_BIT";
+        case VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM:
+            break;
+    }
+    return "(invalid VkSampleCountFlagBits)";
+}
+
+/// Query the sample counts a 2D optimal-tiling image format supports for a usage.
+/// @param physicalDevice Physical device to ask.
+/// @param format         Image format.
+/// @param usage          Image usage flags the image would be created with.
+/// @return The `VkImageFormatProperties::sampleCounts` mask for that format/usage combination, or 0 when the
+///         combination is unsupported or the query fails. A 1x-only combination reports
+///         `VK_SAMPLE_COUNT_1_BIT`.
+inline VkSampleCountFlags QueryOptimalTilingImageSampleCounts(VkPhysicalDevice physicalDevice, VkFormat format,
+                                                              VkImageUsageFlags usage)
+{
+    VkPhysicalDeviceImageFormatInfo2 formatInfo{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2};
+    formatInfo.format = format;
+    formatInfo.type = VK_IMAGE_TYPE_2D;
+    formatInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    formatInfo.usage = usage;
+    formatInfo.flags = 0;
+    VkImageFormatProperties2 properties{VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
+    if (vkGetPhysicalDeviceImageFormatProperties2(physicalDevice, &formatInfo, &properties) != VK_SUCCESS)
+    {
+        return 0;
+    }
+    return properties.imageFormatProperties.sampleCounts;
 }
 
 /// The usage flags an image of this format is created with, before the caller's own are added.
@@ -257,6 +343,9 @@ public:
     /// The array layer count the image was created with.
     /// @return The created array layer count.
     virtual uint32_t GetImageLayerCount() const = 0;
+    /// The sample count the image was created with.
+    /// @return The created sample count.
+    virtual VkSampleCountFlagBits GetImageSampleCount() const = 0;
 };
 
 /// An acceleration structure the graph can barrier and hand to a shader through root data.
