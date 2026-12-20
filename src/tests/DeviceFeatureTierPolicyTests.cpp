@@ -141,6 +141,54 @@ TEST_CASE("Shader reflection: required features come from SPIR-V capabilities", 
     CHECK(std::count(merged.requiredFeatures.begin(), merged.requiredFeatures.end(), "rayQuery") == 1);
 }
 
+TEST_CASE("Device feature tiers: 8-bit and integer-dot-product shaders map to the four optional tiers",
+          "[RenderDevice]")
+{
+    // M8 (#80): the four optional 8-bit/integer-dot-product features are independent tiers in M4's
+    // model. The embedded M8 kernels carry the SPIR-V capabilities that demand them, and each
+    // requirement maps to the tier the device line reports, so the graph's generic required-feature
+    // check can reject a shader on a device whose tier was not enabled. This is the device-free half of
+    // the unsupported-tier policy; Device8BitDotTierTests.cpp exercises the device and profiles halves.
+    const ShaderReflection storage8 = FetchShaderReflection(WordsOf(Muyo::TestShaders::Storage8Words));
+    CHECK(storage8.requiredFeatures.size() == 3);
+    CHECK(HasFeature(storage8, "shaderInt8"));
+    CHECK(HasFeature(storage8, "storageBuffer8BitAccess"));
+    CHECK(HasFeature(storage8, "uniformAndStorageBuffer8BitAccess"));
+    CHECK_FALSE(HasFeature(storage8, "shaderIntegerDotProduct"));
+
+    const ShaderReflection dotProduct = FetchShaderReflection(WordsOf(Muyo::TestShaders::DotProductWords));
+    CHECK(dotProduct.requiredFeatures.size() == 1);
+    CHECK(HasFeature(dotProduct, "shaderIntegerDotProduct"));
+    CHECK_FALSE(HasFeature(dotProduct, "shaderInt8"));
+    CHECK_FALSE(HasFeature(dotProduct, "storageBuffer8BitAccess"));
+    CHECK_FALSE(HasFeature(dotProduct, "uniformAndStorageBuffer8BitAccess"));
+
+    // Each requirement maps back to a distinct tier and the tier's name is the feature name, so the
+    // graph's `FindFeatureTier` lookup and the device's tier report speak the same vocabulary.
+    struct TierMapping
+    {
+        const char* sFeature;
+        FeatureTier tier;
+    };
+    const TierMapping mappings[] = {
+        {"shaderInt8", FeatureTier::Int8},
+        {"storageBuffer8BitAccess", FeatureTier::StorageBuffer8BitAccess},
+        {"uniformAndStorageBuffer8BitAccess", FeatureTier::UniformAndStorageBuffer8BitAccess},
+        {"shaderIntegerDotProduct", FeatureTier::IntegerDotProduct},
+    };
+    std::vector<FeatureTier> vMapped;
+    for (const TierMapping& mapping : mappings)
+    {
+        const std::optional<FeatureTier> found = FindFeatureTier(mapping.sFeature);
+        REQUIRE(found.has_value());
+        CHECK(*found == mapping.tier);
+        CHECK(std::string(FeatureTierName(mapping.tier)) == mapping.sFeature);
+        vMapped.push_back(*found);
+    }
+    std::sort(vMapped.begin(), vMapped.end());
+    CHECK(std::adjacent_find(vMapped.begin(), vMapped.end()) == vMapped.end());
+}
+
 TEST_CASE("Resource use resolver: an acceleration-structure read stage follows the node queue", "[RenderGraphBarrier]")
 {
     // M4: the table's ACCEL_STRUCTURE READ row was hard-coded to the ray-tracing shader stage, which is

@@ -173,6 +173,39 @@ TEST_CASE("VkRenderDevice: feature-tier queries report supported and enabled sta
         CHECK(status.bEnabled == expectation.bSupported);
     }
 
+    // M8 (#80): the device line reports the four 8-bit/integer-dot-product bits with the supported and
+    // enabled state. `FormatFeatureTiers` is the formatter behind the `[test device] feature tiers:`
+    // line, so a tier the query answers must also be readable from the run's device line.
+    const std::string sTierReport = FormatFeatureTiers(device);
+    struct TierReportExpectation
+    {
+        const char* sFeature;
+        bool bSupported;
+    };
+    const TierReportExpectation tierReport[] = {
+        {"shaderInt8", arithmetic.bShaderInt8},
+        {"storageBuffer8BitAccess", arithmetic.bStorageBuffer8BitAccess},
+        {"uniformAndStorageBuffer8BitAccess", arithmetic.bUniformAndStorageBuffer8BitAccess},
+        {"shaderIntegerDotProduct", arithmetic.bShaderIntegerDotProduct},
+    };
+    for (const TierReportExpectation& expectation : tierReport)
+    {
+        const std::string sExpected =
+            std::string(expectation.sFeature) + (expectation.bSupported ? "=supported+enabled" : "=unsupported");
+        INFO("device tier line: " << sTierReport);
+        CHECK(sTierReport.find(sExpected) != std::string::npos);
+    }
+
+    // M8 (#80): cooperative matrix stays an independent optional tier. On a device without it (RADV
+    // RDNA2) the four 8-bit/dot-product bits are still enabled, so the report must not fold them together.
+    if (!device.IsCooperativeMatrixSupported() && arithmetic.bShaderInt8)
+    {
+        CheckTierEnabled(device, FeatureTier::Int8, true);
+        CheckTierEnabled(device, FeatureTier::StorageBuffer8BitAccess, true);
+        CheckTierEnabled(device, FeatureTier::UniformAndStorageBuffer8BitAccess, true);
+        CheckTierEnabled(device, FeatureTier::IntegerDotProduct, true);
+    }
+
     // With no extension requested, the optional stages are absent from the enabled-stage filter. Compute
     // and fragment are always legal.
     const VkPipelineStageFlags2 stages = device.EnabledPipelineStages();

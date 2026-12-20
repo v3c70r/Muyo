@@ -552,6 +552,7 @@ add_executable(rg_tests
     src/tests/DebugCallbackTests.cpp
     src/tests/DescriptorHeapServiceDeviceTests.cpp
     src/tests/DeviceCapabilityTests.cpp
+    src/tests/Device8BitDotTierTests.cpp
     src/tests/DeviceFeatureTierTests.cpp
     src/tests/DeviceEnumerationProbeTests.cpp
     src/tests/MuyoVersionTest.cpp
@@ -576,7 +577,10 @@ target_compile_definitions(rg_tests PRIVATE
     MUYO_RG_EXPECTED_MAJOR=${PROJECT_VERSION_MAJOR}
     MUYO_RG_EXPECTED_MINOR=${PROJECT_VERSION_MINOR}
     MUYO_RG_EXPECTED_PATCH=${PROJECT_VERSION_PATCH}
-    MUYO_RG_EXPECTED_STRING=\"${PROJECT_VERSION}\")
+    MUYO_RG_EXPECTED_STRING=\"${PROJECT_VERSION}\"
+    # M8 (#80): the checked-in profiles-layer lower-tier profiles live beside the tests. The case skips
+    # loudly when the layer or the file is unavailable, so the path is only a compile-time default.
+    MUYO_PROFILE_TEST_DIR=\"${MUYO_ROOT}/src/tests/profiles\")
 if (FEATURE_RAY_TRACING)
     # Test-side only: the pre-M4 fixtures request the RT pipeline in an RT build. No library translation
     # unit sees this definition any more.

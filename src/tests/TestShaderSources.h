@@ -64,6 +64,9 @@ public:
         if (shaderName == "plainCompute") return WordsOf(Muyo::TestShaders::PlainComputeWords);
         if (shaderName == "storage16") return WordsOf(Muyo::TestShaders::Storage16Words);
         if (shaderName == "uniformStorage16") return WordsOf(Muyo::TestShaders::UniformStorage16Words);
+        // M8 (#80): the 8-bit storage/arithmetic and DP4a kernels, for the graph tier-policy cases.
+        if (shaderName == "storage8") return WordsOf(Muyo::TestShaders::Storage8Words);
+        if (shaderName == "dp4a") return WordsOf(Muyo::TestShaders::DotProductWords);
         return std::nullopt;
     }
 };
