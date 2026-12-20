@@ -116,7 +116,9 @@ is named in both a capture and the validation output ([RenderDevice.md](RenderDe
 arrows: one lane per queue, one block per segment or host-side node, and an arrow for every
 dependency that crosses lanes. It is a **sequence view, not a time view** - a block's width follows
 its node count - so it answers "what ran, in what order, on which queue, and what was handed to
-what". It is pure and device-free, so a test can assert the geometry without a GPU.
+what". It is pure and device-free, so a test can assert the geometry without a GPU. The trace now
+carries measured GPU intervals (#197 timing half, `RenderGraph.md`, "Traces and GPU timings"); width
+from durations and a bubble overlay remain #197 follow-ups.
 
 <!-- example: trace_lane_layout.cpp -->
 ```cpp

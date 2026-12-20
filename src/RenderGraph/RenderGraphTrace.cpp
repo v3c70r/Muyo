@@ -169,15 +169,24 @@ void AppendJsonStringArray(std::string& out, const std::vector<ResourceHandle>& 
     AppendJsonArray(out, items, [](std::string& sink, const ResourceHandle& item) { AppendJsonString(sink, item); });
 }
 
+/// Append a `TraceInterval` as its JSON object.
+void AppendJsonInterval(std::string& out, const TraceInterval& interval)
+{
+    out += R"({"valid":)" + std::string(interval.valid ? "true" : "false");
+    out += ",\"begin_ns\":" + std::to_string(interval.beginNs);
+    out += ",\"end_ns\":" + std::to_string(interval.endNs);
+    out += '}';
+}
+
 std::string RenderSchema(const RenderGraphTrace& trace) { return std::to_string(trace.schema); }
 
 std::string RenderExecution(const RenderGraphTrace& trace) { return std::to_string(trace.execution); }
 
-std::string RenderCapabilities(const RenderGraphTrace&)
+std::string RenderCapabilities(const RenderGraphTrace& trace)
 {
-    // `timings` is the capability that tells a consumer whether the temporal fields mean anything. It is false
-    // until timestamps are collected, so a reader never has to guess from a zero.
-    return R"({"timings":false})";
+    // `timings` is the capability that tells a consumer whether the temporal fields mean anything. It follows
+    // `bKnown`, which is set only after a real query readback, so a reader never has to guess from a zero.
+    return std::string(R"({"timings":)") + (trace.scope.timestamps.bKnown ? "true" : "false") + "}";
 }
 
 std::string RenderScope(const RenderGraphTrace& trace)
@@ -215,6 +224,8 @@ std::string RenderNodes(const RenderGraphTrace& trace)
                         AppendJsonStringArray(sink, node.reads);
                         sink += ",\"writes\":";
                         AppendJsonStringArray(sink, node.writes);
+                        sink += ",\"gpu\":";
+                        AppendJsonInterval(sink, node.gpu);
                         sink += '}';
                     });
     return out;
@@ -279,12 +290,27 @@ std::string RenderSegments(const RenderGraphTrace& trace)
                                             barrierSink += ",\"dst_family\":" + std::to_string(barrier.dstFamily);
                                             barrierSink += '}';
                                         });
-                        // Reserved: present so the shape does not change when timings arrive, invalid so a reader
-                        // cannot mistake "unmeasured" for "instantaneous".
-                        sink += R"(,"gpu":{"valid":)" + std::string(segment.gpu.valid ? "true" : "false");
-                        sink += ",\"begin_ns\":" + std::to_string(segment.gpu.beginNs);
-                        sink += ",\"end_ns\":" + std::to_string(segment.gpu.endNs);
-                        sink += "}}";
+                        // Present in every trace; invalid so a reader cannot mistake "unmeasured" for
+                        // "instantaneous".
+                        sink += R"(,"gpu":)";
+                        AppendJsonInterval(sink, segment.gpu);
+                        sink += '}';
+                    });
+    return out;
+}
+
+std::string RenderQueues(const RenderGraphTrace& trace)
+{
+    std::string out;
+    AppendJsonArray(out, trace.queues,
+                    [](std::string& sink, const TraceQueueInterval& queue)
+                    {
+                        sink += R"({"queue":)";
+                        AppendJsonString(sink, NameOf(queue.queueType));
+                        sink += ",\"family\":" + std::to_string(queue.family);
+                        sink += ",\"gpu\":";
+                        AppendJsonInterval(sink, queue.gpu);
+                        sink += '}';
                     });
     return out;
 }
@@ -322,7 +348,7 @@ std::string RenderWaits(const RenderGraphTrace& trace)
 }
 
 /// The field table. Order is the emission order, and it is the contract a test guards.
-constexpr std::array<TraceField, 9> K_TRACE_FIELDS{{
+constexpr std::array<TraceField, 10> K_TRACE_FIELDS{{
     {"schema", RenderSchema},
     {"execution", RenderExecution},
     {"capabilities", RenderCapabilities},
@@ -330,6 +356,7 @@ constexpr std::array<TraceField, 9> K_TRACE_FIELDS{{
     {"nodes", RenderNodes},
     {"cpu_nodes", RenderCpuNodes},
     {"segments", RenderSegments},
+    {"queues", RenderQueues},
     {"signals", RenderSignals},
     {"waits", RenderWaits},
 }};
@@ -368,6 +395,18 @@ std::string SegmentNodeNames(const RenderGraphTrace& trace, const TraceSegment& 
         names += trace.nodes[i].name;
     }
     return names;
+}
+
+/// Render one interval for the text form: `begin..end ns (duration ns)`, or `unavailable`.
+void AppendIntervalText(std::string& out, const TraceInterval& interval)
+{
+    if (!interval.valid)
+    {
+        out += "unavailable";
+        return;
+    }
+    out += std::to_string(interval.beginNs) + ".." + std::to_string(interval.endNs) + " ns (" +
+           std::to_string(interval.endNs - interval.beginNs) + " ns)";
 }
 
 /// Escape a label for DOT's quoted strings.
@@ -496,6 +535,10 @@ RenderGraphTrace TracePlan(const RenderGraphExecutionPlan& plan, std::span<const
 {
     RenderGraphTrace trace;
     trace.scope = scope;
+    // A plan records no timings: whatever scope the caller passed, a structural trace must not claim a
+    // timestamp readback or a calibration that never happened.
+    trace.scope.timestamps.bKnown = false;
+    trace.scope.timestamps.bCalibrated = false;
 
     trace.nodes.reserve(nodes.size());
     for (std::size_t i = 0; i < nodes.size(); ++i)
@@ -534,6 +577,19 @@ RenderGraphTrace TracePlan(const RenderGraphExecutionPlan& plan, std::span<const
         segment.begin = plan.segments[s].begin;
         segment.end = plan.segments[s].end;
         trace.segments.push_back(std::move(segment));
+
+        // One whole-queue slot per queue that runs work, in first-appearance order. It stays invalid until
+        // timings are read back, so the structural trace already has the shape a timed trace fills.
+        const auto existingQueue =
+            std::find_if(trace.queues.begin(), trace.queues.end(), [&plan, s](const TraceQueueInterval& queue)
+                         { return queue.queueType == plan.segments[s].queueType; });
+        if (existingQueue == trace.queues.end())
+        {
+            trace.queues.push_back(TraceQueueInterval{
+                .queueType = plan.segments[s].queueType,
+                .family = trace.segments.back().family,
+            });
+        }
     }
 
     // A handover is an explicit ordering constraint, and the resource is its cause.
@@ -600,6 +656,16 @@ std::string ToText(const RenderGraphTrace& trace)
     out += std::string("  dedicated-compute=") + (trace.scope.bDedicatedCompute ? "yes" : "no");
     out += "  in-flight=" + std::to_string(trace.scope.inFlightCount);
     out += std::string("  timings=") + (trace.scope.timestamps.bKnown ? "measured" : "unavailable");
+    if (trace.scope.timestamps.bKnown)
+    {
+        char period[32];
+        std::snprintf(period, sizeof(period), "%.3f", trace.scope.timestamps.periodNs);
+        out += "  period=" + std::string(period) + " ns";
+        out += "  valid-bits gfx=" + std::to_string(trace.scope.timestamps.validBitsGraphics) +
+               " compute=" + std::to_string(trace.scope.timestamps.validBitsCompute);
+        out += std::string("  shared-clock=") + (trace.scope.timestamps.bSharedDomain ? "yes" : "no");
+        out += std::string("  calibrated=") + (trace.scope.timestamps.bCalibrated ? "yes" : "no");
+    }
     out += '\n';
 
     for (const std::size_t index : trace.cpuNodes)
@@ -624,6 +690,19 @@ std::string ToText(const RenderGraphTrace& trace)
         }
         out += '\n';
 
+        if (trace.scope.timestamps.bKnown)
+        {
+            out += "    gpu  ";
+            AppendIntervalText(out, segment.gpu);
+            out += '\n';
+            for (std::size_t i = segment.begin; i < segment.end && i < trace.nodes.size(); ++i)
+            {
+                out += "      node " + trace.nodes[i].name + "  gpu  ";
+                AppendIntervalText(out, trace.nodes[i].gpu);
+                out += '\n';
+            }
+        }
+
         if (segment.barriers.empty())
         {
             continue;
@@ -639,6 +718,17 @@ std::string ToText(const RenderGraphTrace& trace)
             {
                 out += "  family " + std::to_string(barrier.srcFamily) + "->" + std::to_string(barrier.dstFamily);
             }
+            out += '\n';
+        }
+    }
+
+    if (trace.scope.timestamps.bKnown)
+    {
+        for (const TraceQueueInterval& queue : trace.queues)
+        {
+            out += "  queue   " + std::string(LaneName(queue.queueType)) + " family=" + std::to_string(queue.family) +
+                   "  gpu  ";
+            AppendIntervalText(out, queue.gpu);
             out += '\n';
         }
     }

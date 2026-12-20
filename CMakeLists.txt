@@ -219,6 +219,7 @@ add_library(muyo_rg
     "src/RenderGraph/ShaderCache.cpp"
     "src/RenderGraph/ShaderSourceProvider.cpp"
     "src/RenderGraph/RenderGraphExecutor.cpp"
+    "src/RenderGraph/RenderGraphTiming.cpp"
     "src/RenderGraph/RenderGraphTrace.cpp"
 )
 
@@ -431,6 +432,7 @@ if(MUYO_RG_INSTALL)
         Debug.h
         DescriptorHeapService.h
         PipelineStateBuilder.h
+        QueryPool.h
         ResourceBarrier.h
         ShaderReflection.h
         ShaderReflectionFetcher.h
@@ -533,6 +535,7 @@ add_executable(tests
     src/tests/RenderGraphNodeContextTest.cpp
     src/tests/RenderGraphNodeShapeTest.cpp
     src/tests/RenderGraphShaderStageTests.cpp
+    src/tests/RenderGraphTimingTest.cpp
     src/tests/RenderGraphTraceTest.cpp
     src/tests/ScopedMarkerMacroTest.cpp
     src/tests/TransientMemoryPlannerTest.cpp
@@ -564,6 +567,7 @@ add_executable(rg_tests
     src/tests/RenderGraphPipelineCacheTests.cpp
     src/tests/RenderGraphShaderCacheTests.cpp
     src/tests/RenderGraphStandaloneTests.cpp
+    src/tests/RenderGraphTimingDeviceTests.cpp
 )
 target_include_directories(rg_tests PRIVATE ${catch2_SOURCE_DIR}/src)
 target_link_libraries(rg_tests PRIVATE Catch2::Catch2WithMain muyo_rg muyo_device)

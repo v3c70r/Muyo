@@ -204,7 +204,8 @@ TEST_CASE("RenderGraphTrace: JSON carries every schema field and escapes what it
     CHECK(json.find("\"COLOR_ATTACHMENT_WRITE\"") != std::string::npos);
     CHECK(json.find("\"src_family\":0") != std::string::npos);
     CHECK(json.find("\"dst_family\":1") != std::string::npos);
-    // Reserved capability: a consumer can tell "no timings were collected" from "timings were zero".
+    // Structural trace: no query was read back, so `capabilities.timings` is false and the intervals are
+    // invalid. A trace delivered through the timing sink after readback reports true instead (#197).
     CHECK(json.find("\"timings\":false") != std::string::npos);
     // The stage names, not the masks.
     CHECK(json.find("COLOR_ATTACHMENT_OUTPUT") != std::string::npos);

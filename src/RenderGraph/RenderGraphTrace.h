@@ -17,31 +17,40 @@
 
 namespace Muyo::RenderGraph
 {
-/// A time range recorded for a segment or a host-side node.
+/// A GPU time range recorded for a node, a segment or a whole queue.
 ///
-/// **Reserved and unfilled in the structural trace.** Every interval is invalid until timestamps are collected
-/// (#56 phase 2), and `valid` is what distinguishes "this took no time" from "nobody measured it" - a zero would
-/// read as instantaneous to anything consuming the trace. The field is present from the first version so the
-/// recorded shape does not change when the measurements arrive.
+/// Every interval is invalid in the structural trace and in a trace whose timing is off; `valid` is what
+/// distinguishes "this took no time" from "nobody measured it" - a zero would read as instantaneous to anything
+/// consuming the trace. A valid interval's `beginNs` and `endNs` are absolute device timestamps scaled by
+/// `TraceTimestamps::periodNs`, not durations; subtract them for a duration. Two intervals are comparable only
+/// when `TraceTimestamps::bSharedDomain` is true or when they come from the same queue lane.
 struct TraceInterval
 {
-    bool valid = false;    ///< True once a begin and an end were measured.
+    bool valid = false;    ///< True once a begin and an end were measured and end > begin.
     uint64_t beginNs = 0;  ///< Nanoseconds, scaled from ticks at the edge. Meaningless when `!valid`.
     uint64_t endNs = 0;    ///< Nanoseconds, scaled from ticks at the edge. Meaningless when `!valid`.
 };
 
-/// Timestamp capability of the queues a trace ran on.
+/// Timestamp capability and clock-domain state of the queues a trace ran on.
 ///
 /// Recorded so a trace states its own scope: a run whose queue family has no timestamps, or whose compute and
-/// graphics timestamps are not comparable, cannot be quoted as if it did.
+/// graphics timestamps are not comparable, cannot be quoted as if it did. `bSharedDomain` is true when every
+/// measured lane is on one queue family, or when the device has calibrated timestamps enabled and a
+/// calibration sample succeeded for the execution. `VkPhysicalDeviceLimits::timestampComputeAndGraphics` is
+/// not a comparability proof and is not used to set it.
 struct TraceTimestamps
 {
     uint32_t validBitsGraphics = 0;  ///< `VkQueueFamilyProperties::timestampValidBits`; 0 means no timings at all.
     uint32_t validBitsCompute = 0;   ///< Same for the compute family; 0 means that lane is unmeasurable.
-    double periodNs = 0.0;           ///< `timestampPeriod`: nanoseconds per tick.
-    bool bSharedDomain = false;      ///< True when compute and graphics timestamps share one clock domain.
-    bool bCalibrated = false;        ///< True when host and GPU clocks were aligned for this execution.
-    bool bKnown = false;             ///< False in the structural trace: nothing has been queried yet.
+    double periodNs = 0.0;           ///< `timestampPeriod`: nanoseconds per timestamp tick.
+    /// True when compute and graphics timestamps share one clock domain: one queue family, or calibrated
+    /// timestamps enabled with a successful sample for this execution.
+    bool bSharedDomain = false;
+    /// True when host and GPU clocks were aligned for this execution (a calibrated-timestamp sample succeeded).
+    bool bCalibrated = false;
+    /// True when the trace carries real readback: the structural trace and a trace with no measured interval
+    /// leave it false, and `capabilities.timings` follows it.
+    bool bKnown = false;
 };
 
 /// What produced a trace and what it can therefore be compared against.
@@ -67,6 +76,9 @@ struct TraceNode
     bool bAsync = false;                        ///< True when the node opted into the dedicated async compute queue.
     std::vector<ResourceHandle> reads;          ///< Resources the node reads, in declaration order.
     std::vector<ResourceHandle> writes;         ///< Resources the node writes, in declaration order.
+    /// GPU time range bracketing the node's recorded commands; invalid for a CPU node, a queue that cannot
+    /// timestamp, or a trace without timings.
+    TraceInterval gpu;
 };
 
 /// Which kind of barrier a recorded barrier is.
@@ -140,7 +152,19 @@ struct TraceSegment
     std::size_t end = 0;                        ///< One past the last compiled node index.
     std::vector<TraceEdge> dependsOn;           ///< Edges forcing this segment to wait, with their causes.
     std::vector<TraceBarrier> barriers;         ///< Barriers recorded in this segment, in emission order.
-    TraceInterval gpu;                          ///< Reserved time range; invalid until timestamps exist.
+    TraceInterval gpu;                          ///< GPU time range; invalid until timestamps were read back.
+};
+
+/// The whole-execution interval of one queue: from its first segment's begin to its last segment's end.
+///
+/// One entry per queue that ran work, in first-appearance order. Invalid when that queue cannot timestamp or
+/// timing is off. Two queues on different families are comparable only when `TraceTimestamps::bSharedDomain`
+/// is true; a trace never sums them into a frame time.
+struct TraceQueueInterval
+{
+    QueueType queueType = QueueType::GRAPHICS;  ///< Queue key the execution ran on.
+    uint32_t family = 0;                        ///< Vulkan queue family the key resolved to.
+    TraceInterval gpu;                          ///< Whole-queue span; invalid when unmeasured.
 };
 
 /// A timeline value signalled when a segment completes.
@@ -171,21 +195,27 @@ struct TraceWait
 /// It is a **value**, not a view over the graph - the graph is rebuilt every frame, consumers keep history, and
 /// out-of-process consumers need something they can serialise and diff.
 ///
-/// Three layers live in one object, and only the first is populated today:
+/// Three layers live in one object:
 ///
 /// - **structural**: nodes, segments, transfers, dependency edges and barriers;
-/// - **temporal**: `TraceSegment::gpu` and the host intervals - reserved, `valid == false`;
-/// - **derived**: occupancy, bubbles and critical path are computed by consumers from the two above.
+/// - **temporal**: the GPU intervals on nodes, segments and whole queues, and the timestamp scope. Every
+///   interval is `valid == false` in the structural trace; a timing trace delivered after query readback
+///   fills them;
+/// - **derived**: occupancy, bubbles and critical path are computed by consumers from the two above (#197
+///   follow-ups; not part of the trace).
 struct RenderGraphTrace
 {
     /// Wire format version of the serialised form. A *format* version, not the library's version: a bump is a
-    /// compatibility statement to tools, not to linkers.
-    uint32_t schema = 1;
+    /// compatibility statement to tools, not to linkers. Version 2 adds `nodes[].gpu`, `queues`, and fills
+    /// `capabilities.timings` after query readback (version 1 reserved the timestamp fields and always
+    /// reported `timings: false`).
+    uint32_t schema = 2;
     uint64_t execution = 0;              ///< Execution counter; engine-lifetime, not per-frame.
     TraceScope scope;                    ///< Device and topology that produced this trace.
     std::vector<TraceNode> nodes;        ///< Every compiled node, in compiled order.
     std::vector<std::size_t> cpuNodes;   ///< Host-side nodes, which run before any GPU segment.
     std::vector<TraceSegment> segments;  ///< GPU segments, in execution order.
+    std::vector<TraceQueueInterval> queues;  ///< Whole-queue intervals, in first-appearance order.
     std::vector<TraceSignal> signals;    ///< Timeline values signalled, filled at submit.
     std::vector<TraceWait> waits;        ///< Waits, filled at submit.
 };
@@ -214,6 +244,8 @@ struct TraceNodeView
 /// Device-free: the plan carries segments and transfers, and the views carry names and queues, so a test can
 /// build the same record a device would without creating one. Dependency edges are derived here with their
 /// causes - a transfer for each cross-family handover, program order for consecutive segments on one queue.
+/// A structural trace never claims timings: `scope.timestamps.bKnown` and `bCalibrated` are forced false and
+/// every interval is invalid.
 /// @param plan Plan the executor will run.
 /// @param nodes Compiled nodes the plan indexes, in compiled order.
 /// @param scope Device and topology producing this trace; nothing is queried from it.

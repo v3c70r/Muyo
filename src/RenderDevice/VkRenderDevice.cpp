@@ -14,6 +14,51 @@
 
 namespace Muyo
 {
+namespace
+{
+/// Picks the host time domain to calibrate against: a monotonic clock first, then the performance counter.
+/// @param domains Domains the physical device reports as calibrateable.
+/// @param hostDomain Receives the chosen domain when true is returned.
+/// @return True when one of the known host domains is calibrateable.
+bool PickCalibrationHostDomain(const std::vector<VkTimeDomainKHR>& domains, VkTimeDomainKHR& hostDomain)
+{
+    constexpr VkTimeDomainKHR kPreferredDomains[] = {VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR,
+                                                     VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_KHR,
+                                                     VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_KHR};
+    for (const VkTimeDomainKHR candidate : kPreferredDomains)
+    {
+        if (std::find(domains.begin(), domains.end(), candidate) != domains.end())
+        {
+            hostDomain = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Enumerates the physical device's calibrateable time domains through the enabled extension.
+/// @param instance Instance that owns the physical device.
+/// @param physicalDevice Physical device to query.
+/// @param bUseKhr True to resolve the KHR entry point; false for EXT.
+/// @param domains Receives the reported domains.
+/// @return True when the query succeeded and reported at least one domain.
+bool QueryCalibrateableTimeDomains(VkInstance instance, VkPhysicalDevice physicalDevice, bool bUseKhr,
+                                   std::vector<VkTimeDomainKHR>& domains)
+{
+    const char* sEntryPoint =
+        bUseKhr ? "vkGetPhysicalDeviceCalibrateableTimeDomainsKHR" : "vkGetPhysicalDeviceCalibrateableTimeDomainsEXT";
+    const auto pfnDomains = reinterpret_cast<PFN_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR>(
+        vkGetInstanceProcAddr(instance, sEntryPoint));
+    if (pfnDomains == nullptr) return false;
+
+    uint32_t domainCount = 0;
+    if (pfnDomains(physicalDevice, &domainCount, nullptr) != VK_SUCCESS || domainCount == 0) return false;
+    domains.resize(domainCount);
+    if (pfnDomains(physicalDevice, &domainCount, domains.data()) != VK_SUCCESS) return false;
+    domains.resize(domainCount);
+    return !domains.empty();
+}
+}  // namespace
 
 bool HasInstanceExtension(const std::vector<VkExtensionProperties>& vSupportedExtensions, const char* sName)
 {
@@ -398,6 +443,13 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
                      "instance layer."
                   << std::endl;
     }
+
+    // Start from an empty timestamp state so a failed creation cannot leave capabilities from an earlier
+    // device behind.
+    m_timestampCapabilities = TimestampCapabilities{};
+    m_pfnGetCalibratedTimestamps = nullptr;
+    m_calibrationHostDomain = VK_TIME_DOMAIN_MAX_ENUM_KHR;
+    m_bCalibrationHostDomainValid = false;
 
     // Find supported queue
     uint32_t queueFamilyCount = 0;
@@ -1070,6 +1122,55 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     // table is not sufficient here: it can return a trampoline for a command the device does not expose.
     VkExt::LoadDeviceFunctions(m_device);
 
+    // Timestamp capabilities are recorded whether or not the caller asked for calibrated timestamps, so a
+    // trace can state why cross-queue intervals are or are not comparable. Calibrated timestamps is
+    // request-only, like the heap extension: nothing is enabled on the caller's behalf.
+    m_timestampCapabilities.validBitsGraphics =
+        queueFamilies[m_queueFamilyIndices.nGraphicsQueueFamily].timestampValidBits;
+    if (m_queueFamilyIndices.nComputeQueueFamily >= 0)
+    {
+        m_timestampCapabilities.validBitsCompute =
+            queueFamilies[m_queueFamilyIndices.nComputeQueueFamily].timestampValidBits;
+    }
+    m_timestampCapabilities.periodNs = static_cast<double>(deviceProperties.limits.timestampPeriod);
+    m_timestampCapabilities.bTimestampComputeAndGraphics =
+        deviceProperties.limits.timestampComputeAndGraphics == VK_TRUE;
+    m_timestampCapabilities.bCalibratedTimestampsSupported =
+        HasDeviceExtension(vSupportedDeviceExtensions, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) ||
+        HasDeviceExtension(vSupportedDeviceExtensions, VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+
+    const bool bCalibrationKhrRequested = isRequested(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+    const bool bCalibrationExtRequested = isRequested(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+    if (bCalibrationKhrRequested || bCalibrationExtRequested)
+    {
+        // Prefer the ratified KHR spelling when both were requested. The entry point is a device command; the
+        // time-domain query is an instance-level command resolved through vkGetInstanceProcAddr.
+        const bool bUseKhr = bCalibrationKhrRequested;
+        const char* sEntryPoint = bUseKhr ? "vkGetCalibratedTimestampsKHR" : "vkGetCalibratedTimestampsEXT";
+        m_pfnGetCalibratedTimestamps =
+            reinterpret_cast<PFN_vkGetCalibratedTimestampsKHR>(vkGetDeviceProcAddr(m_device, sEntryPoint));
+
+        std::vector<VkTimeDomainKHR> calibrateableDomains;
+        const bool bHasDeviceDomain =
+            QueryCalibrateableTimeDomains(m_instance, m_physicalDevice, bUseKhr, calibrateableDomains) &&
+            std::find(calibrateableDomains.begin(), calibrateableDomains.end(), VK_TIME_DOMAIN_DEVICE_KHR) !=
+                calibrateableDomains.end();
+        VkTimeDomainKHR hostDomain = VK_TIME_DOMAIN_MAX_ENUM_KHR;
+        if (m_pfnGetCalibratedTimestamps != nullptr && bHasDeviceDomain &&
+            PickCalibrationHostDomain(calibrateableDomains, hostDomain))
+        {
+            m_timestampCapabilities.bCalibratedTimestampsEnabled = true;
+            m_calibrationHostDomain = hostDomain;
+            m_bCalibrationHostDomainValid = true;
+        }
+    }
+    // A calibrated-timestamps implementation uses one time domain for all of its queues, so enabling it
+    // makes the graphics and compute lanes comparable. Without it, only one queue family is one clock.
+    m_timestampCapabilities.bSharedClockDomain =
+        (m_queueFamilyIndices.nComputeQueueFamily >= 0 &&
+         m_queueFamilyIndices.nComputeQueueFamily == m_queueFamilyIndices.nGraphicsQueueFamily) ||
+        m_timestampCapabilities.bCalibratedTimestampsEnabled;
+
     {
         if (m_queueFamilyIndices.nGraphicsQueueFamily < 0)
         {
@@ -1153,6 +1254,10 @@ void VkRenderDevice::DestroyDevice()
     m_bTaskShaderEnabled = false;
     m_meshShaderFeatures.meshShader = VK_FALSE;
     m_meshShaderFeatures.taskShader = VK_FALSE;
+    m_timestampCapabilities = TimestampCapabilities{};
+    m_pfnGetCalibratedTimestamps = nullptr;
+    m_calibrationHostDomain = VK_TIME_DOMAIN_MAX_ENUM_KHR;
+    m_bCalibrationHostDomainValid = false;
 }
 
 void VkRenderDevice::CreateCommandPools()
@@ -1409,6 +1514,36 @@ VkDeviceSize VkRenderDevice::GetDescriptorSize(VkDescriptorType type) const
     if (!m_bDescriptorHeapSupported || VkExt::vkGetPhysicalDeviceDescriptorSizeEXT == nullptr) return 0;
     return VkExt::vkGetPhysicalDeviceDescriptorSizeEXT(m_physicalDevice, type);
 }
+bool VkRenderDevice::SampleCalibratedTimestamps(TimestampCalibration& calibration) const
+{
+    calibration = TimestampCalibration{};
+    if (m_device == VK_NULL_HANDLE || m_pfnGetCalibratedTimestamps == nullptr || !m_bCalibrationHostDomainValid)
+    {
+        return false;
+    }
+
+    VkCalibratedTimestampInfoKHR timestampInfos[2] = {};
+    timestampInfos[0].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
+    timestampInfos[0].timeDomain = VK_TIME_DOMAIN_DEVICE_KHR;
+    timestampInfos[1].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
+    timestampInfos[1].timeDomain = m_calibrationHostDomain;
+
+    uint64_t timestamps[2] = {0, 0};
+    uint64_t maxDeviation = 0;
+    // A diagnostic calibration sample: a failure is reported as "no calibration" rather than aborting the
+    // application, because timing is opt-in diagnostics and the device is otherwise healthy.
+    if (m_pfnGetCalibratedTimestamps(m_device, 2, timestampInfos, timestamps, &maxDeviation) != VK_SUCCESS)
+    {
+        return false;
+    }
+
+    calibration.deviceTicks = timestamps[0];
+    calibration.hostNs = timestamps[1];
+    calibration.maxDeviationNs = maxDeviation;
+    calibration.hostDomain = m_calibrationHostDomain;
+    return true;
+}
+
 VkPipelineLayout VkRenderDevice::CreatePipelineLayout(const std::vector<VkDescriptorSetLayout>& descriptorSetLayouts,
                                                       const std::vector<VkPushConstantRange>& pushConstantRanges)
 {

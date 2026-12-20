@@ -18,6 +18,25 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **GPU timestamp queries and asynchronous per-node timing (#197, M2 timing half).**
+  `QueryPool.h` adds `TimestampQueryPool` (create, reset, `WriteTimestamp` with
+  `VK_PIPELINE_STAGE_2_*` and availability-aware `Read` using `VK_QUERY_RESULT_64_BIT |
+  VK_QUERY_RESULT_WITH_AVAILABILITY_BIT` and no `WAIT_BIT`), `TimestampCapabilities`,
+  `TimestampCalibration` and `TimestampQueryResult`. `VkRenderDevice::GetTimestampCapabilities()`
+  reports queue-family `timestampValidBits`, `timestampPeriod`, `timestampComputeAndGraphics`,
+  calibrated-timestamp support/enablement and shared-clock state; `SampleCalibratedTimestamps()`
+  reads the GPU and host clocks together when the caller requested
+  `VK_KHR_calibrated_timestamps` or `VK_EXT_calibrated_timestamps` (request-only, like the heap
+  extensions). `RenderGraphBuilder::SetTimingSink()` / `PollTimings()` opt in to per-slot timestamp
+  queries recorded around every GPU node, segment and whole queue and read back asynchronously after
+  the execution's timeline completes, without `vkQueueWaitIdle`; `SetTraceSink()` keeps delivering the
+  synchronous structural trace. `RenderGraphTrace` schema 2 adds `nodes[].gpu` and whole-queue
+  `queues` intervals, and `capabilities.timings` is true only after actual readback. An interval on an
+  unmeasurable lane or with unavailable/zero-duration data stays `valid=false` rather than zero, and
+  `shared_domain` follows one queue family or a successful calibrated sample rather than
+  `timestampComputeAndGraphics`. `RenderGraph.md`, `RenderDevice.md`, `Consumers.md` and the API
+  references are updated; occupancy, bubbles, critical path, duration timeline and the Tracy backend
+  remain #197 follow-ups.
 - **Mesh-shader graphics pipelines through the graph (#397, M1).**
   `VkRenderDevice::CreateDevice` requests and verifies `VK_EXT_mesh_shader`: requesting the extension
   enables `meshShader` and queries the mesh limits, while the optional `taskShader` is off by default and
