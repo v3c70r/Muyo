@@ -1334,3 +1334,63 @@ TEST_CASE("RenderGraphBarrier: an aliased first use waits for the previous occup
         CHECK((next.srcStage & kTransferStage) == 0);
     }
 }
+
+TEST_CASE("RenderGraphBarrier: a compute-written indirect count buffer is ordered before the mesh draw",
+          "[RenderGraphBarrier]")
+{
+    // #397 M1. The culling compute node declares the command and count buffers as DRAW_COMMAND_BUFFER
+    // WRITE, which resolves to the compute stage and a shader store; the mesh node declares them as
+    // INDIRECT_BUFFER READ, which resolves to DRAW_INDIRECT and an indirect-command read. The barrier
+    // between them is what makes a GPU-written count visible to vkCmdDrawMeshTasksIndirectCountEXT.
+    const ResourceUse countWrite{.handle = ResourceHandle("MeshDrawCount"),
+                                 .io = ResourceIOType::WRITE,
+                                 .usage = ResourceUsage::DRAW_COMMAND_BUFFER,
+                                 .kind = ResourceKind::BUFFER};
+    const ResourceUse countRead{.handle = ResourceHandle("MeshDrawCount"),
+                                .io = ResourceIOType::READ,
+                                .usage = ResourceUsage::INDIRECT_BUFFER,
+                                .kind = ResourceKind::BUFFER};
+    const ResourceUse commandWrite{.handle = ResourceHandle("MeshDrawCommands"),
+                                   .io = ResourceIOType::WRITE,
+                                   .usage = ResourceUsage::DRAW_COMMAND_BUFFER,
+                                   .kind = ResourceKind::BUFFER};
+    const ResourceUse commandRead{.handle = ResourceHandle("MeshDrawCommands"),
+                                  .io = ResourceIOType::READ,
+                                  .usage = ResourceUsage::INDIRECT_BUFFER,
+                                  .kind = ResourceKind::BUFFER};
+
+    const ResolvedResourceUse resolvedWrite = ResolveResourceUse(countWrite);
+    CHECK(resolvedWrite.stages == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    CHECK(resolvedWrite.access == VK_ACCESS_2_SHADER_WRITE_BIT);
+    const ResolvedResourceUse resolvedRead = ResolveResourceUse(countRead);
+    CHECK(resolvedRead.stages == VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT);
+    CHECK(resolvedRead.access == VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+
+    // The decision the compute node records is the write's, and the mesh node's read waits at DRAW_INDIRECT
+    // for the compute shader's store.
+    BarrierPriorState state = RecordAccess(BarrierPriorState{}, resolvedWrite);
+    const BarrierMasks masks = DeriveBarrierMasks(state, resolvedRead, 0, kAllStages);
+    CHECK(masks.bNeeded);
+    CHECK(masks.srcStage == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    CHECK(masks.srcAccess == VK_ACCESS_2_SHADER_WRITE_BIT);
+    CHECK(masks.dstStage == VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT);
+    CHECK(masks.dstAccess == VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+
+    // Both buffers get the same compute-write -> draw-indirect dependency, and the recorded state keeps
+    // the read's stage for a later consumer.
+    std::unordered_map<ResourceHandle, BarrierPriorState> states;
+    DeriveBarrierBatch({ResolveResourceUse(commandWrite), ResolveResourceUse(countWrite)}, states, 0, kAllStages,
+                       ResolveAnyTarget);
+    const BarrierBatch batch = DeriveBarrierBatch({ResolveResourceUse(commandRead), ResolveResourceUse(countRead)},
+                                                  states, 0, kAllStages, ResolveAnyTarget);
+    REQUIRE(batch.buffers.size() == 2);
+    for (const VkBufferMemoryBarrier2& barrier : batch.buffers)
+    {
+        CHECK(barrier.srcStageMask == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+        CHECK(barrier.srcAccessMask == VK_ACCESS_2_SHADER_WRITE_BIT);
+        CHECK(barrier.dstStageMask == VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT);
+        CHECK(barrier.dstAccessMask == VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+    }
+    CHECK(states[ResourceHandle("MeshDrawCommands")].lastStages == VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT);
+    CHECK(states[ResourceHandle("MeshDrawCount")].lastStages == VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT);
+}

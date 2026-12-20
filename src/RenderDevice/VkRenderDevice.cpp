@@ -468,13 +468,35 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     features11.pNext = &features12;
     features12.pNext = &features13;
 
-    if (!vpFeatures.empty())
+    // The device owns the mesh-shader feature struct when VK_EXT_mesh_shader is requested, so a
+    // caller-supplied one is read for its taskShader request and replaced rather than chained (a
+    // duplicate sType would be invalid usage). Remove it before linking the rest of the caller's chain.
+    const VkPhysicalDeviceMeshShaderFeaturesEXT* pCallerMeshFeatures = nullptr;
+    std::vector<void*> callerFeatures;
+    callerFeatures.reserve(vpFeatures.size());
+    for (void* pFeature : vpFeatures)
+    {
+        auto* header = reinterpret_cast<ExtensionHeader*>(pFeature);
+        if (header->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT)
+        {
+            if (pCallerMeshFeatures != nullptr)
+            {
+                throw std::runtime_error(
+                    "VkRenderDevice::CreateDevice: vpFeatures contains more than one "
+                    "VkPhysicalDeviceMeshShaderFeaturesEXT; pass at most one mesh feature struct.");
+            }
+            pCallerMeshFeatures = reinterpret_cast<const VkPhysicalDeviceMeshShaderFeaturesEXT*>(pFeature);
+            continue;
+        }
+        callerFeatures.push_back(pFeature);
+    }
+    if (!callerFeatures.empty())
     {
         // build up chain of all used extension features
-        for (size_t i = 0; i < vpFeatures.size(); i++)
+        for (size_t i = 0; i < callerFeatures.size(); i++)
         {
-            auto* header = reinterpret_cast<ExtensionHeader*>(vpFeatures[i]);
-            header->pNext = i < vpFeatures.size() - 1 ? vpFeatures[i + 1] : nullptr;
+            auto* header = reinterpret_cast<ExtensionHeader*>(callerFeatures[i]);
+            header->pNext = i < callerFeatures.size() - 1 ? callerFeatures[i + 1] : nullptr;
         }
 
         //// append to the end of current feature2 struct
@@ -483,10 +505,7 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         {
             lastCoreFeature = (ExtensionHeader*)lastCoreFeature->pNext;
         }
-        lastCoreFeature->pNext = vpFeatures[0];
-
-        // query support
-        // This will qury support for the chain
+        lastCoreFeature->pNext = callerFeatures[0];
     }
 
     // Requested device extensions. These used to be enabled blindly, so a name the device does not report
@@ -521,6 +540,7 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     };
     const bool bDescriptorHeapRequested = isRequested(VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME);
     const bool bUntypedPointersRequested = isRequested(VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME);
+    const bool bMeshShaderRequested = isRequested(VK_EXT_MESH_SHADER_EXTENSION_NAME);
 
     // Query support whether or not the caller asked, so the test/device line can state an unsupported row
     // rather than omit it (docs/DescriptorHeap-Bindless-Design.md §3). The extension and the feature are
@@ -551,6 +571,50 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         vkGetPhysicalDeviceFeatures2(m_physicalDevice, &untypedQuery);
         m_bShaderUntypedPointersSupported = supportedUntypedPointers.shaderUntypedPointers == VK_TRUE;
     }
+
+    // Mesh-shader support is queried whether or not the caller asked, so the capability line records it
+    // and a caller can ask before requesting. The extension and the feature are two checks: a device may
+    // expose VK_EXT_mesh_shader without reporting meshShader, and taskShader is a separate feature.
+    const bool bMeshExtensionSupported =
+        HasDeviceExtension(vSupportedDeviceExtensions, VK_EXT_MESH_SHADER_EXTENSION_NAME);
+    if (bMeshExtensionSupported)
+    {
+        VkPhysicalDeviceMeshShaderFeaturesEXT supportedMesh{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+        VkPhysicalDeviceFeatures2 meshQuery{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        meshQuery.pNext = &supportedMesh;
+        vkGetPhysicalDeviceFeatures2(m_physicalDevice, &meshQuery);
+        m_bMeshShaderSupported = supportedMesh.meshShader == VK_TRUE;
+        m_bTaskShaderSupported = supportedMesh.taskShader == VK_TRUE;
+
+        VkPhysicalDeviceProperties2 meshProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        meshProperties.pNext = &m_meshShaderProperties;
+        vkGetPhysicalDeviceProperties2(m_physicalDevice, &meshProperties);
+    }
+
+    // The mesh feature struct is device-owned: it is appended only when VK_EXT_mesh_shader is requested.
+    // A caller-supplied struct is a capability request, not a chain entry - it is read here and replaced by
+    // the device's own struct below. Requesting the feature without the extension cannot enable anything,
+    // and the fields this device does not support are rejected by name rather than silently dropped.
+    if (pCallerMeshFeatures != nullptr)
+    {
+        if (!bMeshShaderRequested)
+        {
+            throw std::runtime_error(std::string("Device '") + deviceProperties.deviceName +
+                                     "': a VkPhysicalDeviceMeshShaderFeaturesEXT was supplied in features, but " +
+                                     VK_EXT_MESH_SHADER_EXTENSION_NAME +
+                                     " was not requested; request the extension to enable mesh shaders.");
+        }
+        if (pCallerMeshFeatures->multiviewMeshShader == VK_TRUE ||
+            pCallerMeshFeatures->primitiveFragmentShadingRateMeshShader == VK_TRUE ||
+            pCallerMeshFeatures->meshShaderQueries == VK_TRUE)
+        {
+            throw std::runtime_error(
+                "VkRenderDevice::CreateDevice: only meshShader and taskShader are supported from "
+                "VkPhysicalDeviceMeshShaderFeaturesEXT; set multiviewMeshShader, "
+                "primitiveFragmentShadingRateMeshShader and meshShaderQueries to VK_FALSE.");
+        }
+    }
+    const bool bTaskShaderRequested = pCallerMeshFeatures != nullptr && pCallerMeshFeatures->taskShader == VK_TRUE;
 
     // The heap path needs both: the heap capability and the SPIR-V untyped-pointer capability Slang emits
     // for a function-local `.Handle()`. Requesting one without the other is a caller error rather than a
@@ -734,6 +798,35 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         }
     }
 
+    if (bMeshShaderRequested)
+    {
+        if (!m_bMeshShaderSupported)
+        {
+            throw std::runtime_error(std::string("Device '") + deviceProperties.deviceName + "' exposes " +
+                                     VK_EXT_MESH_SHADER_EXTENSION_NAME +
+                                     " but reports meshShader = VK_FALSE, so it cannot be enabled");
+        }
+        if (bTaskShaderRequested && !m_bTaskShaderSupported)
+        {
+            throw std::runtime_error(std::string("Device '") + deviceProperties.deviceName + "' exposes " +
+                                     VK_EXT_MESH_SHADER_EXTENSION_NAME +
+                                     " but reports taskShader = VK_FALSE, so the requested task shader stage cannot "
+                                     "be enabled");
+        }
+
+        m_meshShaderFeatures.meshShader = VK_TRUE;
+        m_meshShaderFeatures.taskShader = bTaskShaderRequested ? VK_TRUE : VK_FALSE;
+        m_meshShaderFeatures.multiviewMeshShader = VK_FALSE;
+        m_meshShaderFeatures.primitiveFragmentShadingRateMeshShader = VK_FALSE;
+        m_meshShaderFeatures.meshShaderQueries = VK_FALSE;
+        m_meshShaderFeatures.pNext = nullptr;
+        ExtensionHeader* pLastFeature = reinterpret_cast<ExtensionHeader*>(&features2);
+        while (pLastFeature->pNext != nullptr) pLastFeature = reinterpret_cast<ExtensionHeader*>(pLastFeature->pNext);
+        pLastFeature->pNext = &m_meshShaderFeatures;
+        m_bMeshShaderEnabled = true;
+        m_bTaskShaderEnabled = bTaskShaderRequested;
+    }
+
     // One line, because which device a run used is what makes a green result mean anything, and whether it
     // can do cooperative matrix is the difference between two branches of the same test. "Enabled" says the
     // caller asked and the feature was set, which is also when property sets were fetched.
@@ -773,6 +866,16 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         }
         std::cerr << std::endl;
     }
+    // Mesh-shader capability, beside the heap line: the mesh stages are on only when the caller requested
+    // VK_EXT_mesh_shader, so this prints what the logical device enables rather than every unrequested
+    // capability (the `[test device]` line states the supported-but-not-enabled case).
+    if (m_bMeshShaderEnabled)
+    {
+        std::cerr << "[device] " << deviceProperties.deviceName << ": " << VK_EXT_MESH_SHADER_EXTENSION_NAME
+                  << " enabled (meshShader=true, taskShader=" << (m_bTaskShaderEnabled ? "true" : "false")
+                  << ", maxMeshOutputVertices=" << m_meshShaderProperties.maxMeshOutputVertices
+                  << ", maxMeshOutputPrimitives=" << m_meshShaderProperties.maxMeshOutputPrimitives << ")" << std::endl;
+    }
 
     // Verify every core feature we are about to enable is actually supported. Query into a
     // dedicated chain: vkGetPhysicalDeviceFeatures2 overwrites the structs it is given with the
@@ -780,10 +883,15 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     VkPhysicalDeviceVulkan13Features supported13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features supported12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceVulkan11Features supported11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+    VkPhysicalDeviceMeshShaderFeaturesEXT supportedMeshForVerify{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
     VkPhysicalDeviceFeatures2 supported2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     supported2.pNext = &supported11;
     supported11.pNext = &supported12;
     supported12.pNext = &supported13;
+    // Only chain the mesh feature struct when the extension is exposed: the struct is queryable either way,
+    // but a device without the extension has nothing to report and some loaders reject the chain.
+    if (bMeshExtensionSupported) supported13.pNext = &supportedMeshForVerify;
     vkGetPhysicalDeviceFeatures2(m_physicalDevice, &supported2);
 
     const auto require = [](VkBool32 bSupported, const char* sName)
@@ -821,6 +929,10 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     require(supported13.maintenance4, "maintenance4");
     require(supported13.dynamicRendering, "dynamicRendering");
     require(supported13.synchronization2, "synchronization2");
+    // Re-check the mesh features the chain enables against a fresh support query, the same way the heap
+    // array-indexing flags above are verified rather than trusted.
+    if (m_bMeshShaderEnabled) require(supportedMeshForVerify.meshShader, "meshShader");
+    if (m_bTaskShaderEnabled) require(supportedMeshForVerify.taskShader, "taskShader");
 
     // Optional rasterization features the render graph's PSODesc can request. Each is enabled only when the
     // physical device reports it and recorded, so a PSODesc declaration that needs a feature this device
@@ -1037,6 +1149,10 @@ void VkRenderDevice::DestroyDevice()
     m_bDepthClampEnabled = false;
     m_bFillModeNonSolidEnabled = false;
     m_bSampleRateShadingEnabled = false;
+    m_bMeshShaderEnabled = false;
+    m_bTaskShaderEnabled = false;
+    m_meshShaderFeatures.meshShader = VK_FALSE;
+    m_meshShaderFeatures.taskShader = VK_FALSE;
 }
 
 void VkRenderDevice::CreateCommandPools()

@@ -16,6 +16,8 @@ PFN_vkGetRayTracingShaderGroupHandlesKHR VkExt::vkGetRayTracingShaderGroupHandle
 PFN_vkCmdTraceRaysKHR VkExt::vkCmdTraceRaysKHR = nullptr;
 PFN_vkCmdPipelineBarrier2KHR VkExt::vkCmdPipelineBarrier2KHR = nullptr;
 PFN_vkCmdDrawMeshTasksEXT VkExt::vkCmdDrawMeshTasksEXT = nullptr;
+PFN_vkCmdDrawMeshTasksIndirectEXT VkExt::vkCmdDrawMeshTasksIndirectEXT = nullptr;
+PFN_vkCmdDrawMeshTasksIndirectCountEXT VkExt::vkCmdDrawMeshTasksIndirectCountEXT = nullptr;
 
 PFN_vkGetPhysicalDeviceDescriptorSizeEXT VkExt::vkGetPhysicalDeviceDescriptorSizeEXT = nullptr;
 PFN_vkWriteResourceDescriptorsEXT VkExt::vkWriteResourceDescriptorsEXT = nullptr;
@@ -45,6 +47,8 @@ void VkExt::LoadInstanceFunctions(VkInstance instance)
     GET_VK_INSTANCE_FUNC_EXT(vkCmdTraceRaysKHR);
     GET_VK_INSTANCE_FUNC_EXT(vkCmdPipelineBarrier2KHR);
     GET_VK_INSTANCE_FUNC_EXT(vkCmdDrawMeshTasksEXT);
+    GET_VK_INSTANCE_FUNC_EXT(vkCmdDrawMeshTasksIndirectEXT);
+    GET_VK_INSTANCE_FUNC_EXT(vkCmdDrawMeshTasksIndirectCountEXT);
     GET_VK_INSTANCE_FUNC_EXT(vkGetPhysicalDeviceDescriptorSizeEXT);
 
 #undef GET_VK_INSTANCE_FUNC_EXT
@@ -69,6 +73,8 @@ void VkExt::LoadDeviceFunctions(VkDevice device)
     GET_VK_DEVICE_FUNC_EXT(vkCmdTraceRaysKHR);
     GET_VK_DEVICE_FUNC_EXT(vkCmdPipelineBarrier2KHR);
     GET_VK_DEVICE_FUNC_EXT(vkCmdDrawMeshTasksEXT);
+    GET_VK_DEVICE_FUNC_EXT(vkCmdDrawMeshTasksIndirectEXT);
+    GET_VK_DEVICE_FUNC_EXT(vkCmdDrawMeshTasksIndirectCountEXT);
     GET_VK_DEVICE_FUNC_EXT(vkWriteResourceDescriptorsEXT);
     GET_VK_DEVICE_FUNC_EXT(vkWriteSamplerDescriptorsEXT);
     GET_VK_DEVICE_FUNC_EXT(vkCmdBindResourceHeapEXT);

@@ -70,8 +70,13 @@ struct RenderGraphNodeCreateInfo
     /// `RenderDevice::IsComputeQueueDedicated()` is the query an author uses to choose per device.
     bool async = false;
     std::vector<ResourceUse> resourceUses;  ///< Resources the node reads/writes.
-    /// Shader names for graphics (vert+frag) or compute. Must be empty on `CPU` and `COPY` nodes, which
-    /// create no pipeline.
+    /// Shader names for graphics (vertex + fragment, mesh + fragment, or task + mesh + fragment) or compute.
+    /// Must be empty on `CPU` and `COPY` nodes, which create no pipeline.
+    ///
+    /// For a graphics node the stage each module implements is derived from its reflected `main` entry
+    /// point, so declaration order is not significant; the layout must be one of the three supported sets
+    /// and is rejected by name otherwise. A mesh pipeline has no vertex input stage and rejects
+    /// `VERTEX_BUFFER`/`INDEX_BUFFER` uses, and its `PSODesc::vertexType`/`inputAssembly` are ignored.
     std::vector<std::string> shaderNames;
     /// Values for this node's shader specialization constants, by `constant_id`.
     ///
@@ -111,14 +116,18 @@ struct RenderGraphNodeCreateInfo
 /// `AddNode()` runs this before storing a node, so a declaration error is reported at the call that made
 /// it rather than later at `Build()`. A host can call it directly to validate a declaration before it
 /// constructs a builder or a device.
+/// This is the pre-shader-load half of graph validation: it checks counts and queue types but cannot see
+/// reflected stage sets. `AddNode()` additionally derives and validates the graphics stage layout from
+/// the loaded shaders.
 /// @param nodeCreateInfo Declaration to validate.
 /// @throws std::runtime_error if a node that is not `CPU` has no `execute` callback; a graphics node
-///         declares shaders other than exactly a vertex and a fragment stage; a compute node declares
-///         anything other than one shader; or a `CPU`/`COPY` node declares any `shaderNames` or
-///         `rtShaderNames` (those queue types create no pipeline, so shader names on them would be
-///         ignored - and before #375 still acquired heap descriptors no pipeline read). It also rejects
-///         a `depthStencilClearValue` without a `DEPTH_STENCIL_ATTACHMENT` use, a depth outside [0, 1],
-///         a stencil above 255, or more than one depth/stencil attachment use.
+///         declares shaders other than two (vertex + fragment or mesh + fragment) or three (task + mesh +
+///         fragment); a compute node declares anything other than one shader; a graphics or compute node
+///         declares `rtShaderNames`, or a ray-tracing node declares `shaderNames`; or a `CPU`/`COPY` node
+///         declares any `shaderNames` or `rtShaderNames` (those queue types create no pipeline, so shader
+///         names on them would be ignored - and before #375 still acquired heap descriptors no pipeline
+///         read). It also rejects a `depthStencilClearValue` without a `DEPTH_STENCIL_ATTACHMENT` use, a
+///         depth outside [0, 1], a stencil above 255, or more than one depth/stencil attachment use.
 void ValidateNodeShape(const RenderGraphNodeCreateInfo& nodeCreateInfo);
 
 /// The host's capture-tool marker for a node scope.
@@ -356,11 +365,16 @@ public:
     ///         declared with `AddResource` nor imported; a use's `kind` or `usage` does not agree with the
     ///         resource it names (a sampled-only image bound as `STORAGE_IMAGE`, an image role on a
     ///         buffer); a node's shader count does not match its queue type; a `CPU`/`COPY` node declares
-    ///         any shaders; a non-CPU node has no `execute` callback; or its attachments resolve to
-    ///         different extents. It also rejects an attachment use (`COLOR_ATTACHMENT`,
-    ///         `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`) whose image declares more than one mip level or
-    ///         array layer, naming the node, image and counts: the graph attaches the image's whole-image
-    ///         view, so a multi-mip view would violate
+    ///         any shaders; a non-CPU node has no `execute` callback; its attachments resolve to different
+    ///         extents; a graphics node's reflected stage layout is malformed (duplicate stages, vertex
+    ///         mixed with mesh, a missing fragment, a task stage without a mesh stage, or a non-graphics
+    ///         stage); a mesh or task shader stage is used on a device that did not enable its feature; or
+    ///         a mesh pipeline declares a `VERTEX_BUFFER` or `INDEX_BUFFER` use. Shader load and stage
+    ///         feature failures are reported before a module is created, so a missing feature is a named
+    ///         graph error rather than a validation-layer abort. It also rejects an attachment use
+    ///         (`COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`) whose image declares more than
+    ///         one mip level or array layer, naming the node, image and counts: the graph attaches the
+    ///         image's whole-image view, so a multi-mip view would violate
     ///         `VUID-VkRenderingAttachmentInfo-imageView-12486` and a multi-layer view would render only
     ///         layer 0 while every barrier covers all layers (#404). Per-use attachment views are M12b.
     void AddNode(const RenderGraphNodeCreateInfo& nodeCreateInfo);
@@ -384,9 +398,11 @@ public:
     ///         `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`; a heap buffer range that is out of bounds,
     ///         misaligned, or above the device's `maxStorageBufferRange` / `maxUniformBufferRange`; a graph
     ///         whose static or per-execution descriptor requirement exceeds the injected heap's `Config`
-    ///         (the error names the requirement and the configured capacity); and anything
-    ///         `CompileRenderGraphNode` rejects (shader load, specialization ids, a missing heap service).
-    ///         `docs/RenderGraph.md` has the failure index.
+    ///         (the error names the requirement and the configured capacity); a `PSODesc` or shader stage
+    ///         layout that needs an optional device feature the device did not enable (for example
+    ///         `meshShader` or `taskShader`); and anything else `CompileRenderGraphNode` rejects (shader
+    ///         load, specialization ids, a missing heap service). `docs/RenderGraph.md` has the failure
+    ///         index.
     void Build();
     /// Run every node once in execution order, inserting barriers between nodes and synchronising
     /// cross-queue handovers.

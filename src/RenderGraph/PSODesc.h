@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iterator>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -346,11 +347,16 @@ constexpr VkSampleCountFlagBits ToVkSampleCount(uint8_t sampleCount)
 /// rendering attachment formats from the node's declared resource uses. Every field the pipeline
 /// cache key records is applied to the created pipeline; attachments at or beyond `attachmentCount`
 /// are ignored, and front/back stencil state is keyed only when `stencilEnable` is true.
+/// `vertexType` and `inputAssembly` apply to a vertex + fragment pipeline only: a mesh pipeline has no
+/// vertex input or input assembly, so those two fields are neither applied nor keyed for it.
 struct PSODesc
 {
-    VertexType vertexType = VertexType::GENERIC;  ///< Vertex layout to use.
-    InputAssemblyState inputAssembly{.topology = PrimitiveTopology::TRIANGLES,
-                                     .primitiveRestart = false};  ///< Input assembly.
+    /// Vertex layout for a vertex + fragment pipeline. Ignored for a mesh pipeline, which has no vertex
+    /// input stage (and is not part of that pipeline's cache key).
+    VertexType vertexType = VertexType::GENERIC;
+    InputAssemblyState inputAssembly{
+        .topology = PrimitiveTopology::TRIANGLES,
+        .primitiveRestart = false};  ///< Input assembly for a vertex pipeline; ignored for a mesh pipeline.
     RasterState rasterState{.fillMode = FillMode::SOLID,
                             .cullMode = CullMode::BACK,
                             .frontFace = FrontFace::CW,
@@ -366,6 +372,138 @@ struct PSODesc
     MultisampleState multisampleState{
         .sampleCount = 1, .sampleShadingEnable = false, .minSampleShading = 0.0F};  ///< Multisample state.
 };
+
+/// Validate a graphics pipeline's shader stage layout.
+///
+/// A graphics pipeline uses one of three stage sets: vertex + fragment, mesh + fragment, or task + mesh +
+/// fragment. The render graph derives a node's layout from its shaders' reflection; this function is the
+/// single definition of a valid layout, and `BuildPSODescVulkanState` and `CreatePipelineFromPSODesc`
+/// call it too, so a direct caller gets the same named rejection.
+///
+/// Stage order is not significant: the validator checks the set of stages.
+/// @param shaderStages Stages of the pipeline's shader modules, one per module.
+/// @param nodeName Name prefixed to the error message; empty when there is no node.
+/// @throws std::runtime_error if `shaderStages` is empty, contains a stage more than once, mixes vertex
+///         with mesh or task stages, omits a fragment stage, declares a task stage without a mesh stage,
+///         or names a stage a graphics pipeline cannot use; the message names the rejected stage and,
+///         when given, the node.
+inline void ValidateGraphicsShaderStages(std::span<const VkShaderStageFlagBits> shaderStages,
+                                         std::string_view nodeName = {})
+{
+    const std::string subject =
+        nodeName.empty() ? std::string("Graphics pipeline") : "Node '" + std::string(nodeName) + "'";
+    const auto stageName = [](VkShaderStageFlagBits stage) -> std::string
+    {
+        switch (stage)
+        {
+            case VK_SHADER_STAGE_VERTEX_BIT:
+                return "vertex";
+            case VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT:
+                return "tessellation-control";
+            case VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT:
+                return "tessellation-evaluation";
+            case VK_SHADER_STAGE_GEOMETRY_BIT:
+                return "geometry";
+            case VK_SHADER_STAGE_FRAGMENT_BIT:
+                return "fragment";
+            case VK_SHADER_STAGE_COMPUTE_BIT:
+                return "compute";
+            case VK_SHADER_STAGE_TASK_BIT_EXT:
+                return "task";
+            case VK_SHADER_STAGE_MESH_BIT_EXT:
+                return "mesh";
+            case VK_SHADER_STAGE_RAYGEN_BIT_KHR:
+                return "raygen";
+            case VK_SHADER_STAGE_ANY_HIT_BIT_KHR:
+                return "any-hit";
+            case VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR:
+                return "closest-hit";
+            case VK_SHADER_STAGE_MISS_BIT_KHR:
+                return "miss";
+            case VK_SHADER_STAGE_INTERSECTION_BIT_KHR:
+                return "intersection";
+            case VK_SHADER_STAGE_CALLABLE_BIT_KHR:
+                return "callable";
+            default:
+                return "value " + std::to_string(static_cast<uint32_t>(stage));
+        }
+    };
+
+    if (shaderStages.empty())
+    {
+        throw std::runtime_error(subject +
+                                 " declares no shader stages; a graphics pipeline needs vertex + fragment, mesh + "
+                                 "fragment, or task + mesh + fragment.");
+    }
+
+    constexpr const char* kSupported =
+        "; supported layouts are vertex + fragment, mesh + fragment, and task + mesh + fragment.";
+    bool bHasVertex = false;
+    bool bHasFragment = false;
+    bool bHasMesh = false;
+    bool bHasTask = false;
+    for (size_t i = 0; i < shaderStages.size(); ++i)
+    {
+        const VkShaderStageFlagBits stage = shaderStages[i];
+        const VkShaderStageFlags bits = static_cast<VkShaderStageFlags>(stage);
+        const bool bSingleStage = bits != 0 && (bits & (bits - 1)) == 0;
+        const bool bGraphicsStage = stage == VK_SHADER_STAGE_VERTEX_BIT || stage == VK_SHADER_STAGE_FRAGMENT_BIT ||
+                                    stage == VK_SHADER_STAGE_MESH_BIT_EXT || stage == VK_SHADER_STAGE_TASK_BIT_EXT;
+        if (!bSingleStage || !bGraphicsStage)
+        {
+            throw std::runtime_error(subject + " declares shader stage " + stageName(stage) +
+                                     ", which a graphics pipeline cannot use" + kSupported);
+        }
+        for (size_t j = 0; j < i; ++j)
+        {
+            if (shaderStages[j] == stage)
+            {
+                throw std::runtime_error(subject + " declares the " + stageName(stage) +
+                                         " shader stage more than once; each graphics stage may appear once.");
+            }
+        }
+        if (stage == VK_SHADER_STAGE_VERTEX_BIT)
+            bHasVertex = true;
+        else if (stage == VK_SHADER_STAGE_FRAGMENT_BIT)
+            bHasFragment = true;
+        else if (stage == VK_SHADER_STAGE_MESH_BIT_EXT)
+            bHasMesh = true;
+        else
+            bHasTask = true;
+    }
+
+    if (bHasVertex && (bHasMesh || bHasTask))
+    {
+        throw std::runtime_error(subject +
+                                 " mixes vertex and mesh shader stages; a graphics pipeline uses "
+                                 "either vertex + fragment or mesh + fragment (optionally with a task "
+                                 "stage).");
+    }
+    if (bHasTask && !bHasMesh)
+    {
+        throw std::runtime_error(subject +
+                                 " declares a task shader stage without a mesh stage; task + mesh + "
+                                 "fragment requires both.");
+    }
+    if (!bHasFragment)
+    {
+        throw std::runtime_error(subject +
+                                 " declares no fragment shader stage; a graphics pipeline needs a fragment stage.");
+    }
+}
+
+/// Reports whether a stage layout describes a mesh pipeline.
+/// @param shaderStages Stages of the pipeline's shader modules.
+/// @return True when `shaderStages` names a mesh or task shader stage; false for a vertex + fragment
+///         layout or an empty span.
+inline bool IsMeshPipeline(std::span<const VkShaderStageFlagBits> shaderStages)
+{
+    for (const VkShaderStageFlagBits stage : shaderStages)
+    {
+        if (stage == VK_SHADER_STAGE_MESH_BIT_EXT || stage == VK_SHADER_STAGE_TASK_BIT_EXT) return true;
+    }
+    return false;
+}
 
 /// Vertex input layout selected by a `VertexType`.
 struct VertexInputLayout
@@ -412,17 +550,21 @@ inline VertexInputLayout ToVertexLayout(VertexType vertexType)
 
 /// Optional device features a `PSODesc` declaration may require.
 ///
-/// `VkPhysicalDeviceFeatures` reports these three as optional, so a device may create without them.
-/// `VkRenderDevice::CreateDevice` enables each that the physical device reports and exposes the result
-/// through its `Is*Enabled()` queries; the graph fills this support set from those queries. A direct
-/// caller of `BuildPSODescVulkanState` or `CreatePipelineFromPSODesc` reports the capabilities of the
-/// device that will create the pipeline. Defaults to none enabled, so a declaration that needs one is
+/// `VkPhysicalDeviceFeatures` reports the rasterization features as optional, and `VK_EXT_mesh_shader`
+/// reports the mesh stages as optional, so a device may create without them. `VkRenderDevice::CreateDevice`
+/// enables each that the physical device reports (mesh shading when `VK_EXT_mesh_shader` is requested,
+/// with `taskShader` only when the caller asks for it) and exposes the result through its `Is*Enabled()`
+/// queries; the graph fills this support set from those queries. A direct caller of
+/// `BuildPSODescVulkanState` or `CreatePipelineFromPSODesc` reports the capabilities of the device that
+/// will create the pipeline. Defaults to none enabled, so a declaration or stage layout that needs one is
 /// rejected until the caller says it is available.
 struct PSODescFeatureSupport
 {
     bool depthClamp = false;         ///< `VkPhysicalDeviceFeatures::depthClamp` is enabled on the device.
     bool fillModeNonSolid = false;   ///< `VkPhysicalDeviceFeatures::fillModeNonSolid` is enabled.
     bool sampleRateShading = false;  ///< `VkPhysicalDeviceFeatures::sampleRateShading` is enabled.
+    bool meshShader = false;         ///< `VK_EXT_mesh_shader`'s `meshShader` feature is enabled on the device.
+    bool taskShader = false;         ///< `VK_EXT_mesh_shader`'s `taskShader` feature is enabled on the device.
 };
 
 /// A Vulkan pipeline-state snapshot whose create infos point into its own storage.
@@ -446,8 +588,10 @@ struct PSODescVulkanState
     /// Deleted for the same reason as the move constructor.
     PSODescVulkanState& operator=(PSODescVulkanState&&) = delete;
 
-    VkPipelineVertexInputStateCreateInfo vertexInput{};      ///< Vertex binding and attributes.
-    VkPipelineInputAssemblyStateCreateInfo inputAssembly{};  ///< Topology and primitive restart.
+    /// Vertex binding and attributes; zero-filled (`sType == 0`) for a mesh pipeline, which has neither.
+    VkPipelineVertexInputStateCreateInfo vertexInput{};
+    /// Topology and primitive restart; zero-filled (`sType == 0`) for a mesh pipeline, which has neither.
+    VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
     VkPipelineRasterizationStateCreateInfo rasterization{};  ///< Fill, cull, winding, depth clamp and depth bias.
     VkPipelineMultisampleStateCreateInfo multisample{};      ///< Sample count and sample shading.
     VkPipelineColorBlendStateCreateInfo colorBlending{};     ///< Per-attachment blend state.
@@ -463,8 +607,13 @@ struct PSODescVulkanState
 /// prerequisites before any Vulkan call: the blend attachment count is bounded, declarations needing
 /// `depthClamp`, `fillModeNonSolid` or `sampleRateShading` are checked against `featureSupport`, and the
 /// sample count, `minSampleShading`, stencil operations and enum fields are validated. The graph calls
-/// this with the node's name and the device's enabled features; callers outside a graph can leave
-/// `nodeName` empty and pass the capabilities of their device.
+/// this with the node's name, the device's enabled features and the node's derived stage layout; callers
+/// outside a graph can leave `nodeName` empty and pass the capabilities of their device.
+///
+/// A mesh stage layout (`shaderStages` names `VK_SHADER_STAGE_MESH_BIT_EXT` or `VK_SHADER_STAGE_TASK_BIT_EXT`)
+/// produces no vertex input or input assembly: `state.vertexInput` and `state.inputAssembly` stay zero-filled,
+/// `psoDesc.vertexType` and `psoDesc.inputAssembly` are validated but not converted, and
+/// `featureSupport.meshShader` (and `featureSupport.taskShader` for a task stage) must be true.
 ///
 /// @param psoDesc  Pipeline state to convert.
 /// @param nodeName Node whose descriptor this is, prefixed to error messages; empty when there is no node.
@@ -472,15 +621,20 @@ struct PSODescVulkanState
 ///        it first, so it must be default-constructed and must outlive every use of those create infos.
 /// @param featureSupport Optional device features available for this pipeline; see
 ///        `PSODescFeatureSupport`.
+/// @param shaderStages Optional stage layout, one stage per shader module; empty selects the historical
+///        vertex + fragment layout. A non-empty layout is validated with `ValidateGraphicsShaderStages`,
+///        and mesh or task stages require the matching `featureSupport` flag.
 /// @throws std::runtime_error if `psoDesc.blendState.attachmentCount` exceeds `MAX_COLOR_ATTACHMENTS`,
-///         or if the descriptor declares an optional feature that `featureSupport` reports disabled;
-///         the message names the node, field and feature when applicable.
+///         if `shaderStages` is not a supported graphics layout, or if the descriptor or stage layout
+///         declares an optional feature that `featureSupport` reports disabled; the message names the
+///         node, stage or field, and feature when applicable.
 /// @throws std::invalid_argument if a rasterization, depth/stencil or blend enumerator, a stencil
 ///         operation, `psoDesc.multisampleState.sampleCount` or
 ///         `psoDesc.multisampleState.minSampleShading` is not valid (the last must be finite and in
 ///         [0, 1]); the message is prefixed with the node name when `nodeName` is not empty.
 inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nodeName, PSODescVulkanState& state,
-                                    const PSODescFeatureSupport& featureSupport = {})
+                                    const PSODescFeatureSupport& featureSupport = {},
+                                    std::span<const VkShaderStageFlagBits> shaderStages = {})
 {
     const std::string subject = nodeName.empty() ? std::string("PSODesc") : "Node '" + std::string(nodeName) + "'";
     if (psoDesc.blendState.attachmentCount > MAX_COLOR_ATTACHMENTS)
@@ -507,6 +661,25 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
                                  " sets PSODesc::multisampleState.sampleShadingEnable = true, which requires "
                                  "the Vulkan sampleRateShading feature; this device did not enable it.");
     }
+    if (!shaderStages.empty()) ValidateGraphicsShaderStages(shaderStages, nodeName);
+    const bool bMeshPipeline = IsMeshPipeline(shaderStages);
+    bool bHasTaskStage = false;
+    for (const VkShaderStageFlagBits stage : shaderStages)
+    {
+        bHasTaskStage = bHasTaskStage || stage == VK_SHADER_STAGE_TASK_BIT_EXT;
+    }
+    if (bMeshPipeline && !featureSupport.meshShader)
+    {
+        throw std::runtime_error(subject +
+                                 " uses a mesh shader stage, which requires the VK_EXT_mesh_shader meshShader "
+                                 "feature; this device did not enable it.");
+    }
+    if (bHasTaskStage && !featureSupport.taskShader)
+    {
+        throw std::runtime_error(subject +
+                                 " uses a task shader stage, which requires the VK_EXT_mesh_shader taskShader "
+                                 "feature; this device did not enable it.");
+    }
 
     state.vertexInput = {};
     state.inputAssembly = {};
@@ -519,18 +692,29 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
 
     try
     {
-        state.vertexInputLayout = ToVertexLayout(psoDesc.vertexType);
-        state.vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-        state.vertexInput.vertexBindingDescriptionCount = 1;
-        state.vertexInput.pVertexBindingDescriptions = &state.vertexInputLayout.binding;
-        state.vertexInput.vertexAttributeDescriptionCount =
-            static_cast<uint32_t>(state.vertexInputLayout.attributes.size());
-        state.vertexInput.pVertexAttributeDescriptions = state.vertexInputLayout.attributes.data();
+        if (bMeshPipeline)
+        {
+            // A mesh pipeline has no vertex input or input assembly. The PSODesc fields are still validated
+            // for enum validity, but neither create info is filled: the state stays zero-filled for them and
+            // CreatePipelineFromPSODesc omits both pointers.
+            (void)ToVertexLayout(psoDesc.vertexType);
+            (void)ToVkInputAssembly(psoDesc.inputAssembly.topology);
+        }
+        else
+        {
+            state.vertexInputLayout = ToVertexLayout(psoDesc.vertexType);
+            state.vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+            state.vertexInput.vertexBindingDescriptionCount = 1;
+            state.vertexInput.pVertexBindingDescriptions = &state.vertexInputLayout.binding;
+            state.vertexInput.vertexAttributeDescriptionCount =
+                static_cast<uint32_t>(state.vertexInputLayout.attributes.size());
+            state.vertexInput.pVertexAttributeDescriptions = state.vertexInputLayout.attributes.data();
 
-        InputAssemblyStateCIBuilder inputAssemblyBuilder;
-        inputAssemblyBuilder.setPrimitiveRestartEnabled(psoDesc.inputAssembly.primitiveRestart)
-            .setTopology(ToVkInputAssembly(psoDesc.inputAssembly.topology));
-        state.inputAssembly = inputAssemblyBuilder.Build();
+            InputAssemblyStateCIBuilder inputAssemblyBuilder;
+            inputAssemblyBuilder.setPrimitiveRestartEnabled(psoDesc.inputAssembly.primitiveRestart)
+                .setTopology(ToVkInputAssembly(psoDesc.inputAssembly.topology));
+            state.inputAssembly = inputAssemblyBuilder.Build();
+        }
 
         RasterizationStateCIBuilder rasterizationBuilder;
         rasterizationBuilder.SetCullMode(ToVkCullMode(psoDesc.rasterState.cullMode))
@@ -605,36 +789,42 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
 ///
 /// @param psoDesc        Pipeline state.
 /// @param vkDevice       Logical device.
-/// @param shaderModuels  Vertex shader module followed by the fragment shader module.
+/// @param shaderModules  Shader modules for the pipeline: one per stage in `shaderStages` when that is
+///        given, or the vertex module followed by the fragment module for the legacy two-module call.
 /// @param renderingInfo  Dynamic-rendering attachment formats.
-/// @param pSpecializationInfo Values for the shaders' specialization constants, applied to both stages,
+/// @param pSpecializationInfo Values for the shaders' specialization constants, applied to every stage,
 ///        or nullptr. Entries naming a constant a stage does not declare are ignored by Vulkan, so one
-///        map can serve both.
+///        map can serve several stages.
 /// @param pipelineCache Optional driver pipeline cache to record this pipeline in, or `VK_NULL_HANDLE`.
 ///        It is the caller's cache; this function neither keeps nor destroys it.
 /// @param featureSupport Optional device features available for this pipeline; see
 ///        `PSODescFeatureSupport`. Defaults to none enabled, so a descriptor that needs an optional
 ///        feature is rejected unless the caller reports it; the graph fills this from `VkRenderDevice`.
+/// @param shaderStages Optional stage layout, one stage per module in the same order; empty selects the
+///        legacy vertex + fragment layout. A mesh layout (`MESH` or `TASK`) creates the pipeline without
+///        vertex input or input assembly and requires the matching `featureSupport` flags. Every pipeline
+///        uses only viewport and scissor dynamic state, both legal for mesh pipelines.
 /// @return The created pipeline (caller owns it). Always created with
 ///         VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT and `layout = VK_NULL_HANDLE` (B1b).
-/// @throws std::runtime_error if `psoDesc.blendState.attachmentCount` exceeds `MAX_COLOR_ATTACHMENTS`, or
+/// @throws std::runtime_error if `psoDesc.blendState.attachmentCount` exceeds `MAX_COLOR_ATTACHMENTS`,
 ///         differs from `renderingInfo.colorAttachmentCount` when `renderingInfo` is a
 ///         `VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO` (the dynamic-rendering pipeline requires the
-///         two to match), or if the descriptor declares an optional feature `featureSupport` reports
-///         disabled.
+///         two to match), if `shaderStages` is not a supported graphics layout, or if the descriptor or
+///         stage layout declares an optional feature `featureSupport` reports disabled.
 /// @throws std::invalid_argument if `psoDesc` has a value outside a conversion table, `sampleCount` is not
-///         1, 2, 4, 8, 16, 32 or 64, `minSampleShading` is not finite or outside [0, 1], or
-///         `shaderModuels` does not hold exactly two modules.
+///         1, 2, 4, 8, 16, 32 or 64, `minSampleShading` is not finite or outside [0, 1], `shaderStages` does
+///         not name one stage per module, or the legacy call does not hold exactly two modules.
 /// @note Aborts via `VK_ASSERT` if `vkCreateGraphicsPipelines` returns a result other than `VK_SUCCESS`.
 inline VkPipeline CreatePipelineFromPSODesc(const PSODesc& psoDesc, VkDevice vkDevice,
-                                            const std::vector<VkShaderModule>& shaderModuels,
+                                            const std::vector<VkShaderModule>& shaderModules,
                                             VkPipelineRenderingCreateInfo renderingInfo,
                                             const VkSpecializationInfo* pSpecializationInfo = nullptr,
                                             VkPipelineCache pipelineCache = VK_NULL_HANDLE,
-                                            const PSODescFeatureSupport& featureSupport = {})
+                                            const PSODescFeatureSupport& featureSupport = {},
+                                            std::span<const VkShaderStageFlagBits> shaderStages = {})
 {
     PSODescVulkanState state{};
-    BuildPSODescVulkanState(psoDesc, {}, state, featureSupport);
+    BuildPSODescVulkanState(psoDesc, {}, state, featureSupport, shaderStages);
 
     if (renderingInfo.sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO &&
         psoDesc.blendState.attachmentCount != renderingInfo.colorAttachmentCount)
@@ -645,22 +835,50 @@ inline VkPipeline CreatePipelineFromPSODesc(const PSODesc& psoDesc, VkDevice vkD
                                  std::to_string(renderingInfo.colorAttachmentCount) + ").");
     }
 
+    if (shaderStages.empty())
+    {
+        // Legacy two-module call: setShaderModules owns the "exactly 2" contract and its message.
+        if (shaderModules.size() != 2)
+        {
+            throw std::invalid_argument(
+                "PipelineStateBuilder::setShaderModules expects exactly 2 shader modules "
+                "(vertex then fragment), but got " +
+                std::to_string(shaderModules.size()) + ".");
+        }
+    }
+    else if (shaderModules.size() != shaderStages.size())
+    {
+        throw std::invalid_argument("CreatePipelineFromPSODesc expects one shader module per stage, but got " +
+                                    std::to_string(shaderModules.size()) + " module(s) and " +
+                                    std::to_string(shaderStages.size()) + " stage(s).");
+    }
+
     // Create pipeline
     PipelineStateBuilder psoBuilder;
+    // Viewport and scissor are legal for both vertex and mesh pipelines. No vertex-input, input-assembly
+    // or primitive-topology dynamic state is enabled, so a mesh pipeline carries only mesh-legal state.
     std::vector<VkDynamicState> dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
 
     psoBuilder.setDescriptorHeap();
-    VkPipeline pipeline = psoBuilder.setShaderModules(shaderModuels, pSpecializationInfo)
-                              .setVertexInput(state.vertexInput)
-                              .setAssembly(state.inputAssembly)
-                              .setDynamicStates(dynamicStates)
-                              .setRasterizer(state.rasterization)
-                              .setMSAA(state.multisample)
-                              .setColorBlending(state.colorBlending)
-                              .setDepthStencil(state.depthStencil)
-                              .setRenderingCreateInfo(renderingInfo)
-                              .Build(vkDevice, pipelineCache);
-    return pipeline;
+    if (shaderStages.empty())
+    {
+        psoBuilder.setShaderModules(shaderModules, pSpecializationInfo);
+    }
+    else
+    {
+        psoBuilder.setShaderStages(shaderModules, shaderStages, pSpecializationInfo);
+    }
+    if (!IsMeshPipeline(shaderStages))
+    {
+        psoBuilder.setVertexInput(state.vertexInput).setAssembly(state.inputAssembly);
+    }
+    return psoBuilder.setDynamicStates(dynamicStates)
+        .setRasterizer(state.rasterization)
+        .setMSAA(state.multisample)
+        .setColorBlending(state.colorBlending)
+        .setDepthStencil(state.depthStencil)
+        .setRenderingCreateInfo(renderingInfo)
+        .Build(vkDevice, pipelineCache);
 }
 
 }  // namespace Muyo::RenderGraph

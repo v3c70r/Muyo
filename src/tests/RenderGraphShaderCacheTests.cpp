@@ -383,3 +383,41 @@ TEST_CASE("ShaderCache: the default file source loads shaders/<name>.spv", "[Sha
         CHECK(cache.GetModuleCreateCount() == 1);
     }
 }
+
+TEST_CASE("ShaderCache: a reflection validator rejects a shader before its module is created", "[ShaderCache]")
+{
+    // The render graph uses this hook to reject a mesh or task shader on a device without the feature
+    // before vkCreateShaderModule would raise a validation error naming neither the node nor the reason.
+    ValidatedDevice fixture;
+    const MemoryShaderSource source("validated.comp", WordsOf(Muyo::TestShaders::PlainComputeWords));
+    ShaderCache cache(fixture.device.GetDevice());
+
+    bool bCalled = false;
+    const ShaderReflectionValidator reject = [&bCalled](const ShaderReflection& reflection)
+    {
+        bCalled = true;
+        REQUIRE(!reflection.entryPoints.empty());
+        throw std::runtime_error("reflection rejected by the graph");
+    };
+    CHECK_THROWS_WITH(cache.LoadShader("validated.comp", source, reject),
+                      ContainsSubstring("reflection rejected by the graph"));
+    CHECK(bCalled);
+    CHECK(cache.GetModuleCount() == 0);
+    CHECK(cache.GetModuleCreateCount() == 0);
+
+    // Without a rejecting validator the same load creates and caches the module.
+    const std::optional<ShaderAssetKey> key = cache.LoadShader("validated.comp", source);
+    REQUIRE(key.has_value());
+    CHECK(cache.GetModuleCount() == 1);
+    CHECK(cache.GetModuleCreateCount() == 1);
+
+    // A hit returns before the validator runs, because the module already exists on this device.
+    bool bHitValidatorCalled = false;
+    const ShaderReflectionValidator accept = [&bHitValidatorCalled](const ShaderReflection&)
+    { bHitValidatorCalled = true; };
+    const std::optional<ShaderAssetKey> hit = cache.LoadShader("validated.comp", source, accept);
+    REQUIRE(hit.has_value());
+    CHECK(*hit == *key);
+    CHECK_FALSE(bHitValidatorCalled);
+    CHECK(cache.GetModuleCreateCount() == 1);
+}

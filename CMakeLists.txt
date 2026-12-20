@@ -532,6 +532,7 @@ add_executable(tests
     src/tests/RenderGraphLaneLayoutTest.cpp
     src/tests/RenderGraphNodeContextTest.cpp
     src/tests/RenderGraphNodeShapeTest.cpp
+    src/tests/RenderGraphShaderStageTests.cpp
     src/tests/RenderGraphTraceTest.cpp
     src/tests/ScopedMarkerMacroTest.cpp
     src/tests/TransientMemoryPlannerTest.cpp
@@ -559,6 +560,7 @@ add_executable(rg_tests
     src/tests/RenderGraphHeapBindingTests.cpp
     src/tests/RenderGraphHeapTests.cpp
     src/tests/RenderGraphImageSubresourceTests.cpp
+    src/tests/RenderGraphMeshPipelineTests.cpp
     src/tests/RenderGraphPipelineCacheTests.cpp
     src/tests/RenderGraphShaderCacheTests.cpp
     src/tests/RenderGraphStandaloneTests.cpp

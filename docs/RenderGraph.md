@@ -109,11 +109,13 @@ exactly the public headers, so `RenderGraph-api.md` is the surface rather than t
 **Internal headers (not API, not installed):**
 
 - `DependencyGraph.h`
+- `PipelineKey.h`
 - `RenderGraphBarrier.h`
 - `RenderGraphExecutor.h`
 - `RenderGraphTraceRecorder.h`
 - `ResourceUseResolver.h`
 - `ShaderAssetManager.h`
+- `ShaderStageLayout.h`
 - `TransientMemoryPlanner.h`
 - `TransientResources.h`
 <!-- public-surface:end -->
@@ -546,20 +548,51 @@ Nodes with no edges are still scheduled.
   must be in [0, 255], and a non-zero `stencil` requires a depth+stencil format. A node declares at
   most one depth/stencil attachment, and a combined depth+stencil attachment is recorded as both the
   depth and stencil attachment so the declared value clears both aspects.
-- **Pipelines and descriptors** — built from the declared shaders, PSO and resource uses; every
-  active `PSODesc` field is applied to the pipeline and keyed (see *Pipeline state*).
+- **Pipelines and descriptors** — built from the declared shaders, PSO and resource uses; a graphics
+  node's stage layout is derived from shader reflection (vertex + fragment, mesh + fragment, or task +
+  mesh + fragment), and every active `PSODesc` field is applied to the pipeline and keyed (see *Pipeline
+  state*).
 - **Queue scheduling** — see *Async compute* below.
 
 ## Pipeline state
 
-`PSODesc` is the graphics pipeline's full state, and every field it carries is applied when the
+`PSODesc` is the graphics pipeline's full state, and every active field it carries is applied when the
 pipeline is created. `BuildPSODescVulkanState` is the device-free conversion from a `PSODesc` to the
 Vulkan create-info structs (`PSODescVulkanState`), taking a `PSODescFeatureSupport` set that defaults
 to no optional features; `CreatePipelineFromPSODesc` and the graph call it, so a field the key records
 cannot silently stop reaching the pipeline. The graph fills the support set from the device's
-`IsDepthClampEnabled()`, `IsFillModeNonSolidEnabled()` and `IsSampleRateShadingEnabled()` queries. The
-state owns the arrays its create infos point into and is non-copyable and non-movable, so a create info
-cannot be copied away from that storage.
+`IsDepthClampEnabled()`, `IsFillModeNonSolidEnabled()`, `IsSampleRateShadingEnabled()`,
+`IsMeshShaderEnabled()` and `IsTaskShaderEnabled()` queries. The state owns the arrays its create
+infos point into and is non-copyable and non-movable, so a create info cannot be copied away from
+that storage.
+
+### Shader stage layouts
+
+A graphics node's shaders are not assigned stages by position in `shaderNames`. `AddNode()` reflects
+each loaded module's `main` entry point and derives one of three layouts: vertex + fragment, mesh +
+fragment, or task + mesh + fragment. Declaration order is not significant and the graph uses canonical
+order; a module without a `main` entry point, a duplicated stage, a vertex stage mixed with mesh, a
+missing fragment, a task stage without a mesh stage, or a stage a graphics pipeline cannot use is a
+named `AddNode()` error. `ValidateNodeShape()` remains the device-free, pre-load check: it accepts two
+or three graphics shader names, rejects ray-tracing shader names on graphics and compute nodes, and
+limits a ray-tracing node to `rtShaderNames`.
+
+A mesh pipeline has no vertex input or input assembly. `PSODesc::vertexType` and
+`PSODesc::inputAssembly` are ignored for it (and left out of its cache key); `CreatePipelineFromPSODesc`
+omits both create infos and `PipelineStateBuilder::Build` rejects a mesh pipeline that sets either.
+Dynamic viewport and scissor state are the only dynamic state the graph enables, and both are legal
+for mesh pipelines.
+
+Mesh stages require the `VK_EXT_mesh_shader` features. Requesting the extension in
+`VkRenderDevice::CreateDevice` enables `meshShader`; `taskShader` is optional and off by default (pass a
+`VkPhysicalDeviceMeshShaderFeaturesEXT` with `taskShader = VK_TRUE` to request it). The graph fills
+`PSODescFeatureSupport::meshShader` and `::taskShader` from the device's `IsMeshShaderEnabled()` and
+`IsTaskShaderEnabled()` queries, so a mesh node on a device without the feature is rejected by name;
+`AddNode()` performs the same check before creating a shader module, because `vkCreateShaderModule`
+would otherwise fail in the validation layer naming neither the node nor the feature. Direct callers
+pass the stage layout in the trailing `shaderStages` parameter of `BuildPSODescVulkanState` or
+`CreatePipelineFromPSODesc` (empty selects the legacy vertex + fragment layout);
+`PipelineStateBuilder::setShaderStages` is the stage-aware module setter.
 
 These input rules follow from values Vulkan does not accept as-is:
 
@@ -584,6 +617,10 @@ These input rules follow from values Vulkan does not accept as-is:
   `fillModeNonSolid` and `sampleRateShading`. `VkRenderDevice::CreateDevice` enables each that the
   physical device reports; on a device that did not enable one, `Build()` rejects a graphics node with
   shaders that declares it, naming the node, field and missing feature.
+- A mesh stage layout requires `VK_EXT_mesh_shader`'s `meshShader`, and a task stage also requires
+  `taskShader`. Requesting the extension enables `meshShader` with `taskShader` off by default. On a
+  device that did not enable the required feature, `Build()` (through `CreatePipelineFromPSODesc` and the
+  graph's `PSODescFeatureSupport`) names the node, stage and missing feature.
 
 Ray-tracing stages are narrower: `RayTracingPipelineBuilder` gives raygen, miss and callable stages a
 general group and closest-hit a triangles hit group. Every other stage, including any-hit and
@@ -593,14 +630,16 @@ form the multi-stage hit group any-hit or intersection stages need.
 ## Pipeline caching
 
 `Build()` compiles a `VkPipeline` for every graphics, compute and ray-tracing node. The cache key is the
-**full pipeline state** — every active `PSODesc` field (see *Pipeline state*), the shader SPIR-V content,
-the attachment formats, the specialization values and the queue type — as a byte string, not a hash of a
-subset. Two declarations that differ in anything the driver reads therefore get different pipelines;
-nothing descriptor- or layout-related is in the key, because the heap path passes
-`layout = VK_NULL_HANDLE` and binds no sets. Ray-tracing pipelines are cached the same way (#253). What
-stays per node is their shader binding table: the graph retains it, leaves it untouched when the shader
-group handles are unchanged, and drains an in-flight execution before rewriting a changed handle set
-(#307).
+**full pipeline state** — the shader stage layout, every active `PSODesc` field (see *Pipeline state*),
+the shader SPIR-V content, the attachment formats, the specialization values and the queue type — as a
+byte string, not a hash of a subset. The stage layout is part of the key so a missed stage cannot reuse a
+pipeline built for a different one; a mesh pipeline leaves its unused vertex input and input assembly
+fields out of the key, because it neither applies nor keys them. Two declarations that differ in anything
+the driver reads therefore get different pipelines; nothing descriptor- or layout-related is in the key,
+because the heap path passes `layout = VK_NULL_HANDLE` and binds no sets. Ray-tracing pipelines are
+cached the same way (#253). What stays per node is their shader binding table: the graph retains it,
+leaves it untouched when the shader group handles are unchanged, and drains an in-flight execution
+before rewriting a changed handle set (#307).
 
 Without any extra object a builder caches its own pipelines for as long as it lives, which is what the
 renderer's app relies on: it keeps one builder and calls `Build()` per frame. To share pipelines
@@ -677,8 +716,9 @@ process-local handles are not. The device must be idle while data is read, like 
 
 ## Shader sources
 
-A node names its shaders, and the graph loads each one during `AddNode()`. With no source configured it
-reads `shaders/<shaderName>.spv` from the process's working directory, which is what the renderer does.
+A node names its shaders, and the graph loads each one during `AddNode()` and derives the graphics stage
+layout from the reflected `main` entry points. With no source configured it reads
+`shaders/<shaderName>.spv` from the process's working directory, which is what the renderer does.
 A host that has no `.spv` files supplies a source instead, through
 `RenderGraphServices::shaderSource`:
 
@@ -760,7 +800,11 @@ rebuilt while the process is running is therefore a new entry instead of a stale
 module, and a builder that still refers to the old entry keeps it alive. A hit creates no module and runs
 no reflection; `ShaderCache::GetModuleCreateCount()` is the observable reuse. The cache owns the modules
 and must outlive every builder that uses it. `ShaderCache::LoadShader()` asks the shader source for the
-words to identify its content, since that is the only way to know whether it changed.
+words to identify its content, since that is the only way to know whether it changed. It also accepts an
+optional `ShaderReflectionValidator`, run after reflection and before the module is created; the graph
+uses it to reject a mesh or task shader on a device that did not enable the feature before
+`vkCreateShaderModule` could raise a validation error instead of the graph's named error. A cache hit
+returns before the validator runs, because the module already exists on that device.
 
 Both caches are independent: a builder may inject either, both, or neither. A `PipelineCache` caches the
 compiled result (keyed on shader content); a `ShaderCache` caches the loaded input.
@@ -852,6 +896,18 @@ A compute node can generate `VkDrawIndexedIndirectCommand`s and an atomic count 
 node then consumes with `vkCmdDrawIndexedIndirectCount`. See the renderer's
 `shaders/prepareDrawCmdBuffer.comp.slang` and its `[AsyncCompute]` test.
 
+The same hand-off drives mesh-shader geometry with `VkDrawMeshTasksIndirectCommandEXT`. The culling
+compute node declares the command array and the count buffer as `DRAW_COMMAND_BUFFER` with `WRITE`, which
+resolves to the compute stage and a shader store and binds them through the descriptor heap. The mesh
+node declares both buffers as `INDIRECT_BUFFER` with `READ`, which resolves to `DRAW_INDIRECT` and an
+indirect-command read without acquiring a heap descriptor, and its callback calls
+`VkExt::vkCmdDrawMeshTasksIndirectCountEXT` (or `VkExt::vkCmdDrawMeshTasksIndirectEXT`). The graph's
+barrier between the two nodes orders the compute shader's store before the draw command's read, so a
+count buffer written on the GPU needs no host readback. The mesh node declares no vertex or index buffer:
+a mesh pipeline has no vertex input stage, and a `VERTEX_BUFFER` or `INDEX_BUFFER` use on a mesh node is
+rejected by name. `RenderGraphMeshPipelineTests.cpp` in `rg_tests` exercises this path end to end,
+including the task + mesh + fragment variant when `taskShader` is enabled.
+
 ## Async compute
 
 Async execution is **opt-in per node**:
@@ -909,7 +965,10 @@ by `AddNode()` through `ValidateNodeShape()`; that function is also public, so a
 node declaration before it has a builder or device. `AddNode()` also checks each attachment use's image
 mip and layer counts against its declaration or an imported `IGraphImage`; `Build()` and `Execute()`
 repeat that check so a declaration changed after `AddNode`, or an imported image re-pointed between
-builds or executions, is rejected by name rather than reaching `vkCmdBeginRendering` (#404).
+builds or executions, is rejected by name rather than reaching `vkCmdBeginRendering` (#404). `AddNode()`
+loads the shaders, derives and validates the graphics stage layout from reflection, and rejects a mesh
+or task stage the device did not enable before any module is created; `Build()` also checks the stage
+layout against `PSODescFeatureSupport` while converting the pipeline state.
 
 | Message contains | Cause | Fix |
 | --- | --- | --- |
@@ -937,8 +996,22 @@ builds or executions, is rejected by name rather than reaching `vkCmdBeginRender
 | `` Node 'N' declares shader 'S', which could not be loaded `` | shader source | The provider returned no words for `S`. Check the `searchPath` of the `FileShaderSourceProvider`, or the name mapping of the host's provider. |
 | `` Node 'N' reads transient resource 'R' with nothing writing it first `` | lifetime | Add the writer, or declare the resource `Persistent`. |
 | `` Node 'N' … is a GPU node with no execute callback `` | shape | Give the node an `execute` callback. |
-| `` Graphics node 'N' declares K shader(s) `` / `` Compute node 'N' declares K shader(s) `` | shape | A graphics node takes vertex + fragment, a compute node exactly one. A node with no shader is allowed. |
+| `` Graphics node 'N' declares K shader(s) `` / `` Compute node 'N' declares K shader(s) `` | shape | A graphics node takes 2 shaders (vertex + fragment, or mesh + fragment) or 3 (task + mesh + fragment); a compute node takes exactly one. A node with no shader is allowed. |
+| `` ... rtShaderNames is only for RAY_TRACING nodes `` / `` ... use rtShaderNames for ray tracing stages `` | shape | Keep `shaderNames` for graphics and compute, and `rtShaderNames` for ray tracing. |
 | `` CPU node 'N' declares K shader(s) `` / `` COPY node 'N' declares K shader(s) `` | shape | A CPU or COPY node creates no pipeline; remove `shaderNames` and `rtShaderNames` (#375). |
+| `` shader 'S' declares no entry point named 'main' `` | stage layout | Graph graphics pipelines use the entry point `main`; rename the shader entry point or the shader. |
+| `` shader 'S' declares entry point 'main' for more than one stage `` | stage layout | Give each shader module one stage; use separate modules for task, mesh, vertex and fragment stages. |
+| `` Node 'N' declares the ... shader stage more than once `` | stage layout | Declare each graphics stage once: one vertex or task, one mesh, one fragment. |
+| `` Node 'N' mixes vertex and mesh shader stages `` | stage layout | Use either vertex + fragment or mesh + fragment (optionally task + mesh + fragment). |
+| `` Node 'N' declares a task shader stage without a mesh stage `` | stage layout | A task stage runs before a mesh stage; add the mesh shader or remove the task shader. |
+| `` Node 'N' declares no fragment shader stage `` | stage layout | A graphics pipeline needs a fragment shader stage. |
+| `` Node 'N' declares shader stage ..., which a graphics pipeline cannot use `` | stage layout | Use vertex, fragment, mesh or task; compute and ray-tracing stages belong on their own queue types. |
+| `` Node 'N': shader 'S' declares the mesh shader stage ... meshShader feature `` / `` ... task shader stage ... taskShader feature `` | device feature | Create the device with `VK_EXT_mesh_shader` (and request `taskShader` in `VkPhysicalDeviceMeshShaderFeaturesEXT` for a task stage), or remove the stage. |
+| `` Node 'N' uses a mesh shader stage, which requires the VK_EXT_mesh_shader meshShader feature `` / `` ... task shader stage ... taskShader feature `` | device feature | Create the device with the extension and requested feature, or remove the mesh/task stage. |
+| `` Node 'N' is a mesh pipeline and declares resource 'R' as VERTEX_BUFFER `` / `` INDEX_BUFFER `` | stage layout | A mesh pipeline has no vertex input stage; read geometry through `STORAGE_BUFFER` (or buffer device addresses) and remove the vertex/index buffer use. |
+| `CreatePipelineFromPSODesc expects one shader module per stage` | stage layout | Pass one module per entry in `shaderStages`, or leave `shaderStages` empty for the two-module vertex + fragment call. |
+| `PipelineStateBuilder::setShaderStages expects one shader module per stage` | stage layout | Pair each module with a stage bit; sizes must match. |
+| `PipelineStateBuilder::Build: a pipeline with a mesh shader stage has no vertex input or input assembly` | mesh pipeline | Omit `setVertexInput`/`setVertextInfo` and `setAssembly` for a mesh pipeline. |
 | `` Node 'N' attaches 'A' at WxH and 'B' at WxH `` | extent | One framebuffer needs one extent. |
 | `` Node 'N' attaches image 'R' as ROLE, but the image has K mip levels `` | attachment mips | For `COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`: the graph attaches the image's whole-image view, and dynamic rendering requires an attachment view to cover one mip level (`VUID-VkRenderingAttachmentInfo-imageView-12486`). Declare `mips = 1` for a graph-owned image or import a single-mip image; per-mip attachment views are M12b (#404). |
 | `` Node 'N' attaches image 'R' as ROLE, but the image has K array layers `` | attachment layers | For `COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`: the graph attaches the image's whole-image view while `VkRenderingInfo::layerCount` is 1, so only layer 0 would render while barriers cover every layer. Declare `layers = 1` for a graph-owned image or import a single-layer image; per-layer attachment views are M12b (#404). |
@@ -953,6 +1026,7 @@ builds or executions, is rejected by name rather than reaching `vkCmdBeginRender
 | `` Node 'N' sets PSODesc::rasterState.depthClamp = true, which requires the Vulkan depthClamp feature `` | device feature | Use a device that supports `depthClamp`, or set `depthClamp` false. |
 | `` Node 'N' sets PSODesc::rasterState.fillMode = FillMode::WIREFRAME, which requires the Vulkan fillModeNonSolid feature `` | device feature | Use a device that supports `fillModeNonSolid`, or use `FillMode::SOLID`. |
 | `` Node 'N' sets PSODesc::multisampleState.sampleShadingEnable = true, which requires the Vulkan sampleRateShading feature `` | device feature | Use a device that supports `sampleRateShading`, or disable sample shading. |
+| `` PSODesc uses a mesh shader stage ... `` / `` PSODesc uses a task shader stage ... `` | device feature | When calling `BuildPSODescVulkanState` or `CreatePipelineFromPSODesc` directly, set `PSODescFeatureSupport::meshShader` (and `::taskShader` for a task stage) to the device's enabled state. |
 | `MultisampleState::sampleCount value K is not a supported Vulkan sample count` | multisample | Use 1, 2, 4, 8, 16, 32 or 64. |
 | `MultisampleState::minSampleShading value ... must be finite and in [0, 1]` | multisample | Set `minSampleShading` to a finite value in [0, 1]. |
 | `StencilOpState operation value K is not one of the VkStencilOp enumerators` | stencil | Use a `VkStencilOp` value (0 through 7). |

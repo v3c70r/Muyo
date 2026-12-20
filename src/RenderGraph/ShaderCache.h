@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -16,6 +17,17 @@
 
 namespace Muyo::RenderGraph
 {
+/// A callback that validates a loaded shader's reflection before its module is created.
+///
+/// `ShaderCache::LoadShader` calls it on a miss after reflection and before `vkCreateShaderModule`. It is
+/// how the render graph rejects a shader whose stage requires a device feature that is not enabled: the
+/// module would otherwise fail in the validation layer instead of producing the graph's named error. A
+/// cache hit returns before the callback runs, because the module already exists on this device.
+/// @param reflection The reflection of the shader about to be created.
+/// @throws std::runtime_error if the shader is rejected; the exception propagates out of `LoadShader`,
+///         no module is created, and nothing is added to the cache.
+using ShaderReflectionValidator = std::function<void(const Muyo::ShaderReflection& reflection)>;
+
 /// A caller-owned cache of loaded shader modules and their reflection results, shared across builders.
 ///
 /// `RenderGraphBuilder` loads a shader from `RenderGraphServices::shaderSource` (by default
@@ -88,11 +100,15 @@ public:
     /// @param shaderName Shader name without the `.spv` suffix.
     /// @param source Provider of the shader's SPIR-V words. Must outlive the call; the words are
     ///        copied into the cache on a miss.
+    /// @param validator Optional callback run after reflection and before the module is created. Use it
+    ///        to reject a shader whose stage this device cannot enable; see `ShaderReflectionValidator`.
     /// @return The entry's key, or `std::nullopt` when the source has no words or the module cannot be
     ///         created.
-    /// @throws std::runtime_error when the source throws; the default file provider does so for a file
-    ///         that cannot be read.
-    std::optional<ShaderAssetKey> LoadShader(const std::string& shaderName, const IShaderSourceProvider& source);
+    /// @throws std::runtime_error when the source throws (the default file provider does so for a file
+    ///         that cannot be read), reflection fails, or `validator` rejects the shader; no module is
+    ///         created in any of those cases.
+    std::optional<ShaderAssetKey> LoadShader(const std::string& shaderName, const IShaderSourceProvider& source,
+                                             const ShaderReflectionValidator& validator = {});
 
     /// Looks a loaded shader up by its key.
     /// @param key Key returned by `LoadShader`.

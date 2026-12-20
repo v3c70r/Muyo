@@ -28,6 +28,7 @@
 #include "LibraryTestDevice.h"
 #include "PipelineStateBuilder.h"
 #include "TestShaderSources.h"
+#include "VkExtFuncsLoader.h"
 #include "VkMemoryAllocator.h"
 #include "VkRenderDevice.h"
 
@@ -247,13 +248,14 @@ TEST_CASE("VkRenderDevice: Initialize and Unintialize refuse to destroy a live i
     CHECK_THROWS_WITH(device.Unintialize(), ContainsSubstring("logical device exists"));
 }
 
-TEST_CASE("VkRenderDevice: a caller-supplied mesh-shader chain still reaches the stage filter", "[RenderDevice]")
+TEST_CASE("VkRenderDevice: requesting VK_EXT_mesh_shader enables meshShader and the stage filter sees it",
+          "[RenderDevice]")
 {
-    // #265. No built shader declares a mesh stage, but the feature is not dead in the device layer:
-    // `RecordEnabledStages` reads the caller's chain, so a host that builds its own mesh pipeline still
-    // gets the stage bits it asked for. This pins that half, because the branch would otherwise look
-    // deletable now that the engine no longer asks for it itself. A device without the extension skips
-    // with its reason; the claim is about the filter, not about this machine.
+    // #265, #397. Requesting VK_EXT_mesh_shader makes the device enable meshShader (the extension request
+    // is the baseline) and `RecordEnabledStages` records the mesh stage from the feature struct the device
+    // owns. A caller-supplied VkPhysicalDeviceMeshShaderFeaturesEXT asks for taskShader only; here it is
+    // left zeroed, so taskShader remains off and the task stage bit must not appear. A device without the
+    // extension skips with its reason; the claim is about the filter, not about this machine.
     VkRenderDevice device;
     DeviceLifetime lifetime{device};
     device.Initialize({GetValidationExtensionName()}, {GetValidationLayerName()});
@@ -283,16 +285,122 @@ TEST_CASE("VkRenderDevice: a caller-supplied mesh-shader chain still reaches the
     }
 
     VkPhysicalDeviceMeshShaderFeaturesEXT requestedMesh{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
-    requestedMesh.meshShader = VK_TRUE;
     device.CreateDevice({VK_EXT_MESH_SHADER_EXTENSION_NAME}, {}, nullptr, {&requestedMesh});
     LogTestDevice(device);
 
+    CHECK(device.IsMeshShaderSupported());
+    CHECK(device.IsMeshShaderEnabled());
+    CHECK_FALSE(device.IsTaskShaderEnabled());
+    CHECK(device.GetMeshShaderProperties().maxMeshOutputVertices > 0);
+    CHECK(device.GetMeshShaderProperties().maxMeshOutputPrimitives > 0);
+    // The mesh-task draw commands are device-level extension entry points: loading them is part of
+    // enabling the extension, and callers record them themselves.
+    CHECK(VkExt::vkCmdDrawMeshTasksEXT != nullptr);
+    CHECK(VkExt::vkCmdDrawMeshTasksIndirectEXT != nullptr);
+    CHECK(VkExt::vkCmdDrawMeshTasksIndirectCountEXT != nullptr);
     const VkPipelineStageFlags2 enabled = device.EnabledPipelineStages();
     CHECK((enabled & VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT) != 0);
-    // Only meshShader was set: taskShader stays off, so the task bit must not appear.
+    // Only meshShader is enabled: taskShader stays off, so the task bit must not appear.
     CHECK((enabled & VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT) == 0);
-    // The engine's own always-on bits are unaffected by a caller-supplied feature struct.
+    // The engine's own always-on bits are unaffected by the mesh feature struct.
     CHECK((enabled & VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT) != 0);
+
+    // Only meshShader and taskShader are supported from the struct; another field is rejected by name
+    // rather than silently left off the chain.
+    VkRenderDevice unsupportedFieldDevice;
+    DeviceLifetime unsupportedLifetime{unsupportedFieldDevice};
+    unsupportedFieldDevice.Initialize({GetValidationExtensionName()}, {GetValidationLayerName()});
+    unsupportedFieldDevice.InitializeDebugMessenger();
+    VkPhysicalDeviceMeshShaderFeaturesEXT withMultiview{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    withMultiview.meshShader = VK_TRUE;
+    withMultiview.multiviewMeshShader = VK_TRUE;
+    CHECK_THROWS_WITH(
+        unsupportedFieldDevice.CreateDevice({VK_EXT_MESH_SHADER_EXTENSION_NAME}, {}, nullptr, {&withMultiview}),
+        ContainsSubstring("only meshShader and taskShader are supported"));
+}
+
+TEST_CASE("VkRenderDevice: a caller-supplied mesh feature struct requests taskShader and is verified", "[RenderDevice]")
+{
+    // #397. taskShader is off by default and optional. A caller asks for it by passing a
+    // VkPhysicalDeviceMeshShaderFeaturesEXT with taskShader = VK_TRUE; the device verifies the feature
+    // and owns the struct it chains. A device without taskShader skips, and a device without the
+    // extension skips before reaching this path.
+    VkRenderDevice device;
+    DeviceLifetime lifetime{device};
+    device.Initialize({GetValidationExtensionName()}, {GetValidationLayerName()});
+    device.InitializeDebugMessenger();
+
+    const VkPhysicalDevice physicalDevice = device.GetPhysicalDevice();
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(physicalDevice, &properties);
+    uint32_t nExtensionCount = 0;
+    VK_ASSERT(vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &nExtensionCount, nullptr));
+    std::vector<VkExtensionProperties> extensions(nExtensionCount);
+    VK_ASSERT(vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &nExtensionCount, extensions.data()));
+    if (!HasDeviceExtension(extensions, VK_EXT_MESH_SHADER_EXTENSION_NAME))
+    {
+        SkipCapabilityCase(std::string("this device (") + properties.deviceName + ") does not expose " +
+                           VK_EXT_MESH_SHADER_EXTENSION_NAME + "; taskShader cannot be requested");
+    }
+
+    VkPhysicalDeviceMeshShaderFeaturesEXT supportedMesh{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    supported.pNext = &supportedMesh;
+    vkGetPhysicalDeviceFeatures2(physicalDevice, &supported);
+    if (supportedMesh.taskShader != VK_TRUE || supportedMesh.meshShader != VK_TRUE)
+    {
+        SkipCapabilityCase(std::string("this device (") + properties.deviceName +
+                           ") does not report both meshShader and taskShader");
+    }
+
+    VkPhysicalDeviceMeshShaderFeaturesEXT requestedMesh{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    requestedMesh.taskShader = VK_TRUE;
+    device.CreateDevice({VK_EXT_MESH_SHADER_EXTENSION_NAME}, {}, nullptr, {&requestedMesh});
+    LogTestDevice(device);
+
+    CHECK(device.IsMeshShaderEnabled());
+    CHECK(device.IsTaskShaderEnabled());
+    const VkPipelineStageFlags2 enabled = device.EnabledPipelineStages();
+    CHECK((enabled & VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT) != 0);
+    CHECK((enabled & VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT) != 0);
+}
+
+TEST_CASE(
+    "VkRenderDevice: mesh support is reported before the extension is requested and a feature struct "
+    "without the extension is rejected",
+    "[RenderDevice]")
+{
+    // Capability answers are queries, not promises: an unrequested device reports mesh support from the
+    // physical device but has not enabled it. Passing the mesh feature struct without requesting the
+    // extension is a caller error named before vkCreateDevice, rather than a half-enabled path.
+    VkRenderDevice device;
+    DeviceLifetime lifetime{device};
+    device.Initialize({GetValidationExtensionName()}, {GetValidationLayerName()});
+    device.InitializeDebugMessenger();
+
+    const VkPhysicalDevice physicalDevice = device.GetPhysicalDevice();
+    uint32_t nExtensionCount = 0;
+    VK_ASSERT(vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &nExtensionCount, nullptr));
+    std::vector<VkExtensionProperties> extensions(nExtensionCount);
+    VK_ASSERT(vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &nExtensionCount, extensions.data()));
+    const bool bMeshExtension = HasDeviceExtension(extensions, VK_EXT_MESH_SHADER_EXTENSION_NAME);
+    VkPhysicalDeviceMeshShaderFeaturesEXT supportedMesh{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    supported.pNext = &supportedMesh;
+    vkGetPhysicalDeviceFeatures2(physicalDevice, &supported);
+    const bool bMeshFeature = bMeshExtension && supportedMesh.meshShader == VK_TRUE;
+
+    VkPhysicalDeviceMeshShaderFeaturesEXT requestedMesh{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    requestedMesh.meshShader = VK_TRUE;
+    CHECK_THROWS_WITH(device.CreateDevice({}, {}, nullptr, {&requestedMesh}),
+                      ContainsSubstring("VK_EXT_mesh_shader") && ContainsSubstring("was not requested"));
+
+    // The failed CreateDevice left the device uncreated and the query still answers from the physical device.
+    CHECK(device.IsMeshShaderSupported() == bMeshFeature);
+    CHECK_FALSE(device.IsMeshShaderEnabled());
+    CHECK_FALSE(device.IsTaskShaderEnabled());
+    if (!bMeshFeature) CHECK(device.GetMeshShaderProperties().maxMeshOutputVertices == 0);
+    INFO("extension exposed: " << bMeshExtension << ", meshShader supported: " << bMeshFeature);
 }
 
 TEST_CASE("VkRenderDevice: the cooperative-matrix query agrees with the device", "[RenderDevice]")
