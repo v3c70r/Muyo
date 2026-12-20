@@ -43,6 +43,22 @@ struct CompiledRenderGraphNode
     VkSampleCountFlagBits attachmentSampleCount = VK_SAMPLE_COUNT_1_BIT;
     /// True when the node opted into the dedicated async compute queue.
     bool async = false;
+    /// True when the node's graphics pipeline enables `VK_DYNAMIC_STATE_DEPTH_BIAS`; `BeginRendering` sets
+    /// the declared depth-bias factors with `vkCmdSetDepthBias` before the node's work. False for a node
+    /// without a graphics pipeline, whose `PSODesc` is a no-op.
+    bool dynamicDepthBias = false;
+    /// Constant depth-bias factor `BeginRendering` sets when `dynamicDepthBias` is true.
+    float depthBiasConstant = 0.0F;
+    /// Depth-bias clamp `BeginRendering` sets when `dynamicDepthBias` is true.
+    float depthBiasClamp = 0.0F;
+    /// Slope depth-bias factor `BeginRendering` sets when `dynamicDepthBias` is true.
+    float depthBiasSlope = 0.0F;
+    /// True when the node's graphics pipeline enables `VK_DYNAMIC_STATE_BLEND_CONSTANTS`; `BeginRendering`
+    /// sets the four declared blend constants with `vkCmdSetBlendConstants` before the node's work. False for
+    /// a node without a graphics pipeline, whose `PSODesc` is a no-op.
+    bool dynamicBlendConstants = false;
+    /// Blend constants `BeginRendering` sets when `dynamicBlendConstants` is true.
+    std::array<float, 4> blendConstants{};
 
     /// Compiled pipeline, or `VK_NULL_HANDLE` for CPU nodes. Every graph pipeline is created with
     /// `VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT` and `layout = VK_NULL_HANDLE` (B1b).

@@ -1643,9 +1643,17 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     m_bDepthClampEnabled = supported2.features.depthClamp == VK_TRUE;
     m_bFillModeNonSolidEnabled = supported2.features.fillModeNonSolid == VK_TRUE;
     m_bSampleRateShadingEnabled = supported2.features.sampleRateShading == VK_TRUE;
+    m_bIndependentBlendEnabled = supported2.features.independentBlend == VK_TRUE;
+    m_bLogicOpEnabled = supported2.features.logicOp == VK_TRUE;
+    m_bDualSrcBlendEnabled = supported2.features.dualSrcBlend == VK_TRUE;
+    m_bDepthBiasClampEnabled = supported2.features.depthBiasClamp == VK_TRUE;
     features2.features.depthClamp = supported2.features.depthClamp;
     features2.features.fillModeNonSolid = supported2.features.fillModeNonSolid;
     features2.features.sampleRateShading = supported2.features.sampleRateShading;
+    features2.features.independentBlend = supported2.features.independentBlend;
+    features2.features.logicOp = supported2.features.logicOp;
+    features2.features.dualSrcBlend = supported2.features.dualSrcBlend;
+    features2.features.depthBiasClamp = supported2.features.depthBiasClamp;
 
     // Optional rasterization features and the core 1.2 depth/stencil resolve properties, on one line after the
     // optional features have been recorded: a depth/stencil resolve declaration is accepted or rejected by name
@@ -1655,6 +1663,10 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
               << ": optional raster: depthClamp=" << (IsDepthClampEnabled() ? "on" : "off")
               << ", fillModeNonSolid=" << (IsFillModeNonSolidEnabled() ? "on" : "off")
               << ", sampleRateShading=" << (IsSampleRateShadingEnabled() ? "on" : "off")
+              << ", independentBlend=" << (IsIndependentBlendEnabled() ? "on" : "off")
+              << ", logicOp=" << (IsLogicOpEnabled() ? "on" : "off")
+              << ", dualSrcBlend=" << (IsDualSrcBlendEnabled() ? "on" : "off")
+              << ", depthBiasClamp=" << (IsDepthBiasClampEnabled() ? "on" : "off")
               << "; depth/stencil resolve: depthModes=0x" << std::hex
               << static_cast<uint32_t>(m_depthStencilResolveProperties.supportedDepthResolveModes) << " stencilModes=0x"
               << static_cast<uint32_t>(m_depthStencilResolveProperties.supportedStencilResolveModes) << std::dec
@@ -1915,6 +1927,10 @@ void VkRenderDevice::DestroyDevice()
     m_bDepthClampEnabled = false;
     m_bFillModeNonSolidEnabled = false;
     m_bSampleRateShadingEnabled = false;
+    m_bIndependentBlendEnabled = false;
+    m_bLogicOpEnabled = false;
+    m_bDualSrcBlendEnabled = false;
+    m_bDepthBiasClampEnabled = false;
     // Supported stays recorded (the physical device did not change); the logical device's enabled state
     // does not outlive it. A later CreateDevice resets the whole array before querying again.
     for (FeatureTierStatus& status : m_featureTiers) status.bEnabled = false;

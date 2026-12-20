@@ -1477,7 +1477,9 @@ std::string MakePipelineKey(QueueType queueType, const std::vector<std::uint64_t
     AppendPipelineKey(key, static_cast<uint8_t>(pso.rasterState.depthClamp));
     AppendPipelineKey(key, static_cast<uint8_t>(pso.rasterState.depthBias));
     AppendPipelineKey(key, pso.rasterState.depthBiasConstant);
+    AppendPipelineKey(key, pso.rasterState.depthBiasClamp);
     AppendPipelineKey(key, pso.rasterState.depthBiasSlope);
+    AppendPipelineKey(key, static_cast<uint8_t>(pso.rasterState.dynamicDepthBias));
     AppendPipelineKey(key, static_cast<uint8_t>(pso.depthStencilState.depthTestEnable));
     AppendPipelineKey(key, static_cast<uint8_t>(pso.depthStencilState.depthWriteEnable));
     AppendPipelineKey(key, static_cast<uint32_t>(pso.depthStencilState.depthCompare));
@@ -1508,6 +1510,11 @@ std::string MakePipelineKey(QueueType queueType, const std::vector<std::uint64_t
         AppendPipelineKey(key, static_cast<uint32_t>(attachment.alphaOp));
         AppendPipelineKey(key, attachment.colorWriteMask);
     }
+    AppendPipelineKey(key, static_cast<uint8_t>(pso.blendState.independentBlendEnable));
+    for (const float blendConstant : pso.blendState.blendConstants) AppendPipelineKey(key, blendConstant);
+    AppendPipelineKey(key, static_cast<uint8_t>(pso.blendState.logicOpEnable));
+    AppendPipelineKey(key, static_cast<uint32_t>(pso.blendState.logicOp));
+    AppendPipelineKey(key, static_cast<uint8_t>(pso.blendState.dynamicBlendConstants));
     AppendPipelineKey(key, pso.multisampleState.sampleCount);
     AppendPipelineKey(key, static_cast<uint8_t>(pso.multisampleState.sampleShadingEnable));
     AppendPipelineKey(key, pso.multisampleState.minSampleShading);
@@ -2191,6 +2198,17 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
     result.attachmentSampleCount =
         CommonAttachmentSampleCount(rgn.name, result.resourceUses).value_or(VK_SAMPLE_COUNT_1_BIT);
     result.async = rgn.async;
+    // Dynamic depth bias and blend constants are set at BeginRendering from the declaration, but only for
+    // a graphics node that actually builds a pipeline: a shaderless graphics node's PSODesc is a no-op.
+    if (rgn.queueType == QueueType::GRAPHICS && !rgn.graphicsStages.empty())
+    {
+        result.dynamicDepthBias = rgn.psoDesc.rasterState.dynamicDepthBias;
+        result.depthBiasConstant = rgn.psoDesc.rasterState.depthBiasConstant;
+        result.depthBiasClamp = rgn.psoDesc.rasterState.depthBiasClamp;
+        result.depthBiasSlope = rgn.psoDesc.rasterState.depthBiasSlope;
+        result.dynamicBlendConstants = rgn.psoDesc.blendState.dynamicBlendConstants;
+        result.blendConstants = rgn.psoDesc.blendState.blendConstants;
+    }
     result.queueType = rgn.queueType;
     result.isRayTracing = (rgn.queueType == QueueType::RAY_TRACING);
     result.bindingPoint = (rgn.queueType == QueueType::COMPUTE)       ? VK_PIPELINE_BIND_POINT_COMPUTE
@@ -2269,6 +2287,10 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
             .depthClamp = m_services.device->IsDepthClampEnabled(),
             .fillModeNonSolid = m_services.device->IsFillModeNonSolidEnabled(),
             .sampleRateShading = m_services.device->IsSampleRateShadingEnabled(),
+            .independentBlend = m_services.device->IsIndependentBlendEnabled(),
+            .logicOp = m_services.device->IsLogicOpEnabled(),
+            .dualSrcBlend = m_services.device->IsDualSrcBlendEnabled(),
+            .depthBiasClamp = m_services.device->IsDepthBiasClampEnabled(),
             .meshShader = m_services.device->IsMeshShaderEnabled(),
             .taskShader = m_services.device->IsTaskShaderEnabled(),
         };
@@ -5156,6 +5178,18 @@ bool RenderGraphBuilder::Impl::BeginRendering(VkCommandBuffer cmdBuf, const Comp
     VkRect2D scissor = {{0, 0}, renderArea};
     vkCmdSetViewport(cmdBuf, 0, 1, &viewport);
     vkCmdSetScissor(cmdBuf, 0, 1, &scissor);
+
+    // Dynamic depth bias and blend constants belong to the node declaration: the graph sets the declared
+    // values here, before the node's work, and a node callback may override them with the matching
+    // vkCmdSet* call before its draws. Pipelines that did not enable the dynamic state ignore these calls.
+    if (rgn.dynamicDepthBias)
+    {
+        vkCmdSetDepthBias(cmdBuf, rgn.depthBiasConstant, rgn.depthBiasClamp, rgn.depthBiasSlope);
+    }
+    if (rgn.dynamicBlendConstants)
+    {
+        vkCmdSetBlendConstants(cmdBuf, rgn.blendConstants.data());
+    }
 
     return true;
 }

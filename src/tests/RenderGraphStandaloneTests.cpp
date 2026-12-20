@@ -602,10 +602,17 @@ TEST_CASE("RenderGraph standalone: optional rasterization features report what t
     vkGetPhysicalDeviceFeatures2(fixture.device.GetPhysicalDevice(), &supported);
     INFO("supported: depthClamp=" << supported.features.depthClamp
                                   << ", fillModeNonSolid=" << supported.features.fillModeNonSolid
-                                  << ", sampleRateShading=" << supported.features.sampleRateShading);
+                                  << ", sampleRateShading=" << supported.features.sampleRateShading
+                                  << ", independentBlend=" << supported.features.independentBlend << ", logicOp="
+                                  << supported.features.logicOp << ", dualSrcBlend=" << supported.features.dualSrcBlend
+                                  << ", depthBiasClamp=" << supported.features.depthBiasClamp);
     CHECK(fixture.device.IsDepthClampEnabled() == (supported.features.depthClamp == VK_TRUE));
     CHECK(fixture.device.IsFillModeNonSolidEnabled() == (supported.features.fillModeNonSolid == VK_TRUE));
     CHECK(fixture.device.IsSampleRateShadingEnabled() == (supported.features.sampleRateShading == VK_TRUE));
+    CHECK(fixture.device.IsIndependentBlendEnabled() == (supported.features.independentBlend == VK_TRUE));
+    CHECK(fixture.device.IsLogicOpEnabled() == (supported.features.logicOp == VK_TRUE));
+    CHECK(fixture.device.IsDualSrcBlendEnabled() == (supported.features.dualSrcBlend == VK_TRUE));
+    CHECK(fixture.device.IsDepthBiasClampEnabled() == (supported.features.depthBiasClamp == VK_TRUE));
 }
 
 TEST_CASE("RenderGraph standalone: an aliased transient waits for the previous slot occupant",

@@ -43,6 +43,14 @@ following while the library and its consumers evolve:
   and requires a graphics pipeline's sample count to match its attachments. Alpha-to-coverage is exposed
   through `PSODesc::multisampleState.alphaToCoverageEnable`. See *Multisampling and resolves* below; sample
   masks, sample locations and depth bounds remain M13c (#405).
+- **Complete blend state and dynamic depth bias (M13a, #405).** `PSODesc` carries every core blend factor and
+  blend operation, per-attachment state for independent blending (`independentBlendEnable`), blend constants,
+  logic-op enable and operation, a float depth-bias constant and `depthBiasClamp`. `RasterState::dynamicDepthBias`
+  and `BlendState::dynamicBlendConstants` hand ownership of those two states to the graph at `BeginRendering` (a
+  node callback may override them before its draws). The device enables and reports `independentBlend`, `logicOp`,
+  `dualSrcBlend` and `depthBiasClamp`, and the graph rejects a declaration that needs a disabled feature by name.
+  Generic vertex input and the configurable dynamic-state list remain M13b; depth bounds, sample mask and sample
+  locations remain M13c (#405).
 - **CPU nodes are producers.** They run host-side before any GPU segment is submitted, so they may
   only feed data into the graph; a GPU-to-CPU dependency is rejected. A CPU node creates no pipeline, so it
   must not declare shaders, and neither may a `COPY` node.
@@ -770,6 +778,9 @@ Nodes with no edges are still scheduled.
   attachments (`VUID-vkCmdDraw-multisampledRenderToSingleSampled-07285`, `-07286` and `-07287`); `Build()`
   reports a mismatch naming the node, the attachments and the pipeline sample count. Alpha-to-coverage is
   applied from `PSODesc::multisampleState.alphaToCoverageEnable` and keyed.
+  `PSODesc::rasterState.dynamicDepthBias` and `PSODesc::blendState.dynamicBlendConstants` make the graph set
+  the declared depth-bias factors and blend constants at `BeginRendering`; either way the declaration is
+  keyed.
 - **Queue scheduling** — see *Async compute* below.
 
 ## Pipeline state
@@ -780,12 +791,27 @@ Vulkan create-info structs (`PSODescVulkanState`), taking a `PSODescFeatureSuppo
 to no optional features; `CreatePipelineFromPSODesc` and the graph call it, so a field the key records
 cannot silently stop reaching the pipeline. The graph fills the support set from the device's
 `IsDepthClampEnabled()`, `IsFillModeNonSolidEnabled()`, `IsSampleRateShadingEnabled()`,
-`IsMeshShaderEnabled()` and `IsTaskShaderEnabled()` queries. Alpha-to-coverage needs no feature query:
+`IsIndependentBlendEnabled()`, `IsLogicOpEnabled()`, `IsDualSrcBlendEnabled()`,
+`IsDepthBiasClampEnabled()`, `IsMeshShaderEnabled()` and `IsTaskShaderEnabled()` queries. Alpha-to-coverage needs no feature query:
 Vulkan 1.0 has no `alphaToCoverage` member in `VkPhysicalDeviceFeatures` (it carries `alphaToOne`;
 `alphaToCoverageEnable` is a plain `VkPipelineMultisampleStateCreateInfo` field), so
 `PSODesc::multisampleState.alphaToCoverageEnable` is applied unconditionally and keyed. The state owns the
 arrays its create infos point into and is non-copyable and non-movable, so a create info cannot be copied
 away from that storage.
+
+**Dynamic-state ownership.** Viewport and scissor are always dynamic, and the graph sets them at
+`BeginRendering`. Depth bias and blend constants can be made dynamic per declaration:
+`rasterState.dynamicDepthBias` adds `VK_DYNAMIC_STATE_DEPTH_BIAS` to the pipeline and
+`blendState.dynamicBlendConstants` adds `VK_DYNAMIC_STATE_BLEND_CONSTANTS`. For either, the graph sets the
+declared value at `BeginRendering` (`vkCmdSetDepthBias` / `vkCmdSetBlendConstants`), so a node that does
+nothing in its callback already draws with its declaration; a node callback may override the value with the
+matching `vkCmdSet*` call before its draws. The bias *enable* (`rasterState.depthBias`) stays static in the
+pipeline. With the flag off the value is static in the pipeline and no `vkCmdSet*` is needed; a direct caller
+of `CreatePipelineFromPSODesc` that sets one of the flags owns the matching `vkCmdSet*` call before drawing,
+because enabling the dynamic state makes Vulkan ignore the static field
+(`VUID-vkCmdDraw-None-07834` / `VUID-vkCmdDraw-None-07835`). The pipeline key records the declared value even
+when the state is dynamic, so changing one declared value still creates a new pipeline; a callback override
+does not change the key.
 
 ### Shader stage layouts
 
@@ -801,8 +827,9 @@ limits a ray-tracing node to `rtShaderNames`.
 A mesh pipeline has no vertex input or input assembly. `PSODesc::vertexType` and
 `PSODesc::inputAssembly` are ignored for it (and left out of its cache key); `CreatePipelineFromPSODesc`
 omits both create infos and `PipelineStateBuilder::Build` rejects a mesh pipeline that sets either.
-Dynamic viewport and scissor state are the only dynamic state the graph enables, and both are legal
-for mesh pipelines.
+Dynamic viewport and scissor state are always enabled for a mesh pipeline, and the optional depth-bias and
+blend-constant states are legal for it too; a mesh pipeline enables only the dynamic state its declaration
+asks for.
 
 Mesh stages require the `VK_EXT_mesh_shader` features. Requesting the extension in
 `VkRenderDevice::CreateDevice` enables `meshShader`; `taskShader` is optional and off by default (pass a
@@ -832,15 +859,47 @@ These input rules follow from values Vulkan does not accept as-is:
   (`VUID-VkGraphicsPipelineCreateInfo-renderPass-06055`). A graphics node with no shaders is a no-op: it
   builds no pipeline, so neither check applies to it. Entries of `blendState.attachments` at or beyond
   `attachmentCount` are ignored.
+- The blend enums cover every core `VkBlendFactor`, `VkBlendOp` and `VkLogicOp`; a value outside its enum
+  throws `std::invalid_argument` naming the type and value (prefixed with the node). The four
+  `SRC1_*` (`BlendFactor::SRC1_COLOR`, `ONE_MINUS_SRC1_COLOR`, `SRC1_ALPHA`, `ONE_MINUS_SRC1_ALPHA`)
+  factors require the device's `dualSrcBlend` feature; a used attachment entry that names one is rejected by
+  name (`VUID-VkPipelineColorBlendAttachmentState-srcColorBlendFactor-00608` and its siblings). Entries at
+  or beyond `attachmentCount` are ignored for this check too.
+- `blendState.independentBlendEnable` declares that the used per-attachment states differ. When it is
+  false they must be identical (`VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605`), and a
+  declaration whose used entries differ is rejected at `Build()` naming the node, the differing entry and
+  the VUID. When it is true the device's `independentBlend` feature is required. Entries at or beyond
+  `attachmentCount` are ignored when comparing.
+- `blendState.blendConstants` reach `VkPipelineColorBlendStateCreateInfo::blendConstants` (or
+  `vkCmdSetBlendConstants` at `BeginRendering` when `dynamicBlendConstants` is true). A blend equation whose
+  active attachment uses a `CONSTANT_*` factor needs the constant set before the draw when the dynamic state
+  is enabled (`VUID-vkCmdDraw-None-07835`); the graph does that for `dynamicBlendConstants`, and a direct
+  caller of `CreatePipelineFromPSODesc` must do it itself.
+- `blendState.logicOpEnable` applies `blendState.logicOp` to the active colour attachments and requires the
+  device's `logicOp` feature (`VUID-VkPipelineColorBlendStateCreateInfo-logicOpEnable-00606`). The
+  operation must be a valid `LogicOp` (`VUID-VkPipelineColorBlendStateCreateInfo-logicOpEnable-00607`); it
+  is validated and keyed even when logic operations are disabled, which Vulkan ignores it for. When logic
+  operations are enabled, they replace blending for the active attachments.
+- `rasterState.depthBiasConstant` is a `float`, `rasterState.depthBiasClamp` is exposed and
+  `rasterState.depthBiasSlope` is applied as before. A non-zero `depthBiasClamp` requires the device's
+  `depthBiasClamp` feature (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-00754`; with
+  `dynamicDepthBias` the graph calls `vkCmdSetDepthBias`, where `VUID-vkCmdSetDepthBias-depthBiasClamp-00790`
+  applies). The clamp is a signed bound: positive bounds positive bias, negative bounds negative bias.
+  `rasterState.dynamicDepthBias` enables `VK_DYNAMIC_STATE_DEPTH_BIAS` and makes the graph set the three
+  factors at `BeginRendering`; a direct caller must call `vkCmdSetDepthBias` itself before drawing
+  (`VUID-vkCmdDraw-None-07834`).
 - `depthStencilState.stencilEnable` applies the front and back `StencilOpState` entries, including
   their stencil operations, compare operation, `compareMask`, `writeMask` and `reference`. The
   stencil operations are validated when converted; a value that is not a `VkStencilOp` enumerator
   throws `std::invalid_argument`.
-- `rasterState.depthClamp`, `rasterState.fillMode = FillMode::WIREFRAME` and
-  `multisampleState.sampleShadingEnable` require the optional device features `depthClamp`,
-  `fillModeNonSolid` and `sampleRateShading`. `VkRenderDevice::CreateDevice` enables each that the
-  physical device reports; on a device that did not enable one, `Build()` rejects a graphics node with
-  shaders that declares it, naming the node, field and missing feature.
+- `rasterState.depthClamp`, `rasterState.fillMode = FillMode::WIREFRAME`,
+  `multisampleState.sampleShadingEnable`, `blendState.independentBlendEnable`,
+  `blendState.logicOpEnable`, a `SRC1_*` blend factor and a non-zero `rasterState.depthBiasClamp` require the
+  optional device features `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`,
+  `logicOp`, `dualSrcBlend` and `depthBiasClamp`. `VkRenderDevice::CreateDevice` enables each that the
+  physical device reports and exposes it through its `Is*Enabled()` queries; on a device that did not
+  enable one, `Build()` rejects a graphics node with shaders that declares it, naming the node, field and
+  missing feature.
 - A mesh stage layout requires `VK_EXT_mesh_shader`'s `meshShader`, and a task stage also requires
   `taskShader`. Requesting the extension enables `meshShader` with `taskShader` off by default. On a
   device that did not enable the required feature, `Build()` (through `CreatePipelineFromPSODesc` and the
@@ -850,6 +909,72 @@ Ray-tracing stages are narrower: `RayTracingPipelineBuilder` gives raygen, miss 
 general group and closest-hit a triangles hit group. Every other stage, including any-hit and
 intersection, is rejected with `std::runtime_error` naming it: this one-stage-per-call builder cannot
 form the multi-stage hit group any-hit or intersection stages need.
+
+### Blend state and dynamic depth bias
+
+A graphics node declares its blend state per attachment and the shared state around it:
+
+- `blendState.attachments[i]` carries `blendEnable`, the six blend factors/operations and `colorWriteMask`.
+  Different attachments may use different states only with `independentBlendEnable = true`, which requires
+  the device's `independentBlend` feature.
+- `blendState.blendConstants` are the four RGBA constants used by the `CONSTANT_*` and
+  `ONE_MINUS_CONSTANT_*` factors. `blendState.logicOpEnable` and `blendState.logicOp` select a logic
+  operation instead of blending; the device's `logicOp` feature is required.
+- `rasterState.depthBias`, `depthBiasConstant` (a float), `depthBiasClamp`, `depthBiasSlope` and
+  `dynamicDepthBias` control the depth bias. A `SRC1_*` blend factor requires `dualSrcBlend`, and a non-zero
+  `depthBiasClamp` requires `depthBiasClamp`.
+
+<!-- example: blend_composite.cpp -->
+```cpp
+#include <vulkan/vulkan.h>
+#include "RenderGraph/RenderGraphBuilder.h"
+
+// A transparent/composite node: two colour attachments with different blend states (independent
+// blending), blend constants supplied dynamically at BeginRendering, and dynamic depth bias for a
+// coplanar overlay. A callback may override either dynamic state before its own draws.
+Muyo::RenderGraph::RenderGraphNodeCreateInfo TransparentCompositeNode()
+{
+    Muyo::RenderGraph::RenderGraphNodeCreateInfo node;
+    node.nodeName = "TransparentComposite";
+    node.queueType = Muyo::RenderGraph::QueueType::GRAPHICS;
+    node.shaderNames = {"composite.vert", "composite.frag"};
+
+    node.psoDesc.rasterState.depthBias = true;
+    node.psoDesc.rasterState.depthBiasConstant = -1.0F;
+    node.psoDesc.rasterState.depthBiasClamp = -0.01F;  // bounds negative bias; 0 means no clamp
+    node.psoDesc.rasterState.dynamicDepthBias = true;
+
+    node.psoDesc.blendState.attachmentCount = 2;
+    node.psoDesc.blendState.independentBlendEnable = true;
+    node.psoDesc.blendState.blendConstants = {0.25F, 0.5F, 0.75F, 1.0F};
+    node.psoDesc.blendState.dynamicBlendConstants = true;
+    node.psoDesc.blendState.attachments[0] = Muyo::RenderGraph::ColorBlendAttachment{
+        .blendEnable = true,
+        .srcColor = Muyo::RenderGraph::BlendFactor::CONSTANT_ALPHA,
+        .dstColor = Muyo::RenderGraph::BlendFactor::ONE_MINUS_CONSTANT_ALPHA,
+        .colorOp = Muyo::RenderGraph::BlendOp::ADD,
+        .srcAlpha = Muyo::RenderGraph::BlendFactor::ONE,
+        .dstAlpha = Muyo::RenderGraph::BlendFactor::ONE_MINUS_SRC_ALPHA,
+        .alphaOp = Muyo::RenderGraph::BlendOp::ADD};
+    node.psoDesc.blendState.attachments[1] = Muyo::RenderGraph::ColorBlendAttachment{
+        .blendEnable = true,
+        .srcColor = Muyo::RenderGraph::BlendFactor::ONE,
+        .dstColor = Muyo::RenderGraph::BlendFactor::ONE_MINUS_SRC_ALPHA,
+        .colorOp = Muyo::RenderGraph::BlendOp::ADD,
+        .srcAlpha = Muyo::RenderGraph::BlendFactor::ONE,
+        .dstAlpha = Muyo::RenderGraph::BlendFactor::ONE_MINUS_SRC_ALPHA,
+        .alphaOp = Muyo::RenderGraph::BlendOp::ADD};
+    node.execute = [](Muyo::RenderGraph::RenderGraphNodeContext&) {};
+    return node;
+}
+```
+
+The example is declaration-only: it needs the `independentBlend` and `depthBiasClamp` features, which
+`VkRenderDevice::CreateDevice` enables when the device reports them and the graph's feature check rejects by
+name otherwise. The two dynamic states are set by the graph at `BeginRendering` from the values above; a
+callback that wants different values per draw calls `vkCmdSetDepthBias` or `vkCmdSetBlendConstants` after
+`BeginRendering` and before its draw. A logic-op node uses `logicOpEnable = true` with `logicOp` instead of
+blend equations.
 
 ### Multisampling and resolves
 
@@ -984,8 +1109,12 @@ colour device case samples the resolved target from the dedicated compute queue 
 the shader SPIR-V content, the attachment formats, the specialization values and the queue type — as a
 byte string, not a hash of a subset. The stage layout is part of the key so a missed stage cannot reuse a
 pipeline built for a different one; a mesh pipeline leaves its unused vertex input and input assembly
-fields out of the key, because it neither applies nor keys them. Two declarations that differ in anything
-the driver reads therefore get different pipelines; nothing descriptor- or layout-related is in the key,
+fields out of the key, because it neither applies nor keys them. The blend state (every per-attachment
+factor, operation and write mask, the constants, logic-op enable/op, `independentBlendEnable` and
+`dynamicBlendConstants`) and the depth-bias enable, float constant, clamp, slope and `dynamicDepthBias`
+are all keyed, including a declared value whose state the declaration makes dynamic; an attachment entry at
+or beyond `attachmentCount` is not. Two declarations that differ in anything the driver reads therefore
+get different pipelines; nothing descriptor- or layout-related is in the key,
 because the heap path passes `layout = VK_NULL_HANDLE` and binds no sets. Ray-tracing pipelines are
 cached the same way (#253). What stays per node is their shader binding table: the graph retains it,
 leaves it untouched when the shader group handles are unchanged, and drains an in-flight execution
@@ -1682,9 +1811,10 @@ shader declares an acceleration-structure type (M5, #399). `ImportResource()` va
 structure at the import line, and `Build()` and `Execute()` re-validate every imported AS (present
 handle, backing buffer, backing-buffer usage bits, 256-byte-aligned device address and the identity
 captured at import). `Build()` also checks the stage layout against `PSODescFeatureSupport` while
-converting the pipeline state, and validates the graph's MSAA declarations: rendered attachments must share
-one sample count, a graphics pipeline's `sampleCount` must match them, a resolve pairing must be
-compatible, and the device must support every declared/attachment/resolve format/sample-count pair.
+converting the pipeline state - including the blend, logic-op and depth-bias declarations M13a added - and
+validates the graph's MSAA declarations: rendered attachments must share one sample count, a graphics
+pipeline's `sampleCount` must match them, a resolve pairing must be compatible, and the device must support
+every declared/attachment/resolve format/sample-count pair.
 
 | Message contains | Cause | Fix |
 | --- | --- | --- |
@@ -1778,9 +1908,15 @@ compatible, and the device must support every declared/attachment/resolve format
 | `` Node 'N' sets PSODesc::blendState.attachmentCount = K, above MAX_COLOR_ATTACHMENTS (8) `` | blend state | For a graphics node with shaders, set the count to the node's colour attachment count, at most 8. |
 | `` Node 'N' declares K colour attachment(s), but PSODesc::blendState.attachmentCount is M `` | blend state | For a graphics node with shaders, set `attachmentCount` to the number of colour and present attachments the node declares. |
 | `PSODesc::blendState.attachmentCount (...) does not match VkPipelineRenderingCreateInfo::colorAttachmentCount (...)` | blend state | When calling `CreatePipelineFromPSODesc` directly, make the blend count match `renderingInfo.colorAttachmentCount`. |
+| `` Node 'N' sets PSODesc::blendState.attachments[I] differently from attachments[0], but PSODesc::blendState.independentBlendEnable is false `` | blend state | Set `independentBlendEnable = true` (requires the `independentBlend` feature) or make the used per-attachment states identical (`VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605`). |
+| `LogicOp value K is not one of its enumerators` / `BlendFactor value K ...` / `BlendOp value K ...` | blend state | Use a core Vulkan enumerator; the graph rejects a value outside the enum before pipeline creation. |
 | `` Node 'N' sets PSODesc::rasterState.depthClamp = true, which requires the Vulkan depthClamp feature `` | device feature | Use a device that supports `depthClamp`, or set `depthClamp` false. |
 | `` Node 'N' sets PSODesc::rasterState.fillMode = FillMode::WIREFRAME, which requires the Vulkan fillModeNonSolid feature `` | device feature | Use a device that supports `fillModeNonSolid`, or use `FillMode::SOLID`. |
 | `` Node 'N' sets PSODesc::multisampleState.sampleShadingEnable = true, which requires the Vulkan sampleRateShading feature `` | device feature | Use a device that supports `sampleRateShading`, or disable sample shading. |
+| `` Node 'N' sets PSODesc::blendState.independentBlendEnable = true, which requires the Vulkan independentBlend feature `` | device feature | Use a device that supports `independentBlend`, make the used attachment states identical, or leave `independentBlendEnable` false. |
+| `` Node 'N' sets PSODesc::blendState.logicOpEnable = true, which requires the Vulkan logicOp feature `` | device feature | Use a device that supports `logicOp`, or disable logic operations and use blending. |
+| `` Node 'N' sets PSODesc::blendState.attachments[I] to a SRC1_* blend factor, which requires the Vulkan dualSrcBlend feature `` | device feature | Use a device that supports `dualSrcBlend`, or use a non-dual-source blend factor. |
+| `` Node 'N' sets PSODesc::rasterState.depthBiasClamp = X, which requires the Vulkan depthBiasClamp feature `` | device feature | Use a device that supports `depthBiasClamp`, or set `depthBiasClamp` to 0. |
 | `` PSODesc uses a mesh shader stage ... `` / `` PSODesc uses a task shader stage ... `` | device feature | When calling `BuildPSODescVulkanState` or `CreatePipelineFromPSODesc` directly, set `PSODescFeatureSupport::meshShader` (and `::taskShader` for a task stage) to the device's enabled state. |
 | `MultisampleState::sampleCount value K is not a supported Vulkan sample count` | multisample | Use 1, 2, 4, 8, 16, 32 or 64. |
 | `MultisampleState::minSampleShading value ... must be finite and in [0, 1]` | multisample | Set `minSampleShading` to a finite value in [0, 1]. |

@@ -238,8 +238,11 @@ inline void LogTestDevice(VkRenderDevice& device)
               << ", optional-raster: depthClamp=" << (device.IsDepthClampEnabled() ? "on" : "off")
               << ", fillModeNonSolid=" << (device.IsFillModeNonSolidEnabled() ? "on" : "off")
               << ", sampleRateShading=" << (device.IsSampleRateShadingEnabled() ? "on" : "off")
-              << ", depthResolveModes=0x" << std::hex
-              << static_cast<uint32_t>(device.GetDepthStencilResolveProperties().supportedDepthResolveModes)
+              << ", independentBlend=" << (device.IsIndependentBlendEnabled() ? "on" : "off")
+              << ", logicOp=" << (device.IsLogicOpEnabled() ? "on" : "off")
+              << ", dualSrcBlend=" << (device.IsDualSrcBlendEnabled() ? "on" : "off")
+              << ", depthBiasClamp=" << (device.IsDepthBiasClampEnabled() ? "on" : "off") << ", depthResolveModes=0x"
+              << std::hex << static_cast<uint32_t>(device.GetDepthStencilResolveProperties().supportedDepthResolveModes)
               << ", stencilResolveModes=0x"
               << static_cast<uint32_t>(device.GetDepthStencilResolveProperties().supportedStencilResolveModes)
               << std::dec << ", independentResolve="

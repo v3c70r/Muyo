@@ -156,8 +156,23 @@ struct RasterState
     bool depthClamp = false;  ///< Enable depth clamping; requires the device's `depthClamp` feature.
     bool depthBias = false;   ///< Enable depth bias.
 
-    int32_t depthBiasConstant = 0;  ///< Constant depth bias factor.
-    float depthBiasSlope = 0.0F;    ///< Slope depth bias factor.
+    /// Constant depth bias factor, added to every fragment's depth. A float, as Vulkan takes it
+    /// (`VkPipelineRasterizationStateCreateInfo::depthBiasConstantFactor`); before M13a (#405) this was an
+    /// integer cast to float.
+    float depthBiasConstant = 0.0F;
+    /// Upper bound on the depth bias when positive and lower bound when negative (the Vulkan `dbclamp`
+    /// rule), or 0.0 for no clamp. A non-zero value requires the device's `depthBiasClamp` feature
+    /// (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-00754` and, for dynamic depth bias,
+    /// `VUID-vkCmdSetDepthBias-depthBiasClamp-00790`).
+    float depthBiasClamp = 0.0F;
+    float depthBiasSlope = 0.0F;  ///< Slope depth bias factor.
+
+    /// Make depth bias dynamic: the pipeline enables `VK_DYNAMIC_STATE_DEPTH_BIAS` and the graph calls
+    /// `vkCmdSetDepthBias` at `BeginRendering` with `depthBiasConstant`, `depthBiasClamp` and
+    /// `depthBiasSlope`. A node callback may override the bias with `vkCmdSetDepthBias` before its draws.
+    /// `depthBias` (the enable) stays static in the pipeline. A direct caller of
+    /// `CreatePipelineFromPSODesc` that sets this must call `vkCmdSetDepthBias` itself before drawing.
+    bool dynamicDepthBias = false;
 };
 
 /// Comparison operation used by depth/stencil state.
@@ -251,11 +266,26 @@ constexpr uint32_t MAX_COLOR_ATTACHMENTS = 8;
 /// Blend factor for color/alpha blending.
 enum class BlendFactor : uint8_t
 {
-    ONE,                  ///< 1.0.
-    ZERO,                 ///< 0.0.
-    SRC_ALPHA,            ///< Source alpha.
-    ONE_MINUS_SRC_ALPHA,  ///< 1 - source alpha.
-    COUNT                 ///< Number of values; not a valid value, only the bound for the table below.
+    ONE,                       ///< 1.0.
+    ZERO,                      ///< 0.0.
+    SRC_ALPHA,                 ///< Source alpha.
+    ONE_MINUS_SRC_ALPHA,       ///< 1 - source alpha.
+    SRC_COLOR,                 ///< Source colour.
+    ONE_MINUS_SRC_COLOR,       ///< 1 - source colour.
+    DST_COLOR,                 ///< Destination colour.
+    ONE_MINUS_DST_COLOR,       ///< 1 - destination colour.
+    DST_ALPHA,                 ///< Destination alpha.
+    ONE_MINUS_DST_ALPHA,       ///< 1 - destination alpha.
+    CONSTANT_COLOR,            ///< The colour from `BlendState::blendConstants`.
+    ONE_MINUS_CONSTANT_COLOR,  ///< 1 - `BlendState::blendConstants`.
+    CONSTANT_ALPHA,            ///< The alpha from `BlendState::blendConstants`.
+    ONE_MINUS_CONSTANT_ALPHA,  ///< 1 - `BlendState::blendConstants` alpha.
+    SRC_ALPHA_SATURATE,        ///< min(source alpha, 1 - destination alpha).
+    SRC1_COLOR,                ///< Dual-source second colour; requires the device's `dualSrcBlend` feature.
+    ONE_MINUS_SRC1_COLOR,      ///< 1 - dual-source second colour; requires `dualSrcBlend`.
+    SRC1_ALPHA,                ///< Dual-source second alpha; requires the device's `dualSrcBlend` feature.
+    ONE_MINUS_SRC1_ALPHA,      ///< 1 - dual-source second alpha; requires `dualSrcBlend`.
+    COUNT                      ///< Number of values; not a valid value, only the bound for the table below.
 };
 
 /// Maps BlendFactor to the Vulkan enum.
@@ -264,17 +294,37 @@ enum class BlendFactor : uint8_t
 /// @throws std::invalid_argument when `blendFactor` is not one of its enumerators.
 constexpr VkBlendFactor ToVkBlendFactor(BlendFactor blendFactor)
 {
-    constexpr std::array kMap{VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_SRC_ALPHA,
-                              VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA};
+    constexpr std::array kMap{VK_BLEND_FACTOR_ONE,
+                              VK_BLEND_FACTOR_ZERO,
+                              VK_BLEND_FACTOR_SRC_ALPHA,
+                              VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                              VK_BLEND_FACTOR_SRC_COLOR,
+                              VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
+                              VK_BLEND_FACTOR_DST_COLOR,
+                              VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
+                              VK_BLEND_FACTOR_DST_ALPHA,
+                              VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA,
+                              VK_BLEND_FACTOR_CONSTANT_COLOR,
+                              VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR,
+                              VK_BLEND_FACTOR_CONSTANT_ALPHA,
+                              VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA,
+                              VK_BLEND_FACTOR_SRC_ALPHA_SATURATE,
+                              VK_BLEND_FACTOR_SRC1_COLOR,
+                              VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR,
+                              VK_BLEND_FACTOR_SRC1_ALPHA,
+                              VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA};
     return ToVkIndexed(blendFactor, kMap, "BlendFactor");
 }
 
 /// Blend operation.
 enum class BlendOp : uint8_t
 {
-    ADD,       ///< source + destination.
-    SUBTRACT,  ///< source - destination.
-    COUNT      ///< Number of values; not a valid value, only the bound for the table below.
+    ADD,               ///< source + destination.
+    SUBTRACT,          ///< source - destination.
+    REVERSE_SUBTRACT,  ///< destination - source.
+    MIN,               ///< Minimum of source and destination.
+    MAX,               ///< Maximum of source and destination.
+    COUNT              ///< Number of values; not a valid value, only the bound for the table below.
 };
 
 /// Maps BlendOp to the Vulkan enum.
@@ -283,8 +333,45 @@ enum class BlendOp : uint8_t
 /// @throws std::invalid_argument when `blendOp` is not one of its enumerators.
 constexpr VkBlendOp ToVkBlendOp(BlendOp blendOp)
 {
-    constexpr std::array kMap{VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT};
+    constexpr std::array kMap{VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN,
+                              VK_BLEND_OP_MAX};
     return ToVkIndexed(blendOp, kMap, "BlendOp");
+}
+
+/// Logic operation applied to a colour attachment when `BlendState::logicOpEnable` is true.
+enum class LogicOp : uint8_t
+{
+    CLEAR,          ///< Destination is cleared to 0.
+    AND,            ///< Source AND destination.
+    AND_REVERSE,    ///< Source AND NOT destination.
+    COPY,           ///< Source replaces destination.
+    AND_INVERTED,   ///< NOT source AND destination.
+    NO_OP,          ///< Destination is unchanged.
+    XOR,            ///< Source XOR destination.
+    OR,             ///< Source OR destination.
+    NOR,            ///< NOT (source OR destination).
+    EQUIVALENT,     ///< NOT (source XOR destination).
+    INVERT,         ///< NOT destination.
+    OR_REVERSE,     ///< Source OR NOT destination.
+    COPY_INVERTED,  ///< NOT source.
+    OR_INVERTED,    ///< NOT source OR destination.
+    NAND,           ///< NOT (source AND destination).
+    SET,            ///< Destination is set to all ones.
+    COUNT           ///< Number of values; not a valid value, only the bound for the table below.
+};
+
+/// Maps LogicOp to the Vulkan enum.
+/// @param logicOp The graph's logic operation value to convert.
+/// @return The `VkLogicOp` it maps to.
+/// @throws std::invalid_argument when `logicOp` is not one of its enumerators.
+constexpr VkLogicOp ToVkLogicOp(LogicOp logicOp)
+{
+    constexpr std::array kMap{
+        VK_LOGIC_OP_CLEAR,         VK_LOGIC_OP_AND,         VK_LOGIC_OP_AND_REVERSE, VK_LOGIC_OP_COPY,
+        VK_LOGIC_OP_AND_INVERTED,  VK_LOGIC_OP_NO_OP,       VK_LOGIC_OP_XOR,         VK_LOGIC_OP_OR,
+        VK_LOGIC_OP_NOR,           VK_LOGIC_OP_EQUIVALENT,  VK_LOGIC_OP_INVERT,      VK_LOGIC_OP_OR_REVERSE,
+        VK_LOGIC_OP_COPY_INVERTED, VK_LOGIC_OP_OR_INVERTED, VK_LOGIC_OP_NAND,        VK_LOGIC_OP_SET};
+    return ToVkIndexed(logicOp, kMap, "LogicOp");
 }
 
 /// Per-attachment blend state.
@@ -313,6 +400,29 @@ struct BlendState
     /// a no-op and is not checked.
     uint32_t attachmentCount = 0;
     std::array<ColorBlendAttachment, MAX_COLOR_ATTACHMENTS> attachments;  ///< Per-attachment state.
+    /// Declare that the per-attachment states may differ. Requires the device's `independentBlend` feature.
+    ///
+    /// When false, the used attachment entries must be identical
+    /// (`VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605`); a declaration whose entries differ is
+    /// rejected by name at `Build()`. Set it to true when any two used entries differ.
+    bool independentBlendEnable = false;
+    /// Constant colour blend factors, used by the `CONSTANT_*` and `ONE_MINUS_CONSTANT_*` factors. The four
+    /// values reach `VkPipelineColorBlendStateCreateInfo::blendConstants`, or `vkCmdSetBlendConstants` at
+    /// `BeginRendering` when `dynamicBlendConstants` is true.
+    std::array<float, 4> blendConstants = {0.0F, 0.0F, 0.0F, 0.0F};
+    /// Enable logic operations; requires the device's `logicOp` feature
+    /// (`VUID-VkPipelineColorBlendStateCreateInfo-logicOpEnable-00606`). When enabled, the logic operation
+    /// replaces blending and `logicOp` must be a valid `LogicOp`.
+    bool logicOpEnable = false;
+    /// Logic operation applied to each active colour attachment when `logicOpEnable` is true
+    /// (`VUID-VkPipelineColorBlendStateCreateInfo-logicOpEnable-00607`). Ignored by Vulkan when
+    /// `logicOpEnable` is false; still converted, validated and recorded in the pipeline key.
+    LogicOp logicOp = LogicOp::COPY;
+    /// Make blend constants dynamic: the pipeline enables `VK_DYNAMIC_STATE_BLEND_CONSTANTS` and the graph
+    /// calls `vkCmdSetBlendConstants` at `BeginRendering` with `blendConstants`. A node callback may override
+    /// them with `vkCmdSetBlendConstants` before its draws. A direct caller of `CreatePipelineFromPSODesc`
+    /// that sets this must call `vkCmdSetBlendConstants` itself before drawing.
+    bool dynamicBlendConstants = false;
 };
 
 /// Multisample state.
@@ -356,9 +466,13 @@ constexpr VkSampleCountFlagBits ToVkSampleCount(uint8_t sampleCount)
 /// Full pipeline state for a graphics node.
 ///
 /// The graph turns this into a `VkPipeline` (via `CreatePipelineFromPSODesc`), deriving the
-/// rendering attachment formats from the node's declared resource uses. Every field the pipeline
-/// cache key records is applied to the created pipeline; attachments at or beyond `attachmentCount`
-/// are ignored, and front/back stencil state is keyed only when `stencilEnable` is true.
+/// rendering attachment formats from the node's declared resource uses. Every field is applied to the
+/// created pipeline or its dynamic-state declaration and recorded in the pipeline cache key; attachments at
+/// or beyond `attachmentCount` are ignored, and front/back stencil state is keyed only when `stencilEnable`
+/// is true. A field that enables a dynamic state (`RasterState::dynamicDepthBias`,
+/// `BlendState::dynamicBlendConstants`) still contributes its declared value to the key, so changing a
+/// declaration misses the cache; the graph sets the declared value at `BeginRendering` and a node callback
+/// may override it with the matching `vkCmdSet*` call.
 /// `vertexType` and `inputAssembly` apply to a vertex + fragment pipeline only: a mesh pipeline has no
 /// vertex input or input assembly, so those two fields are neither applied nor keyed for it.
 struct PSODesc
@@ -374,13 +488,21 @@ struct PSODesc
                             .frontFace = FrontFace::CW,
                             .depthClamp = false,
                             .depthBias = false,
-                            .depthBiasConstant = 0,
-                            .depthBiasSlope = 0.0F};  ///< Rasterization state.
+                            .depthBiasConstant = 0.0F,
+                            .depthBiasClamp = 0.0F,
+                            .depthBiasSlope = 0.0F,
+                            .dynamicDepthBias = false};  ///< Rasterization state.
     DepthStencilState depthStencilState{.depthTestEnable = true,
                                         .depthWriteEnable = true,
                                         .depthCompare = CompareOp::LESS_EQUAL,
-                                        .stencilEnable = false};     ///< Depth/stencil state.
-    BlendState blendState{.attachmentCount = 0, .attachments = {}};  ///< Blend state.
+                                        .stencilEnable = false};  ///< Depth/stencil state.
+    BlendState blendState{.attachmentCount = 0,
+                          .attachments = {},
+                          .independentBlendEnable = false,
+                          .blendConstants = {0.0F, 0.0F, 0.0F, 0.0F},
+                          .logicOpEnable = false,
+                          .logicOp = LogicOp::COPY,
+                          .dynamicBlendConstants = false};  ///< Blend state.
     MultisampleState multisampleState{
         .sampleCount = 1, .sampleShadingEnable = false, .minSampleShading = 0.0F};  ///< Multisample state.
 };
@@ -575,6 +697,10 @@ struct PSODescFeatureSupport
     bool depthClamp = false;         ///< `VkPhysicalDeviceFeatures::depthClamp` is enabled on the device.
     bool fillModeNonSolid = false;   ///< `VkPhysicalDeviceFeatures::fillModeNonSolid` is enabled.
     bool sampleRateShading = false;  ///< `VkPhysicalDeviceFeatures::sampleRateShading` is enabled.
+    bool independentBlend = false;   ///< `VkPhysicalDeviceFeatures::independentBlend` is enabled.
+    bool logicOp = false;            ///< `VkPhysicalDeviceFeatures::logicOp` is enabled.
+    bool dualSrcBlend = false;       ///< `VkPhysicalDeviceFeatures::dualSrcBlend` is enabled.
+    bool depthBiasClamp = false;     ///< `VkPhysicalDeviceFeatures::depthBiasClamp` is enabled.
     bool meshShader = false;         ///< `VK_EXT_mesh_shader`'s `meshShader` feature is enabled on the device.
     bool taskShader = false;         ///< `VK_EXT_mesh_shader`'s `taskShader` feature is enabled on the device.
 };
@@ -604,11 +730,13 @@ struct PSODescVulkanState
     VkPipelineVertexInputStateCreateInfo vertexInput{};
     /// Topology and primitive restart; zero-filled (`sType == 0`) for a mesh pipeline, which has neither.
     VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
-    VkPipelineRasterizationStateCreateInfo rasterization{};  ///< Fill, cull, winding, depth clamp and depth bias.
-    VkPipelineMultisampleStateCreateInfo multisample{};      ///< Sample count, sample shading and alpha-to-coverage.
-    VkPipelineColorBlendStateCreateInfo colorBlending{};     ///< Per-attachment blend state.
-    VkPipelineDepthStencilStateCreateInfo depthStencil{};    ///< Depth test/write/compare and stencil state.
-    VertexInputLayout vertexInputLayout{};                   ///< Storage `vertexInput` points into.
+    /// Fill, cull, winding, depth clamp and depth bias, including the float constant and the clamp.
+    VkPipelineRasterizationStateCreateInfo rasterization{};
+    VkPipelineMultisampleStateCreateInfo multisample{};  ///< Sample count, sample shading and alpha-to-coverage.
+    /// Per-attachment blend state, blend constants, logic-op enable/op and the blend-attachment count.
+    VkPipelineColorBlendStateCreateInfo colorBlending{};
+    VkPipelineDepthStencilStateCreateInfo depthStencil{};  ///< Depth test/write/compare and stencil state.
+    VertexInputLayout vertexInputLayout{};                 ///< Storage `vertexInput` points into.
     std::array<VkPipelineColorBlendAttachmentState, MAX_COLOR_ATTACHMENTS>
         colorBlendAttachments{};  ///< Storage `colorBlending.pAttachments` points into.
 };
@@ -617,11 +745,14 @@ struct PSODescVulkanState
 ///
 /// The conversion validates the descriptor's caller-supplied values and its optional feature
 /// prerequisites before any Vulkan call: the blend attachment count is bounded, declarations needing
-/// `depthClamp`, `fillModeNonSolid` or `sampleRateShading` are checked against `featureSupport`, and the
-/// sample count, `minSampleShading`, stencil operations and enum fields are validated. `alphaToCoverageEnable`
-/// is core Vulkan state with no feature bit, so it is converted unconditionally. The graph calls this with
-/// the node's name, the device's enabled features and the node's derived stage layout; callers outside a
-/// graph can leave `nodeName` empty and pass the capabilities of their device.
+/// `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend` or
+/// `depthBiasClamp` are checked against `featureSupport`, and the sample count, `minSampleShading`, stencil
+/// operations and enum fields are validated. A declaration whose used attachment entries differ must set
+/// `independentBlendEnable`; when it is false the entries must be identical
+/// (`VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605`). `alphaToCoverageEnable` is core Vulkan
+/// state with no feature bit, so it is converted unconditionally. The graph calls this with the node's name,
+/// the device's enabled features and the node's derived stage layout; callers outside a graph can leave
+/// `nodeName` empty and pass the capabilities of their device.
 ///
 /// A mesh stage layout (`shaderStages` names `VK_SHADER_STAGE_MESH_BIT_EXT` or `VK_SHADER_STAGE_TASK_BIT_EXT`)
 /// produces no vertex input or input assembly: `state.vertexInput` and `state.inputAssembly` stay zero-filled,
@@ -638,13 +769,15 @@ struct PSODescVulkanState
 ///        vertex + fragment layout. A non-empty layout is validated with `ValidateGraphicsShaderStages`,
 ///        and mesh or task stages require the matching `featureSupport` flag.
 /// @throws std::runtime_error if `psoDesc.blendState.attachmentCount` exceeds `MAX_COLOR_ATTACHMENTS`,
-///         if `shaderStages` is not a supported graphics layout, or if the descriptor or stage layout
-///         declares an optional feature that `featureSupport` reports disabled; the message names the
-///         node, stage or field, and feature when applicable.
-/// @throws std::invalid_argument if a rasterization, depth/stencil or blend enumerator, a stencil
-///         operation, `psoDesc.multisampleState.sampleCount` or
-///         `psoDesc.multisampleState.minSampleShading` is not valid (the last must be finite and in
-///         [0, 1]); the message is prefixed with the node name when `nodeName` is not empty.
+///         if the used blend attachment entries differ while `independentBlendEnable` is false, if
+///         `shaderStages` is not a supported graphics layout, or if the descriptor or stage layout declares
+///         an optional feature that `featureSupport` reports disabled; the message names the node, stage or
+///         field, and feature when applicable.
+/// @throws std::invalid_argument if a rasterization, depth/stencil or blend enumerator (including a
+///         `BlendFactor`, `BlendOp` or `LogicOp`), a stencil operation,
+///         `psoDesc.multisampleState.sampleCount` or `psoDesc.multisampleState.minSampleShading` is not
+///         valid (the last must be finite and in [0, 1]); the message is prefixed with the node name when
+///         `nodeName` is not empty.
 inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nodeName, PSODescVulkanState& state,
                                     const PSODescFeatureSupport& featureSupport = {},
                                     std::span<const VkShaderStageFlagBits> shaderStages = {})
@@ -673,6 +806,67 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
         throw std::runtime_error(subject +
                                  " sets PSODesc::multisampleState.sampleShadingEnable = true, which requires "
                                  "the Vulkan sampleRateShading feature; this device did not enable it.");
+    }
+    if (psoDesc.rasterState.depthBiasClamp != 0.0F && !featureSupport.depthBiasClamp)
+    {
+        throw std::runtime_error(subject + " sets PSODesc::rasterState.depthBiasClamp = " +
+                                 std::to_string(psoDesc.rasterState.depthBiasClamp) +
+                                 ", which requires the Vulkan depthBiasClamp feature; this device did not "
+                                 "enable it.");
+    }
+    if (psoDesc.blendState.independentBlendEnable && !featureSupport.independentBlend)
+    {
+        throw std::runtime_error(subject +
+                                 " sets PSODesc::blendState.independentBlendEnable = true, which requires the "
+                                 "Vulkan independentBlend feature; this device did not enable it.");
+    }
+    if (psoDesc.blendState.logicOpEnable && !featureSupport.logicOp)
+    {
+        throw std::runtime_error(subject +
+                                 " sets PSODesc::blendState.logicOpEnable = true, which requires the Vulkan "
+                                 "logicOp feature; this device did not enable it.");
+    }
+    const auto isDualSourceFactor = [](BlendFactor factor)
+    {
+        return factor == BlendFactor::SRC1_COLOR || factor == BlendFactor::ONE_MINUS_SRC1_COLOR ||
+               factor == BlendFactor::SRC1_ALPHA || factor == BlendFactor::ONE_MINUS_SRC1_ALPHA;
+    };
+    if (!featureSupport.dualSrcBlend)
+    {
+        for (uint32_t i = 0; i < psoDesc.blendState.attachmentCount; ++i)
+        {
+            const ColorBlendAttachment& attachment = psoDesc.blendState.attachments[i];
+            if (isDualSourceFactor(attachment.srcColor) || isDualSourceFactor(attachment.dstColor) ||
+                isDualSourceFactor(attachment.srcAlpha) || isDualSourceFactor(attachment.dstAlpha))
+            {
+                throw std::runtime_error(subject + " sets PSODesc::blendState.attachments[" + std::to_string(i) +
+                                         "] to a SRC1_* blend factor, which requires the Vulkan dualSrcBlend "
+                                         "feature; this device did not enable it.");
+            }
+        }
+    }
+    if (psoDesc.blendState.attachmentCount > 1 && !psoDesc.blendState.independentBlendEnable)
+    {
+        const auto sameState = [](const ColorBlendAttachment& a, const ColorBlendAttachment& b)
+        {
+            return a.blendEnable == b.blendEnable && a.srcColor == b.srcColor && a.dstColor == b.dstColor &&
+                   a.colorOp == b.colorOp && a.srcAlpha == b.srcAlpha && a.dstAlpha == b.dstAlpha &&
+                   a.alphaOp == b.alphaOp && a.colorWriteMask == b.colorWriteMask;
+        };
+        const ColorBlendAttachment& first = psoDesc.blendState.attachments[0];
+        for (uint32_t i = 1; i < psoDesc.blendState.attachmentCount; ++i)
+        {
+            if (!sameState(first, psoDesc.blendState.attachments[i]))
+            {
+                throw std::runtime_error(
+                    subject + " sets PSODesc::blendState.attachments[" + std::to_string(i) +
+                    "] differently from attachments[0], but PSODesc::blendState.independentBlendEnable is "
+                    "false; per-attachment blend states must be identical when independent blending is not "
+                    "declared (VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605). Set "
+                    "independentBlendEnable = true (requires the Vulkan independentBlend feature) or make "
+                    "the attachment states identical.");
+            }
+        }
     }
     if (!shaderStages.empty()) ValidateGraphicsShaderStages(shaderStages, nodeName);
     const bool bMeshPipeline = IsMeshPipeline(shaderStages);
@@ -735,7 +929,8 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
             .SetFrontFace(ToVkFrontFace(psoDesc.rasterState.frontFace))
             .SetDepthClampEnable(psoDesc.rasterState.depthClamp)
             .SetDepthBiasEnable(psoDesc.rasterState.depthBias)
-            .SetDepthBiasConstantFactor(static_cast<float>(psoDesc.rasterState.depthBiasConstant))
+            .SetDepthBiasConstantFactor(psoDesc.rasterState.depthBiasConstant)
+            .SetDepthBiasClamp(psoDesc.rasterState.depthBiasClamp)
             .SetDepthBiasSlopeFactor(psoDesc.rasterState.depthBiasSlope);
         state.rasterization = rasterizationBuilder.Build();
 
@@ -753,8 +948,12 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
         state.multisample = multisampleBuilder.Build();
 
         state.colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-        state.colorBlending.logicOpEnable = VK_FALSE;
-        state.colorBlending.logicOp = VK_LOGIC_OP_COPY;
+        state.colorBlending.logicOpEnable = psoDesc.blendState.logicOpEnable ? VK_TRUE : VK_FALSE;
+        state.colorBlending.logicOp = ToVkLogicOp(psoDesc.blendState.logicOp);
+        for (size_t i = 0; i < 4; ++i)
+        {
+            state.colorBlending.blendConstants[i] = psoDesc.blendState.blendConstants[i];
+        }
         state.colorBlending.attachmentCount = psoDesc.blendState.attachmentCount;
         state.colorBlending.pAttachments = state.colorBlendAttachments.data();
         for (uint32_t i = 0; i < psoDesc.blendState.attachmentCount; ++i)
@@ -817,17 +1016,23 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
 /// @param shaderStages Optional stage layout, one stage per module in the same order; empty selects the
 ///        legacy vertex + fragment layout. A mesh layout (`MESH` or `TASK`) creates the pipeline without
 ///        vertex input or input assembly and requires the matching `featureSupport` flags. Every pipeline
-///        uses only viewport and scissor dynamic state, both legal for mesh pipelines.
+///        enables viewport and scissor dynamic state, plus `VK_DYNAMIC_STATE_DEPTH_BIAS` when
+///        `psoDesc.rasterState.dynamicDepthBias` is true and `VK_DYNAMIC_STATE_BLEND_CONSTANTS` when
+///        `psoDesc.blendState.dynamicBlendConstants` is true; all four are legal for mesh pipelines. A
+///        direct caller that enables one of the latter two must issue the matching `vkCmdSetDepthBias` or
+///        `vkCmdSetBlendConstants` before drawing (the graph does so at `BeginRendering`).
 /// @return The created pipeline (caller owns it). Always created with
 ///         VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT and `layout = VK_NULL_HANDLE` (B1b).
 /// @throws std::runtime_error if `psoDesc.blendState.attachmentCount` exceeds `MAX_COLOR_ATTACHMENTS`,
-///         differs from `renderingInfo.colorAttachmentCount` when `renderingInfo` is a
+///         if the used blend attachment entries differ while `independentBlendEnable` is false,
+///         if it differs from `renderingInfo.colorAttachmentCount` when `renderingInfo` is a
 ///         `VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO` (the dynamic-rendering pipeline requires the
 ///         two to match), if `shaderStages` is not a supported graphics layout, or if the descriptor or
 ///         stage layout declares an optional feature `featureSupport` reports disabled.
 /// @throws std::invalid_argument if `psoDesc` has a value outside a conversion table, `sampleCount` is not
-///         1, 2, 4, 8, 16, 32 or 64, `minSampleShading` is not finite or outside [0, 1], `shaderStages` does
-///         not name one stage per module, or the legacy call does not hold exactly two modules.
+///         1, 2, 4, 8, 16, 32 or 64, `minSampleShading` is not finite or outside [0, 1], a `BlendFactor`,
+///         `BlendOp` or `LogicOp` is outside its enum, `shaderStages` does not name one stage per module,
+///         or the legacy call does not hold exactly two modules.
 /// @note Aborts via `VK_ASSERT` if `vkCreateGraphicsPipelines` returns a result other than `VK_SUCCESS`.
 inline VkPipeline CreatePipelineFromPSODesc(const PSODesc& psoDesc, VkDevice vkDevice,
                                             const std::vector<VkShaderModule>& shaderModules,
@@ -871,7 +1076,11 @@ inline VkPipeline CreatePipelineFromPSODesc(const PSODesc& psoDesc, VkDevice vkD
     PipelineStateBuilder psoBuilder;
     // Viewport and scissor are legal for both vertex and mesh pipelines. No vertex-input, input-assembly
     // or primitive-topology dynamic state is enabled, so a mesh pipeline carries only mesh-legal state.
+    // Depth bias and blend constants join the list only when the declaration asks for dynamic ownership;
+    // the graph then sets them from the same PSODesc at BeginRendering.
     std::vector<VkDynamicState> dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    if (psoDesc.rasterState.dynamicDepthBias) dynamicStates.push_back(VK_DYNAMIC_STATE_DEPTH_BIAS);
+    if (psoDesc.blendState.dynamicBlendConstants) dynamicStates.push_back(VK_DYNAMIC_STATE_BLEND_CONSTANTS);
 
     psoBuilder.setDescriptorHeap();
     if (shaderStages.empty())

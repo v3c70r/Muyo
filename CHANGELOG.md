@@ -18,6 +18,30 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **Complete blend state, logic operations and dynamic depth bias (#405, M13a).** `PSODesc` now carries the
+  whole core blend state: every `VkBlendFactor` (`BlendFactor`, including the dual-source `SRC1_*` factors),
+  every core `VkBlendOp` (`ADD`, `SUBTRACT`, `REVERSE_SUBTRACT`, `MIN`, `MAX`), all sixteen `VkLogicOp`
+  values plus `BlendState::logicOpEnable`, four `blendConstants`, `BlendState::independentBlendEnable` for
+  per-attachment state, and `RasterState::depthBiasClamp` with `depthBiasConstant` now a `float` rather than an
+  integer cast. `RasterState::dynamicDepthBias` and `BlendState::dynamicBlendConstants` opt those two states
+  into dynamic ownership: the pipeline enables `VK_DYNAMIC_STATE_DEPTH_BIAS` /
+  `VK_DYNAMIC_STATE_BLEND_CONSTANTS`, the graph calls `vkCmdSetDepthBias` / `vkCmdSetBlendConstants` at
+  `BeginRendering` from the declaration, and a node callback may override them before its draws. `VkRenderDevice`
+  enables and reports `independentBlend`, `logicOp`, `dualSrcBlend` and `depthBiasClamp`
+  (`IsIndependentBlendEnabled()`, `IsLogicOpEnabled()`, `IsDualSrcBlendEnabled()`,
+  `IsDepthBiasClampEnabled()`), and `PSODescFeatureSupport` gains the matching fields, so a declaration needing
+  a disabled feature is rejected at `Build()` naming the node, field and feature. `BuildPSODescVulkanState`
+  validates and applies the new state, `CreatePipelineFromPSODesc` adds the dynamic states, `MakePipelineKey`
+  records every new field (including declared values of dynamic fields), and `CompiledRenderGraphNode` carries
+  the dynamic bias/blend-constant values `BeginRendering` sets. `PipelineStateBuilder` gains
+  `RasterizationStateCIBuilder::SetDepthBiasClamp`, `BlendStateCIBuilder::SetLogicOpEnable`, `SetLogicOp` and
+  `SetBlendConstants`. Device-free coverage is in `src/tests/PSODescTest.cpp`,
+  `src/tests/PipelineStateBuilderTest.cpp` and `src/tests/RenderGraphBlendDescTests.cpp`; RADV RDNA2 device
+  cases in `src/tests/RenderGraphBlendTests.cpp` render independent per-attachment blend state with blend
+  constants, a logic operation and static/dynamic/callback-overridden depth bias with a clamp. The RenderGraph
+  guide, `docs/RenderDevice.md`, the `docs/Consumers.md` guarantee row and the API references are updated.
+  Generic vertex input and the configurable dynamic-state list remain M13b; depth bounds, sample mask and
+  sample locations remain M13c (#405).
 - **MSAA images, resolve pairing and alpha-to-coverage (#144, M7).** `ImageResourceDesc::sampleCount`
   (default `VK_SAMPLE_COUNT_1_BIT`) reaches `VkImageCreateInfo::samples`, `IGraphImage::GetImageSampleCount()`,
   `ResolvedResourceUse::sampleCount`, the transient aliasing class and the transient plan key, so different
@@ -356,6 +380,21 @@ commit that deprecated it (#87).
 
 ### Changed
 
+- **Breaking: `RasterState::depthBiasConstant` is a `float`, and blend/logic-op declarations can now require
+  features or be rejected (#405, M13a).** `PSODesc::rasterState.depthBiasConstant` changed from `int32_t` (cast
+  to float on conversion) to `float`; integer literals and values still convert on assignment, but code that
+  reads the field as an integer or takes its address at `int32_t*` must move. A declaration whose used
+  `blendState.attachments` entries differ must now set `independentBlendEnable = true` (and the device must
+  enable `independentBlend`); before, the differing entries reached Vulkan and violated
+  `VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605` on a device without the feature. `SRC1_*`
+  blend factors require `dualSrcBlend`, `logicOpEnable` requires `logicOp`, and a non-zero `depthBiasClamp`
+  requires `depthBiasClamp`; each declaration that needs a feature the device did not enable is a named
+  `std::runtime_error` at `Build()` (and from `BuildPSODescVulkanState`/`CreatePipelineFromPSODesc`). A
+  `BlendFactor`, `BlendOp` or `LogicOp` value outside its enum throws `std::invalid_argument` naming the node,
+  type and value. First-party consumers: `muyo-llm` is compute-only; `muyo-renderer`'s graphics nodes must
+  keep their used per-attachment states identical unless they set `independentBlendEnable = true` (and run
+  on a device that enables `independentBlend`), and must satisfy the new `SRC1_*`/`logicOp`/`depthBiasClamp`
+  feature requirements. `docs/Consumers.md` gains the matching guarantee row.
 - **Breaking: `IGraphImage` gains `GetImageSampleCount()`, and `RESOLVE_ATTACHMENT` uses must be paired
   (#144 M7).** Adding the pure virtual method makes every external `IGraphImage` implementer add it; the
   graph allocator's `VkGraphImage` and `TransientImageResource` implement it, and imported images must report

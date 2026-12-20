@@ -224,6 +224,26 @@ public:
     ///         `CreateDevice` enabled it; false before `CreateDevice` runs or on a device without it.
     bool IsSampleRateShadingEnabled() const { return m_bSampleRateShadingEnabled; }
 
+    /// Reports whether `VkPhysicalDeviceFeatures::independentBlend` is enabled on the logical device.
+    /// @return True when the selected physical device reported `independentBlend` at creation and
+    ///         `CreateDevice` enabled it; false before `CreateDevice` runs or on a device without it.
+    bool IsIndependentBlendEnabled() const { return m_bIndependentBlendEnabled; }
+
+    /// Reports whether `VkPhysicalDeviceFeatures::logicOp` is enabled on the logical device.
+    /// @return True when the selected physical device reported `logicOp` at creation and `CreateDevice`
+    ///         enabled it; false before `CreateDevice` runs or on a device without it.
+    bool IsLogicOpEnabled() const { return m_bLogicOpEnabled; }
+
+    /// Reports whether `VkPhysicalDeviceFeatures::dualSrcBlend` is enabled on the logical device.
+    /// @return True when the selected physical device reported `dualSrcBlend` at creation and
+    ///         `CreateDevice` enabled it; false before `CreateDevice` runs or on a device without it.
+    bool IsDualSrcBlendEnabled() const { return m_bDualSrcBlendEnabled; }
+
+    /// Reports whether `VkPhysicalDeviceFeatures::depthBiasClamp` is enabled on the logical device.
+    /// @return True when the selected physical device reported `depthBiasClamp` at creation and
+    ///         `CreateDevice` enabled it; false before `CreateDevice` runs or on a device without it.
+    bool IsDepthBiasClampEnabled() const { return m_bDepthBiasClampEnabled; }
+
     /// Returns the depth/stencil resolve capabilities queried from the physical device at `CreateDevice`.
     /// @return The queried `VkPhysicalDeviceDepthStencilResolveProperties`, or a zeroed struct before
     ///         `CreateDevice` runs. `supportedDepthResolveModes` and `supportedStencilResolveModes` name
@@ -386,10 +406,12 @@ public:
     /// Every requested device extension and every required core feature is verified before
     /// `vkCreateDevice`, so a missing one fails here naming it instead of surfacing as a bare
     /// `VkResult` later. The device-level extension entry points are then resolved against the new
-    /// device. The optional rasterization features `depthClamp`, `fillModeNonSolid` and
-    /// `sampleRateShading` are enabled when the physical device reports them; `IsDepthClampEnabled()`,
-    /// `IsFillModeNonSolidEnabled()` and `IsSampleRateShadingEnabled()` report the result, which the
-    /// graph uses to reject a `PSODesc` declaration that needs a feature the device lacks. The core 1.2
+    /// device. The optional core rasterization and blend features `depthClamp`, `fillModeNonSolid`,
+    /// `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend` and `depthBiasClamp` are enabled
+    /// when the physical device reports them; `IsDepthClampEnabled()`, `IsFillModeNonSolidEnabled()`,
+    /// `IsSampleRateShadingEnabled()`, `IsIndependentBlendEnabled()`, `IsLogicOpEnabled()`,
+    /// `IsDualSrcBlendEnabled()` and `IsDepthBiasClampEnabled()` report the result, which the graph uses to
+    /// reject a `PSODesc` declaration that needs a feature the device lacks (M13a, #405). The core 1.2
     /// depth/stencil resolve properties are queried whether or not any resolve is declared, and exposed
     /// through `GetDepthStencilResolveProperties()`; depth/stencil resolve has no feature bit to enable.
     ///
@@ -814,6 +836,10 @@ private:  // Members
     bool m_bDepthClampEnabled = false;
     bool m_bFillModeNonSolidEnabled = false;
     bool m_bSampleRateShadingEnabled = false;
+    bool m_bIndependentBlendEnabled = false;
+    bool m_bLogicOpEnabled = false;
+    bool m_bDualSrcBlendEnabled = false;
+    bool m_bDepthBiasClampEnabled = false;
     /// Core 1.2 depth/stencil resolve capabilities queried at device creation; there is no feature bit to
     /// enable, only the resolve modes the selected device supports (VUIDs 06102-06105).
     VkPhysicalDeviceDepthStencilResolveProperties m_depthStencilResolveProperties{
