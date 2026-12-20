@@ -308,7 +308,9 @@ public:
     ///        node to use it transitions from `UNDEFINED`, which discards them. A caller importing
     ///        content produced outside the graph - a scene pass that has not been ported yet, or a
     ///        capture - passes the layout that content is in, and the graph's first-use barrier
-    ///        transitions from there instead. The graph cannot see the caller's outside writes, so the
+    ///        transitions from there instead. The stated layout covers every mip level and array layer, so
+    ///        a first use with an `imageRange` transitions only its rectangle from that layout and leaves
+    ///        the rest of the image in it. The graph cannot see the caller's outside writes, so the
     ///        statement has to stay true for every execution; re-import when the layout changes. A
     ///        non-`UNDEFINED` layout on a non-image is rejected.
     /// @return `*this` for chaining.
@@ -373,12 +375,19 @@ public:
     ///         stage); a mesh or task shader stage is used on a device that did not enable its feature; or
     ///         a mesh pipeline declares a `VERTEX_BUFFER` or `INDEX_BUFFER` use. Shader load and stage
     ///         feature failures are reported before a module is created, so a missing feature is a named
-    ///         graph error rather than a validation-layer abort. It also rejects an attachment use
-    ///         (`COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`) whose image declares more than
-    ///         one mip level or array layer, naming the node, image and counts: the graph attaches the
-    ///         image's whole-image view, so a multi-mip view would violate
-    ///         `VUID-VkRenderingAttachmentInfo-imageView-12486` and a multi-layer view would render only
-    ///         layer 0 while every barrier covers all layers (#404). Per-use attachment views are M12b.
+    ///         graph error rather than a validation-layer abort.
+    ///
+    ///         It also validates each image's optional `imageRange` against the declared or imported mip
+    ///         level and array layer counts, naming the node and resource; a range on a non-image, an empty
+    ///         range, or one extending past the image is rejected here. For a rendered attachment
+    ///         (`COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`) the effective range must cover
+    ///         exactly one mip level and one array layer: without a range the graph attaches the image's
+    ///         whole-image view, so a multi-mip or multi-layer image is rejected by name (a multi-mip view
+    ///         would violate `VUID-VkRenderingAttachmentInfo-imageView-12486`, and a multi-layer view would
+    ///         render only layer 0); with an explicit single-mip, single-layer `imageRange` a graph-owned
+    ///         image attaches a per-use view of that cell (#404, M12b). An imported image attaches the
+    ///         caller's whole-image view, so it still needs a single-mip, single-layer image and a partial
+    ///         range on it is rejected by name.
     void AddNode(const RenderGraphNodeCreateInfo& nodeCreateInfo);
     /// Add an ordering edge: `toNode` runs after `fromNode`. Throws if either node is unknown or
     /// if the edge would create a cycle.
@@ -396,15 +405,17 @@ public:
     /// node: an unchanged handle set is not rewritten, and a changed one is written only after the
     /// in-flight executions have drained (#307).
     /// @throws std::runtime_error for a declaration error, naming the node and resource: a dependency
-    ///         cycle; a transient read with no writer; a heap-bound imported buffer created without
-    ///         `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`; a heap buffer range that is out of bounds,
-    ///         misaligned, or above the device's `maxStorageBufferRange` / `maxUniformBufferRange`; a graph
-    ///         whose static or per-execution descriptor requirement exceeds the injected heap's `Config`
-    ///         (the error names the requirement and the configured capacity); a `PSODesc` or shader stage
-    ///         layout that needs an optional device feature the device did not enable (for example
-    ///         `meshShader` or `taskShader`); and anything else `CompileRenderGraphNode` rejects (shader
-    ///         load, specialization ids, a missing heap service). `docs/RenderGraph.md` has the failure
-    ///         index.
+    ///         cycle; a transient read with no writer; an image use range that is empty or outside the mip
+    ///         level or array layer counts the image, or a re-pointed import, currently reports; a rendered
+    ///         attachment whose effective range does not cover one mip and one layer; a heap-bound imported
+    ///         buffer created without `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`; a heap buffer range that
+    ///         is out of bounds, misaligned, or above the device's `maxStorageBufferRange` /
+    ///         `maxUniformBufferRange`; a graph whose static or per-execution descriptor requirement exceeds
+    ///         the injected heap's `Config` (the error names the requirement and the configured capacity); a
+    ///         `PSODesc` or shader stage layout that needs an optional device feature the device did not
+    ///         enable (for example `meshShader` or `taskShader`); and anything else `CompileRenderGraphNode`
+    ///         rejects (shader load, specialization ids, a missing heap service). `docs/RenderGraph.md` has
+    ///         the failure index.
     void Build();
     /// Run every node once in execution order, inserting barriers between nodes and synchronising
     /// cross-queue handovers.

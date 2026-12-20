@@ -264,6 +264,60 @@ inline void ValidateBufferRange(const ResourceHandle& nodeName, const ResourceHa
     }
 }
 
+/// A mip-level and array-layer rectangle within an image resource.
+///
+/// Attach one to `ResourceUse::imageRange` to make a use address only part of an image - sampling one mip
+/// while another is uploaded, attaching one layer of a 2D array, or transitioning a subresource range. The
+/// aspect is implied by the image's format rather than stated here: a colour image uses the colour aspect and
+/// a depth/stencil image moves its depth and stencil aspects together, including under
+/// `separateDepthStencilLayouts`, where the graph still uses combined depth/stencil layouts and barriers.
+///
+/// An absent range addresses the whole image, which keeps every whole-image declaration working unchanged.
+struct ImageSubresourceRange
+{
+    uint32_t baseMip = 0;     ///< First mip level covered; 0 is the largest level.
+    uint32_t mipCount = 1;    ///< Number of mip levels covered; at least 1.
+    uint32_t baseLayer = 0;   ///< First array layer covered.
+    uint32_t layerCount = 1;  ///< Number of array layers covered; at least 1.
+};
+
+/// Validate a declared image subresource range against the image's mip-level and array-layer counts.
+///
+/// Free and device-free, like `ValidateBufferRange`, so the bounds rule is testable on any machine. Called
+/// from `AddNode()` at the declaration, and again at `Build()` and `Execute()` against the counts the
+/// resource, or a re-pointed import, currently reports.
+///
+/// @param nodeName    Node that declared the range; named in the message.
+/// @param handle      Image handle; named in the message.
+/// @param range       The declared range.
+/// @param mipLevels   Mip level count the image was created with; at least 1.
+/// @param arrayLayers Array layer count the image was created with; at least 1.
+/// @throws std::runtime_error if the range covers no mip levels or array layers, or extends past the image's
+///         mip-level or array-layer count.
+inline void ValidateImageSubresourceRange(const ResourceHandle& nodeName, const ResourceHandle& handle,
+                                          const ImageSubresourceRange& range, uint32_t mipLevels, uint32_t arrayLayers)
+{
+    if (range.mipCount == 0 || range.layerCount == 0)
+    {
+        throw std::runtime_error("Node '" + nodeName + "' binds image '" + handle +
+                                 "' with an empty imageRange: mipCount " + std::to_string(range.mipCount) +
+                                 " and layerCount " + std::to_string(range.layerCount) +
+                                 ". Both must be at least 1; leave imageRange unset to address the whole image.");
+    }
+    const uint64_t nBaseMip = range.baseMip;
+    const uint64_t nMipEnd = nBaseMip + range.mipCount;
+    const uint64_t nBaseLayer = range.baseLayer;
+    const uint64_t nLayerEnd = nBaseLayer + range.layerCount;
+    if (nBaseMip >= mipLevels || nMipEnd > mipLevels || nBaseLayer >= arrayLayers || nLayerEnd > arrayLayers)
+    {
+        throw std::runtime_error("Node '" + nodeName + "' binds image '" + handle + "' with imageRange mips [" +
+                                 std::to_string(nBaseMip) + ", " + std::to_string(nMipEnd) + ") and layers [" +
+                                 std::to_string(nBaseLayer) + ", " + std::to_string(nLayerEnd) +
+                                 "), which is outside the image's " + std::to_string(mipLevels) + " mip level(s) and " +
+                                 std::to_string(arrayLayers) + " array layer(s).");
+    }
+}
+
 /// A node's declaration that it uses a resource (the interface passed to RenderGraphBuilder).
 struct ResourceUse
 {
@@ -273,6 +327,12 @@ struct ResourceUse
     ResourceKind kind;      ///< Concrete resource kind.
     /// Optional byte range of a buffer resource to bind. Absent binds the whole buffer.
     std::optional<BufferRange> bufferRange = std::nullopt;
+    /// Optional mip-level and array-layer rectangle of an image resource to address. Absent addresses the
+    /// whole image. Validated against the declared or imported counts at `AddNode()`, `Build()` and
+    /// `Execute()`; setting it on a non-image is rejected. A rendered attachment with an explicit range
+    /// attaches a per-use view of that single mip and single layer (graph-owned images only); an imported
+    /// image still needs a single-mip, single-layer attachment.
+    std::optional<ImageSubresourceRange> imageRange = std::nullopt;
 };
 
 /// A `ResourceUse` after the graph has resolved it to concrete barrier state.
@@ -300,6 +360,12 @@ struct ResolvedResourceUse
     /// declaration. The barrier path deliberately ignores it - a range is a *binding* claim, not a
     /// claim that two uses touch disjoint bytes, so hazards stay per-resource and conservative.
     std::optional<BufferRange> bufferRange = std::nullopt;
+    /// Mip-level and array-layer rectangle of an image resource, carried through from the declaration.
+    /// Unlike `bufferRange`, the barrier path *does* track state per subresource for it: uses that address
+    /// disjoint mip/layer rectangles do not order each other, and adjacent subresources in the same state
+    /// coalesce into one barrier range. A whole-image fallback applies where disjoint tracking is unsafe;
+    /// `docs/RenderGraph.md`, "Image subresource ranges", lists the rules.
+    std::optional<ImageSubresourceRange> imageRange = std::nullopt;
 };
 
 }  // namespace Muyo::RenderGraph

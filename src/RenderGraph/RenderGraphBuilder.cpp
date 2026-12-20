@@ -66,11 +66,58 @@ std::optional<std::string> EnvironmentValue(const char* name)
 }
 #endif
 
-/// One spelling for the node-local heap-index key: `handle#usage`. Kept in one place because a
-/// divergent edit in either writer/reader makes GetHeapIndex silently return nullopt.
-std::string HeapIndexKey(const Muyo::RenderGraph::ResourceHandle& handle, Muyo::RenderGraph::ResourceUsage usage)
+/// One spelling for the node-local heap-index key: `handle#usage`, with an image-range suffix when the use
+/// declared one. Kept in one place because a divergent edit in either writer/reader makes `GetHeapIndex`
+/// silently return nullopt.
+///
+/// @param handle     Resource handle.
+/// @param usage      Semantic role.
+/// @param imageRange Declared image range, or nothing for a whole-image or non-image use.
+/// @return The map key for the use.
+std::string HeapIndexKey(const Muyo::RenderGraph::ResourceHandle& handle, Muyo::RenderGraph::ResourceUsage usage,
+                         std::optional<Muyo::RenderGraph::ImageSubresourceRange> imageRange = std::nullopt)
 {
-    return handle + "#" + std::to_string(static_cast<uint32_t>(usage));
+    std::string key = handle + "#" + std::to_string(static_cast<uint32_t>(usage));
+    if (imageRange.has_value())
+    {
+        key += "#m" + std::to_string(imageRange->baseMip) + "+" + std::to_string(imageRange->mipCount) + "l" +
+               std::to_string(imageRange->baseLayer) + "+" + std::to_string(imageRange->layerCount);
+    }
+    return key;
+}
+
+/// Store one use's heap index under its declared range key, and under the whole-image key too when the range
+/// is an explicit spelling of the whole image. The alias means a caller may look a whole-image use up either
+/// with the range it declared or with nothing, matching `GetHeapIndex`'s two obvious spellings.
+///
+/// @param indices   The node's (or execution's) use-key map to fill.
+/// @param use       The resolved use.
+/// @param pResource Resolved resource, or null.
+/// @param index     Heap index to store.
+void StoreHeapIndex(std::unordered_map<std::string, uint32_t>& indices,
+                    const Muyo::RenderGraph::ResolvedResourceUse& use,
+                    const Muyo::RenderGraph::IGraphResource* pResource, uint32_t index)
+{
+    indices[HeapIndexKey(use.handle, use.usage, use.imageRange)] = index;
+    if (!use.imageRange.has_value() || pResource == nullptr ||
+        pResource->GetResourceKind() != Muyo::RenderGraph::ResourceKind::IMAGE)
+    {
+        return;
+    }
+    const auto* pImage = static_cast<const Muyo::RenderGraph::IGraphImage*>(pResource);
+    if (Muyo::RenderGraph::IsWholeImageSubresourceRange(*use.imageRange, pImage->GetImageMipCount(),
+                                                        pImage->GetImageLayerCount()))
+    {
+        indices[HeapIndexKey(use.handle, use.usage)] = index;
+    }
+}
+
+/// @param seed  Running hash.
+/// @param value Field to mix in.
+/// @return The combined hash (the boost::hash_combine mix).
+std::size_t CombineDescriptorHash(std::size_t seed, std::size_t value)
+{
+    return seed ^ (value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2));
 }
 
 /// @param usage A resource use's semantic role.
@@ -124,6 +171,72 @@ VkImageAspectFlags AspectForFormat(VkFormat format)
 }
 
 uint32_t AlignUp(uint32_t nSize, uint32_t nAlignment) { return (nSize + nAlignment - 1) / nAlignment * nAlignment; }
+
+/// @param baseExtent Base extent of an image.
+/// @param baseMip    First mip level of the range being described.
+/// @return The extent of that mip level, clamped to at least 1x1; a shift is clamped so an unvalidated level
+///         cannot invoke undefined behaviour.
+VkExtent2D MipExtent(VkExtent2D baseExtent, uint32_t baseMip)
+{
+    const uint32_t nShift = std::min(baseMip, 31u);
+    return {std::max(1u, baseExtent.width >> nShift), std::max(1u, baseExtent.height >> nShift)};
+}
+
+/// @param use         An attachment use whose range has been bounds-validated.
+/// @param imageExtent Base extent of the image.
+/// @return The extent the attachment covers: the image extent reduced by the use's base mip level.
+VkExtent2D EffectiveAttachmentExtent(const Muyo::RenderGraph::ResolvedResourceUse& use, VkExtent2D imageExtent)
+{
+    return MipExtent(imageExtent, use.imageRange.has_value() ? use.imageRange->baseMip : 0);
+}
+
+/// Build the view create info for one image use.
+///
+/// A whole-image use, or an explicit range equal to the whole image, returns the image's own view create info
+/// so the whole-image descriptor key and attachment path stay byte-for-byte what they were. A partial range
+/// produces a derived create info with the use's mip/layer rectangle and the matching view type: `2D` for one
+/// layer, `2D_ARRAY` for more, satisfying `VUID-VkImageViewCreateInfo-imageViewType-04973`.
+///
+/// `VK_EXT_descriptor_heap` writes an image descriptor from a `VkImageViewCreateInfo` directly, so this is
+/// the per-use view the sampled and storage descriptor paths use; the rendered-attachment path materialises a
+/// `VkImageView` from the same description through `RenderGraphBuilder::Impl::ResolveAttachmentView`.
+///
+/// @param use   The resolved image use; its range is validated here against the image's counts.
+/// @param image The resolved image.
+/// @return The view create info identifying the per-use view.
+/// @throws std::runtime_error if the image's whole-image view type is neither 2D nor 2D-array (a partial range
+///         cannot be derived from a cube or other view type), or the declared range is invalid.
+VkImageViewCreateInfo ResolveImageUseViewCreateInfo(const Muyo::RenderGraph::ResolvedResourceUse& use,
+                                                    const Muyo::RenderGraph::IGraphImage& image)
+{
+    const VkImageViewCreateInfo& wholeView = image.GetImageViewCreateInfo();
+    if (!use.imageRange.has_value())
+    {
+        return wholeView;
+    }
+    const uint32_t nMips = image.GetImageMipCount();
+    const uint32_t nLayers = image.GetImageLayerCount();
+    const Muyo::RenderGraph::ImageSubresourceRange effective =
+        Muyo::RenderGraph::ResolveEffectiveImageRange(use, nMips, nLayers);
+    if (Muyo::RenderGraph::IsWholeImageSubresourceRange(effective, nMips, nLayers))
+    {
+        return wholeView;
+    }
+    if (wholeView.viewType != VK_IMAGE_VIEW_TYPE_2D && wholeView.viewType != VK_IMAGE_VIEW_TYPE_2D_ARRAY)
+    {
+        throw std::runtime_error(
+            "Image '" + use.handle +
+            "' is used with a partial imageRange, but its whole-image view is not a 2D or 2D-array view, so a "
+            "per-subresource view cannot be derived from it. Use the whole image or import a 2D image.");
+    }
+    VkImageViewCreateInfo view = wholeView;
+    view.viewType = Muyo::RenderGraph::ImageViewTypeForArrayLayers(effective.layerCount);
+    view.subresourceRange.baseMipLevel = effective.baseMip;
+    view.subresourceRange.levelCount = effective.mipCount;
+    view.subresourceRange.baseArrayLayer = effective.baseLayer;
+    view.subresourceRange.layerCount = effective.layerCount;
+    return view;
+}
 
 /// RAII Vulkan command-buffer label for one node.
 ///
@@ -329,15 +442,17 @@ struct RenderGraphBuilder::Impl
     ///
     /// Keyed on what the descriptor *says*, not on the resource handle: a repeated Build with the same
     /// resource hits, while a recreated resource at a new image/address misses even though its handle is
-    /// unchanged. Image entries compare the view create info and layout; buffer and acceleration-structure
-    /// entries compare device address and, for buffers, the range.
+    /// unchanged. Image entries compare the view create info and layout, which includes the image handle,
+    /// view type, format and subresource range - so two uses of one image over different mip/layer ranges
+    /// are distinct descriptors (#404, M12b); buffer and acceleration-structure entries compare device
+    /// address and, for buffers, the range.
     struct DescriptorKey
     {
         VkDescriptorType type = VK_DESCRIPTOR_TYPE_MAX_ENUM;  ///< Descriptor type.
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;     ///< Image layout, undefined for the others.
         VkDeviceAddress address = 0;                          ///< Buffer / AS device address.
         VkDeviceSize size = 0;                                ///< Buffer range in bytes.
-        VkImageViewCreateInfo view{};                         ///< Image view; unused by buffers and AS.
+        VkImageViewCreateInfo view{};                         ///< Image view identity; unused by buffers and AS.
         /// @param other Key to compare.
         /// @return True when both keys describe the same descriptor content.
         bool operator==(const DescriptorKey& other) const;
@@ -348,6 +463,94 @@ struct RenderGraphBuilder::Impl
         /// @param key Key to hash.
         /// @return Hash over the descriptor's content.
         std::size_t operator()(const DescriptorKey& key) const;
+    };
+
+    /// Identity of one rendered-attachment use for the "already written, so LOAD instead of CLEAR" set.
+    ///
+    /// Keyed by the subresource rectangle too: a node attaching two mips or layers of one image as separate
+    /// attachments has two distinct first writes, and both must clear. A whole-image attachment uses the
+    /// image's full range, so the key is identical to the handle-only key it replaced.
+    struct AttachmentWriteKey
+    {
+        ResourceHandle handle;    ///< Image handle.
+        uint32_t baseMip = 0;     ///< First mip level attached.
+        uint32_t mipCount = 0;    ///< Mip levels attached.
+        uint32_t baseLayer = 0;   ///< First array layer attached.
+        uint32_t layerCount = 0;  ///< Array layers attached.
+        /// @param other Key to compare.
+        /// @return True when both keys name the same subresource rectangle of the same image.
+        bool operator==(const AttachmentWriteKey& other) const = default;
+    };
+    /// Hashes the fields `AttachmentWriteKey::operator==` compares.
+    struct AttachmentWriteKeyHash
+    {
+        /// @param key Key to hash.
+        /// @return Hash over the key's fields.
+        std::size_t operator()(const AttachmentWriteKey& key) const
+        {
+            std::size_t seed = std::hash<std::string>{}(key.handle);
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(key.baseMip));
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(key.mipCount));
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(key.baseLayer));
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(key.layerCount));
+            return seed;
+        }
+    };
+    /// Set of rendered-attachment writes already cleared in this execution.
+    using AttachmentWriteSet = std::unordered_set<AttachmentWriteKey, AttachmentWriteKeyHash>;
+
+    /// Identity of a materialised per-subresource `VkImageView` for a graph-owned rendered attachment.
+    ///
+    /// The graph creates and owns these views through `IGraphResourceAllocator::CreateImageView` because a
+    /// dynamic-rendering attachment needs a real `VkImageView`; the descriptor-heap path uses the view create
+    /// info directly and needs none. Keyed on every field the create info is built from, so a recreated image
+    /// at a new handle or a different range/format gets its own view.
+    struct AttachmentViewKey
+    {
+        VkImage image = VK_NULL_HANDLE;                    ///< Image the view is created from.
+        VkImageViewType viewType = VK_IMAGE_VIEW_TYPE_2D;  ///< Derived view type.
+        VkFormat format = VK_FORMAT_UNDEFINED;             ///< View format.
+        VkImageViewCreateFlags flags = 0;                  ///< View create flags.
+        VkComponentMapping components{};                   ///< Component swizzle.
+        VkImageAspectFlags aspectMask = 0;                 ///< View aspect mask.
+        uint32_t baseMipLevel = 0;                         ///< First mip level.
+        uint32_t levelCount = 0;                           ///< Mip levels.
+        uint32_t baseArrayLayer = 0;                       ///< First array layer.
+        uint32_t layerCount = 0;                           ///< Array layers.
+        /// @param other Key to compare.
+        /// @return True when both keys identify the same view description.
+        bool operator==(const AttachmentViewKey& other) const
+        {
+            return image == other.image && viewType == other.viewType && format == other.format &&
+                   flags == other.flags && components.r == other.components.r && components.g == other.components.g &&
+                   components.b == other.components.b && components.a == other.components.a &&
+                   aspectMask == other.aspectMask && baseMipLevel == other.baseMipLevel &&
+                   levelCount == other.levelCount && baseArrayLayer == other.baseArrayLayer &&
+                   layerCount == other.layerCount;
+        }
+    };
+    /// Hashes the fields `AttachmentViewKey::operator==` compares.
+    struct AttachmentViewKeyHash
+    {
+        /// @param key Key to hash.
+        /// @return Hash over the view description.
+        std::size_t operator()(const AttachmentViewKey& key) const
+        {
+            std::size_t seed = std::hash<uint64_t>{}(reinterpret_cast<uint64_t>(key.image));
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(static_cast<uint32_t>(key.viewType)));
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(static_cast<uint32_t>(key.format)));
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(key.flags));
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(key.components.r));
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(key.components.g));
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(key.components.b));
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(key.components.a));
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(key.aspectMask));
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(key.baseMipLevel));
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(key.levelCount));
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(key.baseArrayLayer));
+            seed = CombineDescriptorHash(seed, std::hash<uint32_t>{}(key.layerCount));
+            return seed;
+        }
     };
 
     /// Typed descriptor-heap regions the graph binds a resource into. Samplers are not graph-bound.
@@ -558,8 +761,7 @@ struct RenderGraphBuilder::Impl
     /// @param clearValues      Clear values gathered so far.
     /// @return True when a render pass was begun.
     bool BeginRendering(VkCommandBuffer cmdBuf, const CompiledRenderGraphNode& rgn, RenderGraphNodeContext& ctx,
-                        std::unordered_set<ResourceHandle>& alreadyWritten,
-                        std::vector<VkRenderingAttachmentInfo>& colorAttachments,
+                        AttachmentWriteSet& alreadyWritten, std::vector<VkRenderingAttachmentInfo>& colorAttachments,
                         std::vector<VkClearValue>& clearValues);
 
     // Derive every graph-owned transient's live range and reject a read that no write precedes.
@@ -573,17 +775,70 @@ struct RenderGraphBuilder::Impl
     /// @param executionOrder Node order to derive the ranges from.
     void ValidateTransientLifetimes(const std::vector<std::string>& executionOrder);
 
-    /// Validate every rendered-attachment use in one node: its image must have one mip level and one array
-    /// layer because the graph attaches that image's whole-image view (#404).
+    /// Resolve the mip-level and array-layer counts a handle reports, preferring an import over a declaration.
+    ///
+    /// Imports win over declarations, matching `ResolveResource`. A handle that names neither, or an import
+    /// that is not an image, answers `{1, 1}` - the fallback the attachment-shape check has always used when
+    /// it cannot see image counts.
+    ///
+    /// @param handle Resource handle to look up.
+    /// @return Mip level count and array layer count.
+    std::pair<uint32_t, uint32_t> ResolveImageMipAndLayerCounts(const ResourceHandle& handle) const;
+
+    /// Validate every image subresource range in one node against the image's current mip/layer counts.
+    ///
+    /// Also rejects a range on a non-image and a partial range whose image's whole-image view cannot yield a
+    /// per-subresource view (a view type other than 2D or 2D-array). Called at `AddNode` before the extent
+    /// check, at `Build` before allocation, and at `Execute` before recording, so a changed declaration or a
+    /// re-pointed import is reported by name.
+    ///
+    /// @param nodeName Node whose uses are checked, named in the error.
+    /// @param uses     The node's resolved uses.
+    /// @throws std::runtime_error if a use sets `imageRange` on a non-image, or the range is empty or outside
+    ///         the image's mip-level or array-layer count.
+    void ValidateNodeImageSubresourceRanges(const std::string& nodeName,
+                                            const std::vector<ResolvedResourceUse>& uses) const;
+
+    /// Validate every rendered-attachment use in one node.
+    ///
+    /// M12b allows a graph-owned multi-mip or multi-layer image to be attached when its use declares an
+    /// `imageRange` selecting exactly one mip level and one array layer; the graph attaches a per-use view of
+    /// that rectangle. Without a range the graph attaches the image's whole-image view, so the image must
+    /// declare one mip level and one array layer, and an imported image's attachment still has to be a
+    /// single-mip single-layer image because the graph does not create views on caller-owned images.
     ///
     /// Called at `AddNode` for the declaration, at `Build` before allocation so a changed declaration or a
     /// re-pointed import is caught before anything is created, and at `Execute` before recording so an
     /// import re-pointed between executions without a rebuild is still rejected by name.
+    ///
     /// @param nodeName Node whose uses are checked, named in the error.
     /// @param uses     The node's resolved uses.
-    /// @throws std::runtime_error if an attachment use names an image with more than one mip or array layer.
+    /// @throws std::runtime_error if an attachment use's effective range does not cover exactly one mip
+    ///         level and one array layer, or if it needs a per-use view on an imported image.
     void ValidateNodeAttachmentImageShapes(const std::string& nodeName,
                                            const std::vector<ResolvedResourceUse>& uses) const;
+
+    /// Return the view a rendered-attachment use attaches.
+    ///
+    /// A whole-image use (or an explicit range covering the whole image) attaches the image's own
+    /// whole-image view, exactly as before M12b. A partial range on a graph-owned image materialises and
+    /// caches a `VkImageView` from `ResolveImageUseViewCreateInfo` through the injected allocator; the view
+    /// belongs to the graph and is destroyed when its image goes away, or with the builder.
+    ///
+    /// @param nodeName Node declaring the attachment, named in the error.
+    /// @param use      The attachment use; its range must already be validated.
+    /// @param image    The resolved image.
+    /// @return The view to place in `VkRenderingAttachmentInfo::imageView`.
+    /// @throws std::runtime_error if the use needs a per-subresource view on an imported image, or the image
+    ///         is otherwise not graph-owned.
+    VkImageView ResolveAttachmentView(const std::string& nodeName, const ResolvedResourceUse& use,
+                                      const IGraphImage& image);
+
+    /// Destroy every cached per-subresource attachment view created from `image`.
+    /// @param image Image whose views are no longer referenced; the GPU must be idle.
+    void DestroyAttachmentViewsForImage(VkImage image);
+    /// Destroy every cached per-subresource attachment view. The GPU must be idle.
+    void DestroyAllAttachmentViews();
 
     /// @param executionOrder Node order used to derive live ranges and queue-family domains.
     /// @return Every used aliased transient's planning identity, sorted by handle so the key and the
@@ -747,8 +1002,20 @@ struct RenderGraphBuilder::Impl
     std::unordered_map<ResourceHandle, TransientLiveRange> m_transientLiveRanges;
 
     // Tracked resource access state for barrier generation between nodes. The derivation lives in
-    // RenderGraphBarrier.h, as a free function, so the masks can be tested without a device.
+    // RenderGraphBarrier.h, as a free function, so the masks can be tested without a device. For an image
+    // tracked per subresource this is the whole-image fallback state and the initial seed; the live state is
+    // in `m_imageSubresourceStates`.
     std::unordered_map<ResourceHandle, BarrierPriorState> m_resourceAccessStates;
+    /// Per-subresource image state for one execution (#404, M12b): images whose uses address mip/layer ranges
+    /// are tracked by disjoint rectangular partitions here, so disjoint ranges do not barrier each other.
+    SubresourceStateMap m_imageSubresourceStates;
+    /// Handles whose uses stay on the whole-image fallback even when they declare an image range: both ends of
+    /// every transient aliasing hand-over, and every resource the execution plan hands across a queue family.
+    /// Host writes set the same fallback on the state itself (`ApplyHostWrites`).
+    std::unordered_set<ResourceHandle> m_wholeImageFallbackHandles;
+    /// Per-subresource attachment views the graph created on graph-owned images, keyed by their description;
+    /// destroyed when the image is torn down, when `ReleaseCachedDeviceObjects()` runs, or with the builder.
+    std::unordered_map<AttachmentViewKey, VkImageView, AttachmentViewKeyHash> m_attachmentViews;
     /// The previous slot occupant's last-use scope for each aliased transient, computed at Build and seeded into
     /// `m_resourceAccessStates` at Execute so the successor's first barrier waits for it (#366).
     std::unordered_map<ResourceHandle, AliasHandoverSource> m_aliasHandoverSources;
@@ -883,6 +1150,9 @@ RenderGraphBuilder::Impl::~Impl()
     m_compiledGraph.Destroy(m_vkDevice);
     DestroyCachedPipelines();
     ReleaseCachedDescriptors();
+    // The GPU is idle, so the graph-owned per-subresource attachment views can be destroyed; they name
+    // images that are torn down next (transients below) or with this builder (owned resources).
+    DestroyAllAttachmentViews();
     // After the compiled graph, because its descriptors and pipelines name these buffers, and before the
     // device goes away, because the blocks hold memory this class owns.
     DestroyAliasedTransients();
@@ -974,14 +1244,6 @@ std::string RenderGraphBuilder::ToDot() const { return m_impl->ToDot(); }
 
 namespace
 {
-/// @param seed  Running hash.
-/// @param value Field to mix in.
-/// @return The combined hash (the boost::hash_combine mix).
-std::size_t CombineDescriptorHash(std::size_t seed, std::size_t value)
-{
-    return seed ^ (value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2));
-}
-
 /// Append a scalar field to a pipeline-cache key. The key is a byte string rather than a hash so two
 /// different declarations cannot collide into the wrong pipeline.
 template <typename T>
@@ -1129,6 +1391,9 @@ void RenderGraphBuilder::Impl::ReleaseCachedDeviceObjects()
 {
     DestroyCachedPipelines();
     ReleaseCachedDescriptors();
+    // The caller promises the GPU is idle; dropping the per-subresource attachment views keeps a swapchain
+    // or image re-point from holding stale view handles. The next Build/Execute recreates them on demand.
+    DestroyAllAttachmentViews();
 }
 
 void RenderGraphBuilder::Impl::DestroyCachedPipelines()
@@ -1405,7 +1670,12 @@ std::optional<RenderGraphBuilder::Impl::HeapDescriptorSpec> RenderGraphBuilder::
             spec.key.type = spec.type;
             spec.key.layout = use.usage == ResourceUsage::SAMPLED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                                                                   : VK_IMAGE_LAYOUT_GENERAL;
-            spec.key.view = pImage->GetImageViewCreateInfo();
+            // The descriptor-heap image descriptor is written from a view create info, so the per-use view
+            // is a narrowed create info: whole-image for an absent/whole range, otherwise a 2D or 2D-array
+            // view over the declared mip/layer rectangle. The key compares the view fields the descriptor
+            // write depends on, including image, type and subresource range, so two ranges of one image
+            // never share a descriptor (#404, M12b).
+            spec.key.view = ResolveImageUseViewCreateInfo(use, *pImage);
             break;
         }
         case HeapRegion::Buffer:
@@ -1820,7 +2090,7 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
             {
                 it->second = AcquireHeapDescriptor(*spec);
             }
-            result.heapIndices[HeapIndexKey(use.handle, use.usage)] = it->second.index;
+            StoreHeapIndex(result.heapIndices, use, pResource, it->second.index);
         }
 
         std::vector<VkPushConstantRange> pushConstantRanges;
@@ -2187,44 +2457,81 @@ bool IsRenderedAttachmentUsage(ResourceUsage usage)
            usage == ResourceUsage::PRESENT;
 }
 
-/// Check that an image used as a rendered attachment has one mip level and one array layer.
+/// Check that a rendered attachment use covers exactly one mip level and one array layer.
 ///
-/// The graph creates one view per image and attaches that view, so a multi-mip image would hand
+/// Without `imageRange` the graph attaches the image's whole-image view, so a multi-mip image would hand
 /// `vkCmdBeginRendering` a view covering several mip levels - invalid because dynamic rendering requires an
 /// attachment view to cover a single mip level (`VUID-VkRenderingAttachmentInfo-imageView-12486`) - and a
 /// multi-layer image would attach a multi-layer view while `VkRenderingInfo::layerCount` is 1, silently
-/// rendering only layer 0 while every barrier covers the whole array. Per-use mip/layer views are M12b
-/// (#404); until they exist, the declaration is rejected here by name.
+/// rendering only layer 0 while every barrier covers the array (#404, M12a). M12b lets a graph-owned image
+/// declare an `imageRange` selecting one mip and one layer, for which the graph attaches a per-use view; an
+/// imported image keeps the whole-image-view path, so its declared range cannot narrow more than the image.
 ///
 /// @param nodeName    Node declaring the attachment; named in the message.
 /// @param use         The attachment use; names the image and its role.
 /// @param mipLevels   The image's mip level count.
 /// @param arrayLayers The image's array layer count.
-/// @throws std::runtime_error if `mipLevels` or `arrayLayers` is not 1.
+/// @param bImported   True when the image is imported and the caller supplies its whole-image view.
+/// @throws std::runtime_error if the attachment's effective range does not cover exactly one mip level and one
+///         array layer, or if it needs a per-use view on an imported image.
 void ValidateAttachmentImageShape(const std::string& nodeName, const ResolvedResourceUse& use, uint32_t mipLevels,
-                                  uint32_t arrayLayers)
+                                  uint32_t arrayLayers, bool bImported)
 {
     if (!IsRenderedAttachmentUsage(use.usage) || use.kind != ResourceKind::IMAGE) return;
 
-    if (mipLevels != 1)
+    const ImageSubresourceRange effective =
+        use.imageRange.has_value()
+            ? *use.imageRange
+            : ImageSubresourceRange{.baseMip = 0, .mipCount = mipLevels, .baseLayer = 0, .layerCount = arrayLayers};
+    const bool bWholeImageView =
+        !use.imageRange.has_value() || IsWholeImageSubresourceRange(effective, mipLevels, arrayLayers);
+
+    if (effective.mipCount != 1)
     {
+        if (!use.imageRange.has_value())
+        {
+            throw std::runtime_error(
+                "Node '" + nodeName + "' attaches image '" + use.handle + "' as " + NameOf(use.usage) +
+                ", but the image has " + std::to_string(mipLevels) +
+                " mip levels. The graph attaches the image's whole-image view when imageRange is unset, and "
+                "dynamic rendering requires an attachment view to cover a single mip level "
+                "(VUID-VkRenderingAttachmentInfo-imageView-12486); set imageRange to a single mip level for a "
+                "graph-owned image, declare mips = 1, or import a single-mip image (#404).");
+        }
         throw std::runtime_error(
             "Node '" + nodeName + "' attaches image '" + use.handle + "' as " + NameOf(use.usage) +
-            ", but the image has " + std::to_string(mipLevels) +
-            " mip levels. The graph attaches the image's whole-image view, and dynamic rendering requires an "
-            "attachment view to cover a single mip level (VUID-VkRenderingAttachmentInfo-imageView-12486); "
-            "per-mip attachment views are tracked in #404. Declare mips = 1 for a graph-owned image, or import a "
-            "single-mip image.");
+            " with imageRange mips [" + std::to_string(effective.baseMip) + ", " +
+            std::to_string(effective.baseMip + effective.mipCount) +
+            "), but dynamic rendering requires an attachment view to cover a single mip level "
+            "(VUID-VkRenderingAttachmentInfo-imageView-12486). Set imageRange.mipCount = 1, or leave imageRange "
+            "unset for a single-mip image (#404).");
     }
-    if (arrayLayers != 1)
+    if (effective.layerCount != 1)
     {
+        if (!use.imageRange.has_value())
+        {
+            throw std::runtime_error(
+                "Node '" + nodeName + "' attaches image '" + use.handle + "' as " + NameOf(use.usage) +
+                ", but the image has " + std::to_string(arrayLayers) +
+                " array layers. The graph attaches the image's whole-image view when imageRange is unset and "
+                "renders VkRenderingInfo::layerCount = 1, so only layer 0 would be written while every barrier "
+                "covers all layers; set imageRange to a single array layer for a graph-owned image, declare "
+                "layers = 1, or import a single-layer image (#404).");
+        }
         throw std::runtime_error(
             "Node '" + nodeName + "' attaches image '" + use.handle + "' as " + NameOf(use.usage) +
-            ", but the image has " + std::to_string(arrayLayers) +
-            " array layers. The graph attaches the image's whole-image view and renders "
-            "VkRenderingInfo::layerCount = 1, so only layer 0 would be written while every barrier covers all "
-            "layers; per-layer attachment views are tracked in #404. Declare layers = 1 for a graph-owned image, "
-            "or import a single-layer image.");
+            " with imageRange layers [" + std::to_string(effective.baseLayer) + ", " +
+            std::to_string(effective.baseLayer + effective.layerCount) +
+            "), but the graph renders VkRenderingInfo::layerCount = 1 and attaches one single-layer view. Set "
+            "imageRange.layerCount = 1, or leave imageRange unset for a single-layer image (#404).");
+    }
+    if (bImported && !bWholeImageView)
+    {
+        throw std::runtime_error(
+            "Node '" + nodeName + "' attaches imported image '" + use.handle + "' as " + NameOf(use.usage) +
+            " with a partial imageRange. The graph attaches the caller's whole-image view for an imported image "
+            "and does not create per-subresource views on caller-owned images (#404 follow-up); import one image "
+            "per mip or layer, or use a single-mip, single-layer image for an attachment.");
     }
 }
 
@@ -2472,34 +2779,136 @@ void ValidateUseAgainstResource(const std::string& nodeName, const ResourceUse& 
 }
 }  // namespace
 
-void RenderGraphBuilder::Impl::ValidateNodeAttachmentImageShapes(const std::string& nodeName,
-                                                                 const std::vector<ResolvedResourceUse>& uses) const
+std::pair<uint32_t, uint32_t> RenderGraphBuilder::Impl::ResolveImageMipAndLayerCounts(
+    const ResourceHandle& handle) const
+{
+    // Imported first, matching `ResolveResource`: an import wins over a declaration of the same handle.
+    if (const auto it = m_importedResources.find(handle); it != m_importedResources.end() && it->second != nullptr &&
+                                                          it->second->GetResourceKind() == ResourceKind::IMAGE)
+    {
+        const auto* pImage = static_cast<const IGraphImage*>(it->second);
+        return {pImage->GetImageMipCount(), pImage->GetImageLayerCount()};
+    }
+    if (const std::optional<ResourceDesc> desc = GetResourceDesc(handle); desc.has_value())
+    {
+        if (const auto* pImageDesc = std::get_if<ImageResourceDesc>(&*desc))
+        {
+            return {pImageDesc->mips, pImageDesc->layers};
+        }
+    }
+    return {1, 1};
+}
+
+void RenderGraphBuilder::Impl::ValidateNodeImageSubresourceRanges(const std::string& nodeName,
+                                                                  const std::vector<ResolvedResourceUse>& uses) const
 {
     for (const ResolvedResourceUse& use : uses)
     {
-        if (!IsRenderedAttachmentUsage(use.usage) || use.kind != ResourceKind::IMAGE) continue;
+        if (!use.imageRange.has_value()) continue;
+        if (use.kind != ResourceKind::IMAGE)
+        {
+            throw std::runtime_error("Node '" + nodeName + "' sets imageRange on resource '" + use.handle +
+                                     "', but it uses the resource as " + ArticleForKind(use.kind) +
+                                     NameOfKind(use.kind) + "; only images have mip levels and array layers.");
+        }
+        const auto [mipLevels, arrayLayers] = ResolveImageMipAndLayerCounts(use.handle);
+        ValidateImageSubresourceRange(nodeName, use.handle, *use.imageRange, mipLevels, arrayLayers);
 
-        uint32_t mipLevels = 1;
-        uint32_t arrayLayers = 1;
-        // Imported first, matching `ResolveResource`: an import wins over a declaration of the same handle.
-        if (const auto it = m_importedResources.find(use.handle); it != m_importedResources.end() &&
-                                                                  it->second != nullptr &&
-                                                                  it->second->GetResourceKind() == ResourceKind::IMAGE)
+        // A partial range on a sampled/storage use binds a per-use view derived from the image's whole-image
+        // view create info. Graph-owned views are always 2D or 2D-array; an imported image's caller-supplied
+        // view could be a cube or another type that a partial range cannot narrow.
+        const bool bWholeRange = IsWholeImageSubresourceRange(*use.imageRange, mipLevels, arrayLayers);
+        if (bWholeRange) continue;
+        if (use.usage != ResourceUsage::SAMPLED && use.usage != ResourceUsage::STORAGE_IMAGE) continue;
+        const auto imported = m_importedResources.find(use.handle);
+        if (imported == m_importedResources.end() || imported->second == nullptr ||
+            imported->second->GetResourceKind() != ResourceKind::IMAGE)
         {
-            const auto* pImage = static_cast<const IGraphImage*>(it->second);
-            mipLevels = pImage->GetImageMipCount();
-            arrayLayers = pImage->GetImageLayerCount();
+            continue;
         }
-        else if (const std::optional<ResourceDesc> desc = GetResourceDesc(use.handle); desc.has_value())
+        const VkImageViewType viewType =
+            static_cast<const IGraphImage*>(imported->second)->GetImageViewCreateInfo().viewType;
+        if (viewType != VK_IMAGE_VIEW_TYPE_2D && viewType != VK_IMAGE_VIEW_TYPE_2D_ARRAY)
         {
-            if (const auto* pImageDesc = std::get_if<ImageResourceDesc>(&*desc))
-            {
-                mipLevels = pImageDesc->mips;
-                arrayLayers = pImageDesc->layers;
-            }
+            throw std::runtime_error(
+                "Node '" + nodeName + "' uses imported image '" + use.handle + "' as " + NameOf(use.usage) +
+                " over a partial imageRange, but the imported image's view is not a 2D or 2D-array view, so a "
+                "per-subresource view cannot be derived from it. Use the whole image or import a 2D image.");
         }
-        ValidateAttachmentImageShape(nodeName, use, mipLevels, arrayLayers);
     }
+}
+
+void RenderGraphBuilder::Impl::ValidateNodeAttachmentImageShapes(const std::string& nodeName,
+                                                                 const std::vector<ResolvedResourceUse>& uses) const
+{
+    // Range bounds first: the attachment shape check below reads the effective range and assumes it is
+    // inside the image.
+    ValidateNodeImageSubresourceRanges(nodeName, uses);
+    for (const ResolvedResourceUse& use : uses)
+    {
+        if (!IsRenderedAttachmentUsage(use.usage) || use.kind != ResourceKind::IMAGE) continue;
+        const auto [mipLevels, arrayLayers] = ResolveImageMipAndLayerCounts(use.handle);
+        ValidateAttachmentImageShape(nodeName, use, mipLevels, arrayLayers, IsImportedResource(use.handle));
+    }
+}
+
+VkImageView RenderGraphBuilder::Impl::ResolveAttachmentView(const std::string& nodeName, const ResolvedResourceUse& use,
+                                                            const IGraphImage& image)
+{
+    const uint32_t nMips = image.GetImageMipCount();
+    const uint32_t nLayers = image.GetImageLayerCount();
+    const ImageSubresourceRange effective = ResolveEffectiveImageRange(use, nMips, nLayers);
+    if (IsWholeImageSubresourceRange(effective, nMips, nLayers))
+    {
+        return image.getView();
+    }
+    if (IsImportedResource(use.handle))
+    {
+        throw std::runtime_error(
+            "Node '" + nodeName + "' attaches imported image '" + use.handle +
+            "' with a partial imageRange, but the graph does not create per-subresource views on caller-owned "
+            "images (#404 follow-up).");
+    }
+
+    const VkImageViewCreateInfo viewInfo = ResolveImageUseViewCreateInfo(use, image);
+    const AttachmentViewKey key{.image = viewInfo.image,
+                                .viewType = viewInfo.viewType,
+                                .format = viewInfo.format,
+                                .flags = viewInfo.flags,
+                                .components = viewInfo.components,
+                                .aspectMask = viewInfo.subresourceRange.aspectMask,
+                                .baseMipLevel = viewInfo.subresourceRange.baseMipLevel,
+                                .levelCount = viewInfo.subresourceRange.levelCount,
+                                .baseArrayLayer = viewInfo.subresourceRange.baseArrayLayer,
+                                .layerCount = viewInfo.subresourceRange.layerCount};
+    if (const auto it = m_attachmentViews.find(key); it != m_attachmentViews.end()) return it->second;
+
+    const VkImageView view = m_services.resourceAllocator->CreateImageView(viewInfo);
+    m_attachmentViews.emplace(key, view);
+    return view;
+}
+
+void RenderGraphBuilder::Impl::DestroyAttachmentViewsForImage(VkImage image)
+{
+    for (auto it = m_attachmentViews.begin(); it != m_attachmentViews.end();)
+    {
+        if (it->first.image != image)
+        {
+            ++it;
+            continue;
+        }
+        if (it->second != VK_NULL_HANDLE) m_services.resourceAllocator->DestroyImageView(it->second);
+        it = m_attachmentViews.erase(it);
+    }
+}
+
+void RenderGraphBuilder::Impl::DestroyAllAttachmentViews()
+{
+    for (const auto& [key, view] : m_attachmentViews)
+    {
+        if (view != VK_NULL_HANDLE) m_services.resourceAllocator->DestroyImageView(view);
+    }
+    m_attachmentViews.clear();
 }
 
 /// Check a node's shader/execute shape against its queue type (#132), and reject shader names on the
@@ -2868,24 +3277,34 @@ void RenderGraphBuilder::Impl::AddNode(const RenderGraphNodeCreateInfo& nodeCrea
         rgn.resourceUses.push_back(std::move(resolved));
     }
 
+    // A node's image ranges are declaration-level: validate them against the declared or imported mip/layer
+    // counts before the extent loop reads a base mip level. `ValidateNodeAttachmentImageShapes` repeats this
+    // check below for the attachment roles.
+    ValidateNodeImageSubresourceRanges(nodeName, rgn.resourceUses);
+
     // One framebuffer per node, so every attachment has to resolve to the same extent (#132). Two
     // different sizes are a declaration error; the render pass would be built from one of them and the
-    // other attachment would be the wrong size for it.
+    // other attachment would be the wrong size for it. The extent compared is the one the attachment's base
+    // mip covers: attaching mip 1 of an 8x8 image is a 4x4 attachment, not an 8x8 one.
     const ResolvedResourceUse* pFirstAttachment = nullptr;
+    VkExtent2D firstAttachmentExtent{0, 0};
     for (const ResolvedResourceUse& use : rgn.resourceUses)
     {
         if (!IsAttachmentUsage(use.usage)) continue;
+        const VkExtent2D attachmentExtent = EffectiveAttachmentExtent(use, {use.extent.width, use.extent.height});
         if (pFirstAttachment == nullptr)
         {
             pFirstAttachment = &use;
+            firstAttachmentExtent = attachmentExtent;
             continue;
         }
-        if (use.extent.width != pFirstAttachment->extent.width || use.extent.height != pFirstAttachment->extent.height)
+        if (attachmentExtent.width != firstAttachmentExtent.width ||
+            attachmentExtent.height != firstAttachmentExtent.height)
         {
             throw std::runtime_error(
-                "Node '" + nodeName + "' attaches '" + use.handle + "' at " + std::to_string(use.extent.width) + "x" +
-                std::to_string(use.extent.height) + " and '" + pFirstAttachment->handle + "' at " +
-                std::to_string(pFirstAttachment->extent.width) + "x" + std::to_string(pFirstAttachment->extent.height) +
+                "Node '" + nodeName + "' attaches '" + use.handle + "' at " + std::to_string(attachmentExtent.width) +
+                "x" + std::to_string(attachmentExtent.height) + " and '" + pFirstAttachment->handle + "' at " +
+                std::to_string(firstAttachmentExtent.width) + "x" + std::to_string(firstAttachmentExtent.height) +
                 "; one framebuffer needs one extent.");
         }
     }
@@ -3014,6 +3433,12 @@ void RenderGraphBuilder::Impl::DestroyAliasedTransients()
     for (TransientSlotStorage& storage : m_transientSlots)
     {
         storage.buffers.clear();
+        // Per-subresource attachment views name this slot's transient images: destroy the views before the
+        // images they were created from, exactly as each image's own whole-image view is destroyed first.
+        for (const auto& entry : storage.images)
+        {
+            DestroyAttachmentViewsForImage(entry.second->getImage());
+        }
         storage.images.clear();
         for (GraphMemoryBlock& block : storage.blocks) m_services.resourceAllocator->FreeAliasingBlock(block);
         storage.blocks.clear();
@@ -3308,6 +3733,9 @@ void RenderGraphBuilder::Impl::BuildAliasedTransients(const std::vector<Transien
 
 void RenderGraphBuilder::Impl::Build()
 {
+    // Rebuilt below from this build's plan. Cleared first so a failed `Build()` cannot leave a previous
+    // build's whole-image fallback set behind.
+    m_wholeImageFallbackHandles.clear();
     if (m_dependencyGraph.HasCycle())
     {
         throw std::runtime_error("Render graph contains a cycle!");
@@ -3322,9 +3750,10 @@ void RenderGraphBuilder::Impl::Build()
     // Before allocating anything: a declaration error should not cost an allocation, and this needs only
     // the order and the declarations.
     ValidateTransientLifetimes(executionOrder);
-    // Attachment image shape is declaration-level too: a declaration changed since `AddNode`, or an imported
-    // image re-pointed before this build, is rejected before any allocation. `Execute` repeats the check
-    // for an import re-pointed between executions without a rebuild (#83, #404).
+    // Image use ranges and attachment shape are declaration-level too: a declaration changed since `AddNode`,
+    // or an imported image re-pointed before this build, is rejected before any allocation. The check begins
+    // with subresource-range bounds and then applies the rendered-attachment single-mip/single-layer rule.
+    // `Execute` repeats it for an import re-pointed between executions without a rebuild (#83, #404).
     for (const std::string& nodeName : executionOrder)
     {
         ValidateNodeAttachmentImageShapes(nodeName, m_renderGraphNodes.at(nodeName).resourceUses);
@@ -3421,6 +3850,11 @@ void RenderGraphBuilder::Impl::Build()
             m_executor.WaitIdle();
             DestroyCachedPipelines();
             ReleaseCachedDescriptors();
+            // Per-subresource attachment views name the old image; the GPU is idle, so they go with it.
+            if (existing->second != nullptr && existing->second->GetResourceKind() == ResourceKind::IMAGE)
+            {
+                DestroyAttachmentViewsForImage(static_cast<const IGraphImage*>(existing->second.get())->getImage());
+            }
             m_ownedResources.erase(existing);
         }
         m_ownedResources.emplace(handle, AllocateResource(effectiveDesc, *m_services.resourceAllocator,
@@ -3471,6 +3905,22 @@ void RenderGraphBuilder::Impl::Build()
         // changes. Today Build() always reruns after a device change (a builder is recreated), but a
         // caller that reused a compiled graph across devices would have to rebuild it.
         m_compiledGraph.RebuildExecutionPlan(GetQueueFamilies());
+
+        // Whole-image fallback set (#404, M12b): a transient image that shares its aliasing slot with another
+        // transient, or an image the plan hands between queue families, cannot be tracked per subresource
+        // safely. Mark both ends of every aliasing hand-over (the predecessor's memory is reused, and the
+        // successor's first use must wait for the predecessor's whole use) and every transferred resource. A
+        // host write marks the same fallback on the state itself at `Execute`.
+        m_wholeImageFallbackHandles.clear();
+        for (const TransientAliasHandover& handover : TransientAliasHandovers(m_transientMemoryPlan))
+        {
+            m_wholeImageFallbackHandles.insert(handover.from);
+            m_wholeImageFallbackHandles.insert(handover.to);
+        }
+        for (const RenderGraphQueueTransfer& transfer : m_compiledGraph.GetExecutionPlan().transfers)
+        {
+            m_wholeImageFallbackHandles.insert(transfer.handle);
+        }
     }
     catch (...)
     {
@@ -3480,14 +3930,14 @@ void RenderGraphBuilder::Impl::Build()
         // holding half a pass list is one Execute() would run with a plan that was never derived, and the
         // objects in it would otherwise still be alive when the device is destroyed, which is exactly the
         // leaked-object error that erases the diagnostic this issue exists to deliver.
+        m_wholeImageFallbackHandles.clear();
         m_compiledGraph.Destroy(m_vkDevice);
         throw;
     }
 }
 
 bool RenderGraphBuilder::Impl::BeginRendering(VkCommandBuffer cmdBuf, const CompiledRenderGraphNode& rgn,
-                                              RenderGraphNodeContext& /*ctx*/,
-                                              std::unordered_set<ResourceHandle>& alreadyWritten,
+                                              RenderGraphNodeContext& /*ctx*/, AttachmentWriteSet& alreadyWritten,
                                               std::vector<VkRenderingAttachmentInfo>& colorAttachments,
                                               std::vector<VkClearValue>& clearValues)
 {
@@ -3513,12 +3963,23 @@ bool RenderGraphBuilder::Impl::BeginRendering(VkCommandBuffer cmdBuf, const Comp
         if (pResource == nullptr || pResource->GetResourceKind() != ResourceKind::IMAGE) continue;
         const auto* image = static_cast<const IGraphImage*>(pResource);
 
+        // The effective range identifies this attachment's first-write state and drives the per-use view:
+        // a ranged use attaches only its rectangle, so a node attaching mip 0 and another attaching mip 1 are
+        // two distinct first writes, each cleared once.
+        const ImageSubresourceRange effectiveRange =
+            ResolveEffectiveImageRange(use, image->GetImageMipCount(), image->GetImageLayerCount());
+        const AttachmentWriteKey writeKey{.handle = use.handle,
+                                          .baseMip = effectiveRange.baseMip,
+                                          .mipCount = effectiveRange.mipCount,
+                                          .baseLayer = effectiveRange.baseLayer,
+                                          .layerCount = effectiveRange.layerCount};
+
         VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-        attachment.imageView = image->getView();
+        attachment.imageView = ResolveAttachmentView(rgn.name, use, *image);
         attachment.imageLayout = use.usage == ResourceUsage::DEPTH_STENCIL_ATTACHMENT
                                      ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
                                      : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        const bool firstWrite = alreadyWritten.find(use.handle) == alreadyWritten.end();
+        const bool firstWrite = alreadyWritten.find(writeKey) == alreadyWritten.end();
         // Clear only a pure first write. A READ_WRITE (or READ) attachment means "keep what is
         // already there", e.g. blending on top of a previous pass, so it must LOAD.
         const bool bClearAttachment = firstWrite && use.io == ResourceIOType::WRITE;
@@ -3538,7 +3999,7 @@ bool RenderGraphBuilder::Impl::BeginRendering(VkCommandBuffer cmdBuf, const Comp
                 clearValue = rgn.attachmentClearValues[clearIndex++];
             }
             attachment.clearValue = clearValue;
-            alreadyWritten.insert(use.handle);
+            alreadyWritten.insert(writeKey);
         }
         else if (use.usage == ResourceUsage::COLOR_ATTACHMENT || use.usage == ResourceUsage::PRESENT)
         {
@@ -3568,10 +4029,13 @@ bool RenderGraphBuilder::Impl::BeginRendering(VkCommandBuffer cmdBuf, const Comp
             // The attachment image is authoritative: an imported image (a swapchain target) can change
             // extent between builds while a declaration-time `use.extent` stays at the old size, and a
             // render area larger than the image view is a validation error (VUID-VkRenderingInfo-pNext-06079).
+            // A ranged attachment covers only the selected mip level's extent, so the render area is that
+            // mip's extent rather than the image's base extent.
             const VkExtent2D imageExtent = image->GetImageExtent();
-            renderArea = imageExtent.width > 0 && imageExtent.height > 0
-                             ? imageExtent
-                             : VkExtent2D{use.extent.width, use.extent.height};
+            const VkExtent2D renderedExtent = imageExtent.width > 0 && imageExtent.height > 0
+                                                  ? EffectiveAttachmentExtent(use, imageExtent)
+                                                  : VkExtent2D{use.extent.width, use.extent.height};
+            renderArea = renderedExtent;
         }
     }
 
@@ -3608,8 +4072,12 @@ void RenderGraphBuilder::Impl::RecordPresentTransition(VkCommandBuffer cmdBuf,
         if (pResource == nullptr || pResource->GetResourceKind() != ResourceKind::IMAGE) continue;
         const auto* image = static_cast<const IGraphImage*>(pResource);
 
-        barriers.push_back(DerivePresentTransitionBarrier(image->getImage(), AspectForFormat(image->GetImageFormat()),
-                                                          image->GetImageMipCount(), image->GetImageLayerCount()));
+        // Present transitions only the range the use attached; an absent range stays the whole image (#404).
+        const VkImageAspectFlags aspect = AspectForFormat(image->GetImageFormat());
+        const ImageSubresourceRange effectiveRange =
+            ResolveEffectiveImageRange(use, image->GetImageMipCount(), image->GetImageLayerCount());
+        barriers.push_back(DerivePresentTransitionBarrierForRange(image->getImage(),
+                                                                  MakeImageSubresourceRange(aspect, effectiveRange)));
     }
     if (barriers.empty()) return;
 
@@ -3631,6 +4099,9 @@ void RenderGraphBuilder::Impl::RecordBarriers(VkCommandBuffer cmdBuf,
         [this](const ResourceHandle& handle)
         {
             BarrierTarget target;
+            // Aliasing hand-overs and queue-family transfers stay whole-image (#404, M12b); the builder
+            // records both ends of every slot hand-over and every transferred resource in this set at Build.
+            target.bWholeImageOnly = m_wholeImageFallbackHandles.find(handle) != m_wholeImageFallbackHandles.end();
             const IGraphResource* pResource = ResolveResource(handle);
             if (pResource == nullptr)
             {
@@ -3664,7 +4135,7 @@ void RenderGraphBuilder::Impl::RecordBarriers(VkCommandBuffer cmdBuf,
             }
             return target;
         },
-        pObserver);
+        pObserver, &m_imageSubresourceStates);
 
     if (batch.images.empty() && batch.buffers.empty() && !batch.memory.has_value()) return;
 
@@ -3686,7 +4157,8 @@ void RenderGraphBuilder::Impl::RecordQueueTransferBarriers(VkCommandBuffer cmdBu
 {
     if (bAcquire)
     {
-        // The actual barrier is emitted by RecordBarriers on the first use in this queue.
+        // The actual barrier is emitted by RecordBarriers on the first use in this queue. Every transferred
+        // resource is in `m_wholeImageFallbackHandles`, so its first use takes the flat whole-image path.
         for (const auto& handle : handles)
         {
             m_resourceAccessStates[handle].pendingAcquireFamily = static_cast<int32_t>(srcQueueFamily);
@@ -3700,6 +4172,15 @@ void RenderGraphBuilder::Impl::RecordQueueTransferBarriers(VkCommandBuffer cmdBu
     QueueTransferBarriers transferBarriers;
     for (const auto& handle : handles)
     {
+        if (m_imageSubresourceStates.find(handle) != m_imageSubresourceStates.end())
+        {
+            // A queue handover is whole-resource: the release barrier covers the image's full extent, so
+            // per-subresource state would leave accesses out of its source scope. The builder puts every
+            // transferred image in the whole-image fallback set at Build; reaching here is a broken invariant.
+            throw std::runtime_error("Queue handover of '" + handle +
+                                     "' is scheduled, but its uses were recorded per subresource; a handover must "
+                                     "use whole-image barriers (#404).");
+        }
         const IGraphResource* pResource = ResolveResource(handle);
         if (pResource == nullptr)
         {
@@ -4057,15 +4538,17 @@ TraceScope RenderGraphBuilder::Impl::BuildTraceScope() const
 void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
 {
     m_resourceAccessStates.clear();
+    m_imageSubresourceStates.clear();
     // An imported image whose caller stated its layout is already in that layout; without this seed the
-    // first use would derive an `UNDEFINED` source and discard the content being imported.
+    // first use would derive an `UNDEFINED` source and discard the content being imported. The stated layout
+    // covers every subresource, so a first ranged use seeds its partitions from it.
     for (const auto& [handle, layout] : m_importedImageLayouts)
     {
         SeedImportedImageLayout(m_resourceAccessStates[handle], layout);
     }
     // An aliased transient's first use waits for the previous slot occupant's last use (#366). The seed is a
     // source scope only: the resource stays unseen with its own layout, so a fresh image still transitions
-    // from UNDEFINED.
+    // from UNDEFINED. Seeding it also sets the whole-image fallback: aliasing reuses whole-resource memory.
     for (const auto& [handle, source] : m_aliasHandoverSources)
     {
         SeedAliasHandover(m_resourceAccessStates[handle], source.stages, source.access);
@@ -4111,12 +4594,12 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
     context.resolveResource = [this](const ResourceHandle& handle) { return ResolveResource(handle); };
     context.allocateRoot = [this](size_t size, size_t alignment) { return AllocateRoot(size, alignment); };
 
-    std::unordered_set<ResourceHandle> alreadyWritten;
+    AttachmentWriteSet alreadyWritten;
     std::vector<VkRenderingAttachmentInfo> colorAttachments;
     std::vector<VkClearValue> clearValues;
 
-    // An imported attachment may have been re-pointed since `Build` without a rebuild (#83), so the
-    // whole-image view attached below could now cover several mips or layers. Checked before anything is
+    // An imported attachment may have been re-pointed since `Build` without a rebuild (#83), so its counts or
+    // view type, and the range a use declared against them, may have changed. Checked before anything is
     // recorded, so the error still names the node and resource instead of reaching
     // `VUID-VkRenderingAttachmentInfo-imageView-12486` at `vkCmdBeginRendering` (#404).
     for (const CompiledRenderGraphNode& node : nodes)
@@ -4158,7 +4641,7 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
         // The transition itself lives in `ApplyHostWrites`, which is device-free and asserted. What remains here
         // is the one call, which nothing observes: pinning it needs an execution trace (#56), not another
         // extraction.
-        ApplyHostWrites(rgn.resourceUses, m_resourceAccessStates);
+        ApplyHostWrites(rgn.resourceUses, m_resourceAccessStates, &m_imageSubresourceStates);
     }
 
     if (plan.IsEmpty()) return;
@@ -4196,7 +4679,7 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
                 }
                 const std::optional<HeapDescriptorSpec> spec = DescribeHeapDescriptor(use, pResource);
                 if (!spec.has_value()) continue;
-                executionHeapIndices[i][HeapIndexKey(use.handle, use.usage)] = AcquireHeapDescriptor(*spec, true).index;
+                StoreHeapIndex(executionHeapIndices[i], use, pResource, AcquireHeapDescriptor(*spec, true).index);
             }
         }
     }
@@ -4282,10 +4765,11 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
             context.commandBuffer = cmdBuf;
             context.pipeline = rgn.pipeline;
             context.descriptorHeap = m_services.descriptorHeap;
-            context.getHeapIndex = [&rgn, &executionHeapIndices, i](const ResourceHandle& handle,
-                                                                    ResourceUsage usage) -> std::optional<uint32_t>
+            context.getHeapIndex = [&rgn, &executionHeapIndices, i](
+                                       const ResourceHandle& handle, ResourceUsage usage,
+                                       std::optional<ImageSubresourceRange> imageRange) -> std::optional<uint32_t>
             {
-                const std::string key = HeapIndexKey(handle, usage);
+                const std::string key = HeapIndexKey(handle, usage, imageRange);
                 if (const auto it = rgn.heapIndices.find(key); it != rgn.heapIndices.end()) return it->second;
                 const auto it = executionHeapIndices[i].find(key);
                 if (it == executionHeapIndices[i].end()) return std::nullopt;

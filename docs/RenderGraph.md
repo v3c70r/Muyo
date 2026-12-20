@@ -36,10 +36,10 @@ following while the library and its consumers evolve:
 - **The graph path is descriptor-heap-only.** B1b removed descriptor sets, layouts, pools and pipeline
   layouts from `src/RenderGraph/`; every graphics, compute and ray-tracing pipeline is created with
   `VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT` and `layout = VK_NULL_HANDLE`. A node declares the
-  resources it uses (`ResourceUse`, with an optional buffer range); the graph writes a persistent
-  graph-owned resource's descriptor into the injected `DescriptorHeapService` at `Build()`, and acquires
-  an imported or transient descriptor from the executing slot's ring during `Execute()`, exposing the slot
-  through `GetHeapIndex`. Root data and push data are opaque bytes: a node writes them with
+  resources it uses (`ResourceUse`, with optional buffer and image subresource ranges); the graph writes a
+  persistent graph-owned resource's descriptor into the injected `DescriptorHeapService` at `Build()`, and
+  acquires an imported or transient descriptor from the executing slot's ring during `Execute()`, exposing
+  the slot through `GetHeapIndex`. Root data and push data are opaque bytes: a node writes them with
   `RenderGraphNodeContext::PushData` (and optionally `AllocateRoot`). Nothing in the graph path calls
   `vkCmdBindDescriptorSets`, `vkCmdPushConstants`, `vkCreateDescriptorSetLayout` or
   `vkCreatePipelineLayout`; `scripts/check_descriptor_path.py` enforces that in CI. The material
@@ -67,7 +67,7 @@ following while the library and its consumers evolve:
 | --- | --- | --- |
 | Resource handle | `ResourceHandle` | A stable string name for a resource. |
 | Resource desc | `ResourceDesc` | `BufferResourceDesc` / `ImageResourceDesc`; how a graph-owned resource is allocated. |
-| Resource use | `ResourceUse` | A node's declaration that it reads/writes a resource (usage, optional buffer range). |
+| Resource use | `ResourceUse` | A node's declaration that it reads/writes a resource (usage, optional buffer range, optional image mip/layer range). |
 | Node | `RenderGraphNodeCreateInfo` | A pass: queue, shaders, resources, PSO, execute callback. |
 | Builder | `RenderGraphBuilder` | Declares the graph, `Build()` compiles it, `Execute()` runs it. |
 
@@ -371,6 +371,119 @@ bool UploadAndReadBack(Muyo::RenderGraph::RenderGraphBuilder& builder, const Muy
 }
 ```
 
+## Image subresource ranges
+
+An image use can address one rectangle of an image's mip levels and array layers through
+`ResourceUse::imageRange`, an `ImageSubresourceRange` (`baseMip`, `mipCount`, `baseLayer`, `layerCount`).
+Leaving `imageRange` unset addresses the whole image, which is what every whole-image declaration does, and
+keeps the whole-image barrier and descriptor paths unchanged (#404, M12b). The range is validated against the
+declared or imported mip level and array layer counts: `AddNode()` rejects an empty range, one extending past
+the image, or one on a non-image by name, and `Build()`/`Execute()` recheck the counts so a changed
+declaration or a re-pointed import is caught before recording.
+
+The aspect is *not* part of the range: it is implied by the image's format. A colour image uses the colour
+aspect; a depth or depth/stencil image moves its depth and stencil aspects together. The device enables
+`separateDepthStencilLayouts`, but the graph still uses combined depth/stencil layouts and barriers, so a
+range never selects one aspect without the other.
+
+### Per-use views and descriptors
+
+`VK_EXT_descriptor_heap` writes an image descriptor from a `VkImageViewCreateInfo`, so the graph's sampled and
+storage descriptors take a per-use *view create info*: for a whole-image use (or an explicit range covering
+the whole image) it is the image's own whole-image view create info; for a partial range it is a copy with the
+range narrowed and `viewType` set to `VK_IMAGE_VIEW_TYPE_2D` for one layer or `VK_IMAGE_VIEW_TYPE_2D_ARRAY`
+for more (`VUID-VkImageViewCreateInfo-imageViewType-04973`). The view's image, type, format, components and
+subresource range are part of the descriptor content key (`DescriptorKey`), so two ranges of one image get
+distinct descriptors and two identical ranges share one. A partial range on a sampled or storage use whose
+image's whole-image view type is neither 2D nor
+2D-array (a cube view, for example) is rejected by name rather than silently deriving a different view type;
+a transfer-only use needs no view, so its range is unaffected.
+
+A node that declares several uses of one image with the same role and different ranges looks each up by
+passing its range to `RenderGraphNodeContext::GetHeapIndex(handle, usage, imageRange)`. Pass the range the use
+declared, or nothing for a whole-image or non-image use; a use that declared an explicit range covering the
+whole image may be looked up either way. A range that is not passed is not guessed: the keys are
+`handle#usage` plus a mip/layer suffix when a range was declared.
+
+Rendered attachments (`COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` and `PRESENT`) need a real
+`VkImageView`. Their effective range must cover exactly one mip level and one array layer:
+
+- Without `imageRange`, the graph attaches the image's whole-image view, so a multi-mip or multi-layer image
+  is rejected at `AddNode()` by name: a multi-mip attachment view would violate
+  `VUID-VkRenderingAttachmentInfo-imageView-12486`, and a multi-layer view would render only layer 0 while
+  the graph renders `VkRenderingInfo::layerCount = 1` (#404, M12a).
+- With an explicit single-mip, single-layer `imageRange` on a **graph-owned** image, the graph creates and
+  caches a per-use `VkImageView` through `IGraphResourceAllocator::CreateImageView` and attaches that cell.
+  The view is destroyed when its image is torn down, when `ReleaseCachedDeviceObjects()` runs, or with the
+  builder. The render area is the selected mip's extent, and the framebuffer extent check compares effective
+  mip extents.
+- An **imported** image attaches the caller's whole-image view, because the graph does not create views on
+  caller-owned images. It therefore still has to be a single-mip, single-layer image for an attachment use,
+  and an explicit partial range on it is rejected by name (#404 follow-up: per-subresource views for imported
+  images).
+
+### Per-subresource barrier tracking and fallbacks
+
+The graph records layout and hazard state per subresource for an image whose uses declare ranges. State is a
+set of disjoint rectangles covering the image's mip/layer space: a use splits the rectangles it intersects at
+its own boundaries, each touched rectangle derives its barrier masks from its own state, untouched rectangles
+stay where they were, and only the touched rectangles advance. Adjacent rectangles that need identical masks
+are coalesced into one barrier range along mips and along layers; a state with identical history also merges,
+so the partition list stays bounded. A whole-image use intersects every partition and emits one barrier per
+distinct state group, so it cannot impose one guessed old layout on subresources that are in different layouts.
+
+A disconnected range therefore needs no barrier against work on another range: sampling mip 0 does not order or
+transition mip 1, and uploading mip 1 (`TRANSFER_DEST` over mip 1) does not disturb mip 0's sampled layout.
+History (`writer*`/`reader*` and `performed*`) is kept per partition, so a later coalesced barrier still
+sources the right stages and accesses.
+
+Three situations keep a resource on the whole-image fallback even when a use declares a range. The fallback is
+decided per handle before its first use in an execution; a fallback requested after per-subresource state was
+recorded is reported rather than guessed:
+
+| Situation | Behaviour | Why |
+| --- | --- | --- |
+| Transient aliasing hand-over (both slot members) | Every use is whole-image. | Memory reuse is whole-resource: the previous member's bytes and the successor's bytes overlap at whole-image granularity, so the hand-over must order and transition the whole image (#366). |
+| Host write (`HOST_WRITE`, or a CPU node's write) | Every later use is whole-image and any per-subresource state is discarded. | A host write covers the whole resource. Images currently have no host write path (both forms are rejected at `AddNode()`); the rule is stated so the state transition is right if one is added. |
+| Queue-family transfer | Release, acquire and every use of the resource are whole-image. | A release/acquire barrier with distinct families addresses the whole image and the execution plan schedules hand-overs per handle; subresource ownership transfer is not modelled. |
+
+An **imported image's stated layout** is deliberately *not* a fallback. `ImportResource` states one layout for
+the image, which means every mip and layer is in it, so the first use seeds each partition from that layout and
+a ranged first use transitions only its rectangle from the stated layout while the rest of the image keeps it.
+
+`PRESENT` is a terminal use: after the node's render pass the graph transitions the present target's effective
+range to `PRESENT_SRC_KHR`, and it does not feed that transition back into subsequent barrier state. A later
+node that reuses the same present target is not supported; present targets are imported or re-pointed per
+execution.
+
+<!-- example: image_subresource_range.cpp -->
+```cpp
+#include <optional>
+#include "RenderGraph/RenderGraphNodeContext.h"
+#include "RenderGraph/RenderGraphNodeResource.h"
+
+// A transfer use that uploads only mip 1 of a 4-mip image.
+Muyo::RenderGraph::ResourceUse UploadMipOne()
+{
+    return Muyo::RenderGraph::ResourceUse{
+        .handle = "Atlas",
+        .io = Muyo::RenderGraph::ResourceIOType::TRANSFER_WRITE,
+        .usage = Muyo::RenderGraph::ResourceUsage::TRANSFER_DEST,
+        .kind = Muyo::RenderGraph::ResourceKind::IMAGE,
+        .imageRange = Muyo::RenderGraph::ImageSubresourceRange{
+            .baseMip = 1, .mipCount = 1, .baseLayer = 0, .layerCount = 1},
+    };
+}
+
+// Looks up the descriptor for a storage-image use over one mip/layer rectangle. A node that declares two
+// ranges of the same image passes each range, because each range binds its own per-use view.
+std::optional<uint32_t> SampleMipIndex(const Muyo::RenderGraph::RenderGraphNodeContext& context,
+                                       const Muyo::RenderGraph::ImageSubresourceRange& range)
+{
+    return context.GetHeapIndex("Atlas", Muyo::RenderGraph::ResourceUsage::STORAGE_IMAGE, range);
+}
+```
+
 ## Minimal example
 
 Every example in this guide is compiled against the public headers by the build (the `doc_examples`
@@ -520,25 +633,32 @@ Nodes with no edges are still scheduled.
 
 - **Dependencies and ordering** — `AddDependency(from, to)` declares edges; cycles are rejected.
 - **Barriers** — image layouts, access masks and pipeline stages are derived from each resource's
-  `ResourceUsage` (see `K_USAGE_POLICIES` in `ResourceUseResolver.h`). Every image barrier covers the
-  image's whole mip-level and array-layer extent: the graph tracks one layout and one access state per
-  image, so a multi-mip or multi-layer image is transitioned in full rather than at mip 0/layer 0 only
-  (#404). Two details matter when declaring a use: `WRITE` is a **shader** store and `HOST_WRITE` is a
-  write through a mapping — a `CPU` node must use the latter, and a host write is rejected unless the
-  buffer's memory usage is one of the graph's two host-visible usages (`CpuToGpu` or `CpuOnly`) — and a
-  stage the device does not enable is filtered out of the mask rather than emitted.
-- **Image views and attachments** — a graph-owned image gets one view covering all of its mip levels and
+  `ResourceUsage` (see `K_USAGE_POLICIES` in `ResourceUseResolver.h`). An image use without an `imageRange`
+  covers the image's whole mip and array-layer extent; a use with one tracks layout, hazard and history per
+  subresource, coalesces adjacent subresources that need the same barrier, and falls back to whole-image
+  barriers for aliasing hand-overs, host writes and queue-family transfers (#404, M12b). Two details matter
+  when declaring a use: `WRITE` is a **shader** store and `HOST_WRITE` is a write through a mapping — a `CPU`
+  node must use the latter, and a host write is rejected unless the buffer's memory usage is one of the
+  graph's two host-visible usages (`CpuToGpu` or `CpuOnly`) — and a stage the device does not enable is
+  filtered out of the mask rather than emitted.
+- **Image views and attachments** — a graph-owned image's whole-image view covers all of its mip levels and
   array layers: `VK_IMAGE_VIEW_TYPE_2D` for one layer and `VK_IMAGE_VIEW_TYPE_2D_ARRAY` for more
   (`VUID-VkImageViewCreateInfo-imageViewType-04973`); an image declared `layers = 6` is a 2D array rather
   than a cube, because graph-owned images are not created cube-compatible. An imported image supplies its
   own view through `IGraphImage`, and its declared mip and layer counts drive the barriers. A sampled,
-  storage or transfer use of a multi-mip or multi-layer image is supported. Attachment roles
-  (`COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` and `PRESENT`) attach the image's whole-image view, so
-  they require one mip level and one array layer: `AddNode()` rejects a multi-mip or multi-layer attachment
-  by name, and `Build()`/`Execute()` recheck the shape for a re-pointed imported image. Per-mip and
-  per-layer attachment views are M12b (#404). `RESOLVE_ATTACHMENT` and `INPUT_ATTACHMENT` are currently
-  barrier roles only - the graph records no view for them in `VkRenderingInfo` - so this restriction
-  applies to the three rendered roles above.
+  storage or transfer use of a multi-mip or multi-layer image is supported; sampled and storage uses bind a
+  per-use view derived from the use's range. Rendered attachments (`COLOR_ATTACHMENT`,
+  `DEPTH_STENCIL_ATTACHMENT` and `PRESENT`) need one mip level and one array layer: without an `imageRange`
+  the graph attaches the whole-image view, so a multi-mip or multi-layer image is rejected by name; on a
+  graph-owned image a single-mip, single-layer `imageRange` attaches a per-use view of that cell. An
+  imported image still attaches the caller's whole-image view and must therefore be single-mip,
+  single-layer, and a partial range on it is rejected by name (#404 follow-up). `AddNode()` rejects a bad
+  shape by name, and `Build()`/`Execute()` recheck it for a re-pointed imported image. `RESOLVE_ATTACHMENT`
+  and `INPUT_ATTACHMENT` are currently barrier roles only - the graph records no view for them in
+  `VkRenderingInfo` - so this restriction applies to the three rendered roles above.
+- **Image subresource ranges** — `ResourceUse::imageRange` selects a mip/array-layer rectangle for
+  barriers, per-use views and descriptors; see *Image subresource ranges* above for validation, view
+  derivation, coalescing and the whole-image fallback rules.
 - **Dynamic rendering** — graphics nodes are wrapped in `vkCmdBeginRendering`/`vkCmdEndRendering`
   automatically; the first writer of an attachment clears it. Colour and present clears come from
   `attachmentClearValues`; a depth/stencil clear comes from `depthStencilClearValue` and defaults to
@@ -891,6 +1011,14 @@ weights buffer, or one row of a KV cache, as if it were the whole buffer. Three 
   two uses of different bytes of one buffer are still ordered against each other. Nothing here makes
   hazard analysis range-aware.
 
+An image `imageRange` is different on both counts: it selects the subresource rectangle a view and a barrier
+cover, and the graph *does* track hazard state per subresource. A `SAMPLED` or `STORAGE_IMAGE` use with a
+partial range binds a per-use view derived from that rectangle; a node that declares two ranges of the same
+image and role passes each range to `GetHeapIndex(handle, usage, imageRange)` to get its own slot. Pass the
+range the use declared, or nothing for a whole-image use; a use that declared an explicit whole-image range
+may be looked up with either spelling. The per-use view is part of the descriptor key, so the two ranges
+cannot share a cached descriptor.
+
 ## GPU-driven rendering
 
 A compute node can generate `VkDrawIndexedIndirectCommand`s and an atomic count that a graphics
@@ -983,12 +1111,19 @@ earlier one while it is still in flight, which is what proves the poll does not 
 software driver may still serialise its own query read against pending queue work; the graph issues no
 queue wait either way.
 
-`RenderGraphTrace` (schema 2) carries the temporal half:
+Each recorded barrier carries the subresource range it covers, so two barriers for different mips or layers of
+one image are distinguishable: `TraceBarrier::baseMipLevel`, `levelCount`, `baseArrayLayer` and `layerCount`,
+serialised as `mip_base`, `mip_count`, `layer_base` and `layer_count` (zero counts for a buffer or memory
+barrier), and rendered in the text trace as `mips [a, b) layers [c, d)`. The Mermaid and DOT diagrams project
+segments and dependency edges only, so they are unchanged.
+
+`RenderGraphTrace` (schema 3) carries the temporal half as well as the barrier ranges:
 
 | Field | Meaning |
 | --- | --- |
 | `nodes[].gpu` | The node's GPU interval; invalid for a CPU node, an unmeasurable lane or timing off |
 | `segments[].gpu` | The segment's GPU interval, including its barrier batch and present transition where present |
+| `segments[].barriers[]` | Barriers in emission order; schema 3 adds `mip_base`, `mip_count`, `layer_base`, `layer_count` |
 | `queues[]` | Whole-queue intervals, from the queue's first segment begin to its last segment end, in first-appearance order |
 | `scope.timestamps` | Queue-family `timestampValidBits`, `periodNs`, `shared_domain`, `calibrated` and `known` |
 | `capabilities.timings` | True only after an actual query readback measured at least one interval |
@@ -1040,18 +1175,19 @@ The failure **contract** covers more than the table:
 That split is checkable: `[ErrorReporting]` covers the thrown and aborted paths, and the declaration
 failures are the `CHECK_THROWS_*` cases beside the messages below.
 
-`Build()` validates in this order: cycle → transient lifetimes → attachment image mips/layers → heap
-buffer usage and range requirements → per-execution ring capacity → allocation → static descriptor
-capacity → pipeline/descriptor compilation. A test for a later check therefore has to satisfy the
-earlier ones (usually by declaring the resources `Persistent`). Shape errors are checked earlier still,
-by `AddNode()` through `ValidateNodeShape()`; that function is also public, so a host can validate a
-node declaration before it has a builder or device. `AddNode()` also checks each attachment use's image
-mip and layer counts against its declaration or an imported `IGraphImage`; `Build()` and `Execute()`
-repeat that check so a declaration changed after `AddNode`, or an imported image re-pointed between
-builds or executions, is rejected by name rather than reaching `vkCmdBeginRendering` (#404). `AddNode()`
-loads the shaders, derives and validates the graphics stage layout from reflection, and rejects a mesh
-or task stage the device did not enable before any module is created; `Build()` also checks the stage
-layout against `PSODescFeatureSupport` while converting the pipeline state.
+`Build()` validates in this order: cycle → transient lifetimes → image subresource ranges → attachment
+image ranges and mips/layers → heap buffer usage and range requirements → per-execution ring capacity →
+allocation → static descriptor capacity → pipeline/descriptor compilation. A test for a later check
+therefore has to satisfy the earlier ones (usually by declaring the resources `Persistent`). Shape errors
+are checked earlier still, by `AddNode()` through `ValidateNodeShape()`; that function is also public, so
+a host can validate a node declaration before it has a builder or device. `AddNode()` checks each image
+use's `imageRange` against the declared or imported mip level and array layer counts, and checks each
+rendered attachment's effective range and shape; `Build()` and `Execute()` repeat both checks so a
+declaration changed after `AddNode`, or an imported image re-pointed between builds or executions, is
+rejected by name rather than reaching `vkCmdBeginRendering` or emitting an invalid barrier (#404).
+`AddNode()` loads the shaders, derives and validates the graphics stage layout from reflection, and
+rejects a mesh or task stage the device did not enable before any module is created; `Build()` also checks
+the stage layout against `PSODescFeatureSupport` while converting the pipeline state.
 
 | Message contains | Cause | Fix |
 | --- | --- | --- |
@@ -1096,8 +1232,14 @@ layout against `PSODescFeatureSupport` while converting the pipeline state.
 | `PipelineStateBuilder::setShaderStages expects one shader module per stage` | stage layout | Pair each module with a stage bit; sizes must match. |
 | `PipelineStateBuilder::Build: a pipeline with a mesh shader stage has no vertex input or input assembly` | mesh pipeline | Omit `setVertexInput`/`setVertextInfo` and `setAssembly` for a mesh pipeline. |
 | `` Node 'N' attaches 'A' at WxH and 'B' at WxH `` | extent | One framebuffer needs one extent. |
-| `` Node 'N' attaches image 'R' as ROLE, but the image has K mip levels `` | attachment mips | For `COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`: the graph attaches the image's whole-image view, and dynamic rendering requires an attachment view to cover one mip level (`VUID-VkRenderingAttachmentInfo-imageView-12486`). Declare `mips = 1` for a graph-owned image or import a single-mip image; per-mip attachment views are M12b (#404). |
-| `` Node 'N' attaches image 'R' as ROLE, but the image has K array layers `` | attachment layers | For `COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`: the graph attaches the image's whole-image view while `VkRenderingInfo::layerCount` is 1, so only layer 0 would render while barriers cover every layer. Declare `layers = 1` for a graph-owned image or import a single-layer image; per-layer attachment views are M12b (#404). |
+| `` Node 'N' binds image 'R' with an empty imageRange: mipCount K and layerCount L `` | image range | Both counts must be at least 1. Leave `imageRange` unset to address the whole image. |
+| `` Node 'N' binds image 'R' with imageRange mips [a, b) and layers [c, d), which is outside the image's M mip level(s) and L array layer(s) `` | image range | Keep `baseMip + mipCount` within the image's mip count and `baseLayer + layerCount` within its array layer count; check a changed declaration or re-pointed import. |
+| `` Node 'N' sets imageRange on resource 'R', but it uses the resource as a buffer `` | image range | Only images have mip levels and array layers; remove `imageRange` from the buffer use. |
+| `` Node 'N' uses imported image 'R' as USAGE over a partial imageRange, but the imported image's view is not a 2D or 2D-array view `` | image range | Per-use views are derived from a 2D or 2D-array whole-image view; use the whole image or import a 2D image. |
+| `` Node 'N' attaches image 'R' as ROLE, but the image has K mip levels `` | attachment mips | For `COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`: without an `imageRange` the graph attaches the image's whole-image view, and dynamic rendering requires an attachment view to cover one mip level (`VUID-VkRenderingAttachmentInfo-imageView-12486`). Declare `mips = 1` for a graph-owned image, set `imageRange` to a single mip level, or import a single-mip image (#404). |
+| `` Node 'N' attaches image 'R' as ROLE, but the image has K array layers `` | attachment layers | For `COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`: without an `imageRange` the graph attaches the image's whole-image view while `VkRenderingInfo::layerCount` is 1, so only layer 0 would render. Declare `layers = 1` for a graph-owned image, set `imageRange` to a single layer, or import a single-layer image (#404). |
+| `` Node 'N' attaches image 'R' as ROLE with imageRange mips [a, b) `` / `` ... layers [c, d) `` | attachment range | A rendered attachment's effective range must cover exactly one mip level and one array layer (`VUID-VkRenderingAttachmentInfo-imageView-12486`); set `imageRange.mipCount = 1` / `layerCount = 1`, or leave it unset for a single-mip, single-layer image (#404). |
+| `` Node 'N' attaches imported image 'R' as ROLE with a partial imageRange `` | attachment range | The graph attaches the caller's whole-image view for an imported image and does not create per-subresource views on caller-owned images (#404 follow-up); import one image per mip or layer, or use a single-mip, single-layer image. |
 | `` Node 'N' declares depthStencilClearValue, but it has no DEPTH_STENCIL_ATTACHMENT use to clear `` | depth clear | Add a depth/stencil attachment use, or omit `depthStencilClearValue`. |
 | `` Node 'N' sets depthStencilClearValue.depth = ..., which must be finite and in [0, 1] `` | depth clear | Set `depth` to a finite value in [0, 1] (for example `0.0f` for reversed-Z). |
 | `` Node 'N' sets depthStencilClearValue.stencil = K, which is above 255 `` | depth clear | Use a stencil clear in [0, 255]. |

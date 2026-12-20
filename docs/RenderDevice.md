@@ -750,6 +750,12 @@ contract: VMA's `GPU_TO_CPU` guarantees `HOST_VISIBLE`, yet the graph still trea
 modes). A consumer with its own memory manager implements the interface and never includes this header or
 `vk_mem_alloc.h`.
 
+`CreateImageView` and `DestroyImageView` on the same interface are how the graph materialises the
+per-subresource attachment views it needs for a routed `imageRange` on a graph-owned image: it creates a
+view for each distinct mip/layer rectangle through the injected allocator, caches it, and destroys it when
+the image is torn down or the builder is released (`RenderGraph.md`, "Image subresource ranges"). An
+allocator implementation must therefore support view creation as well as resource allocation.
+
 ## Extension entry points
 
 `VkExt` holds the extension functions the device resolves - acceleration-structure and ray-tracing

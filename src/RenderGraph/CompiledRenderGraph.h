@@ -49,7 +49,8 @@ struct CompiledRenderGraphNode
     std::array<VkStridedDeviceAddressRegionKHR, 3> sbtRegions{};
     /// Extent the ray tracing trace call is issued over.
     VkExtent2D traceExtent = {0, 0};
-    /// Resource use -> service index, for a heap node. Key is `handle#usage`.
+    /// Resource use -> service index, for a heap node. Key is `handle#usage`, with a mip/layer suffix when
+    /// the use declared an `imageRange`; a whole-image range is also stored under the unsuffixed key.
     std::unordered_map<std::string, uint32_t> heapIndices;
     /// Push-constant ranges declared by a heap node's shaders; each must be covered by PushData.
     std::vector<VkPushConstantRange> heapPushRanges;

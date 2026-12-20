@@ -242,6 +242,7 @@ inline ResolvedResourceUse ResolveResourceUse(const ResourceUse& use)
     resolved.stages = policy->stages;
     resolved.access = policy->access;
     resolved.bufferRange = use.bufferRange;
+    resolved.imageRange = use.imageRange;
 
     if (use.kind == ResourceKind::IMAGE)
     {

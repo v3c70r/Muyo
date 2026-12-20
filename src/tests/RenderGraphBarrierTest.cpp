@@ -12,6 +12,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <cstdint>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -84,6 +85,43 @@ void CheckImageRange(const VkImageSubresourceRange& range, VkImageAspectFlags as
     CHECK(range.levelCount == mipLevels);
     CHECK(range.baseArrayLayer == 0);
     CHECK(range.layerCount == arrayLayers);
+}
+
+/// Assert one subresource rectangle of an image barrier.
+void CheckSubresourceRange(const VkImageSubresourceRange& range, uint32_t baseMip, uint32_t mipCount,
+                           uint32_t baseLayer, uint32_t layerCount,
+                           VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT)
+{
+    CHECK(range.aspectMask == aspect);
+    CHECK(range.baseMipLevel == baseMip);
+    CHECK(range.levelCount == mipCount);
+    CHECK(range.baseArrayLayer == baseLayer);
+    CHECK(range.layerCount == layerCount);
+}
+
+/// A resolved image use, optionally declaring a subresource range.
+ResolvedResourceUse MakeImageUse(const char* handle, ResourceIOType io, ResourceUsage usage,
+                                 std::optional<ImageSubresourceRange> imageRange = std::nullopt)
+{
+    return ResolveResourceUse(ResourceUse{.handle = ResourceHandle(handle),
+                                          .io = io,
+                                          .usage = usage,
+                                          .kind = ResourceKind::IMAGE,
+                                          .imageRange = imageRange});
+}
+
+/// A resolver for one image target with the given counts and optional whole-image fallback.
+auto ImageTargetResolver(VkImage image, uint32_t mipLevels, uint32_t arrayLayers, bool bWholeImageOnly = false)
+{
+    return [image, mipLevels, arrayLayers, bWholeImageOnly](const ResourceHandle&)
+    {
+        return BarrierTarget{.image = image,
+                             .buffer = VK_NULL_HANDLE,
+                             .aspect = VK_IMAGE_ASPECT_COLOR_BIT,
+                             .mipLevels = mipLevels,
+                             .arrayLayers = arrayLayers,
+                             .bWholeImageOnly = bWholeImageOnly};
+    };
 }
 
 /// Collects what a use reported to the trace observer, keyed by resource.
@@ -738,6 +776,330 @@ TEST_CASE("RenderGraphBarrier: the present transition covers the image's full su
 
     CHECK_THROWS_WITH(DerivePresentTransitionBarrier(kImage, VK_IMAGE_ASPECT_COLOR_BIT, 4, 0),
                       Catch::Matchers::ContainsSubstring("at least one mip level"));
+
+    // M12b: a present use with an imageRange transitions only that rectangle.
+    const ImageSubresourceRange presentRange{.baseMip = 2, .mipCount = 1, .baseLayer = 1, .layerCount = 2};
+    const VkImageMemoryBarrier2 ranged = DerivePresentTransitionBarrierForRange(
+        kImage, MakeImageSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, presentRange));
+    CHECK(ranged.image == kImage);
+    CHECK(ranged.oldLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    CHECK(ranged.newLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    CheckSubresourceRange(ranged.subresourceRange, 2, 1, 1, 2);
+}
+
+// ── Per-subresource barrier state, coalescing and fallbacks (#404, M12b) ───────────────────────────────
+
+TEST_CASE("RenderGraphBarrier: disjoint mip ranges track layout and hazard state independently",
+          "[RenderGraphBarrier][ImageSubresource]")
+{
+    // M12b acceptance shape: a 4-mip image can move mip 1 to TRANSFER_DST while mip 0 is sampled, and a
+    // whole-image use afterwards emits one barrier per distinct state group rather than one guessed layout.
+    const auto kImage = FakeImage();
+    const auto resolve = ImageTargetResolver(kImage, 4, 1);
+    std::unordered_map<ResourceHandle, BarrierPriorState> states;
+    SubresourceStateMap subresources;
+
+    const auto derive = [&](const ResolvedResourceUse& use)
+    { return DeriveBarrierBatch({use}, states, 0, kAllStages, resolve, nullptr, &subresources); };
+
+    // Mip 1 is uploaded first; only that mip transitions.
+    const BarrierBatch uploadMip1 =
+        derive(MakeImageUse("Atlas", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST,
+                            ImageSubresourceRange{.baseMip = 1, .mipCount = 1, .baseLayer = 0, .layerCount = 1}));
+    REQUIRE(uploadMip1.images.size() == 1);
+    CheckSubresourceRange(uploadMip1.images[0].subresourceRange, 1, 1, 0, 1);
+    CHECK(uploadMip1.images[0].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED);
+    CHECK(uploadMip1.images[0].newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    CHECK(uploadMip1.images[0].srcStageMask == VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
+    CHECK(uploadMip1.images[0].srcAccessMask == 0);
+
+    // Sampling mip 0 must not inherit mip 1's transfer write: its own state is still unseen.
+    const BarrierBatch sampleMip0 =
+        derive(MakeImageUse("Atlas", ResourceIOType::READ, ResourceUsage::SAMPLED,
+                            ImageSubresourceRange{.baseMip = 0, .mipCount = 1, .baseLayer = 0, .layerCount = 1}));
+    REQUIRE(sampleMip0.images.size() == 1);
+    CheckSubresourceRange(sampleMip0.images[0].subresourceRange, 0, 1, 0, 1);
+    CHECK(sampleMip0.images[0].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED);
+    CHECK(sampleMip0.images[0].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    CHECK(sampleMip0.images[0].srcStageMask == VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
+    CHECK(sampleMip0.images[0].srcAccessMask == 0);
+
+    // Sampling mip 1 waits for its own upload and transitions from TRANSFER_DST_OPTIMAL.
+    const BarrierBatch sampleMip1 =
+        derive(MakeImageUse("Atlas", ResourceIOType::READ, ResourceUsage::SAMPLED,
+                            ImageSubresourceRange{.baseMip = 1, .mipCount = 1, .baseLayer = 0, .layerCount = 1}));
+    REQUIRE(sampleMip1.images.size() == 1);
+    CheckSubresourceRange(sampleMip1.images[0].subresourceRange, 1, 1, 0, 1);
+    CHECK(sampleMip1.images[0].oldLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    CHECK(sampleMip1.images[0].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    CHECK(sampleMip1.images[0].srcStageMask == VK_PIPELINE_STAGE_2_TRANSFER_BIT);
+    CHECK(sampleMip1.images[0].srcAccessMask == VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
+    // An identical repeated read of mip 0 needs no barrier.
+    const BarrierBatch repeatMip0 =
+        derive(MakeImageUse("Atlas", ResourceIOType::READ, ResourceUsage::SAMPLED,
+                            ImageSubresourceRange{.baseMip = 0, .mipCount = 1, .baseLayer = 0, .layerCount = 1}));
+    CHECK(repeatMip0.images.empty());
+
+    // A whole-image write intersects three distinct state groups: mip 0 (read), mip 1 (written then read) and
+    // mips 2..3 (unseen). Each group gets its own range; none may borrow another's old layout.
+    const BarrierBatch writeWhole =
+        derive(MakeImageUse("Atlas", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST));
+    REQUIRE(writeWhole.images.size() == 3);
+    CheckSubresourceRange(writeWhole.images[0].subresourceRange, 0, 1, 0, 1);
+    CheckSubresourceRange(writeWhole.images[1].subresourceRange, 1, 1, 0, 1);
+    CheckSubresourceRange(writeWhole.images[2].subresourceRange, 2, 2, 0, 1);
+    CHECK(writeWhole.images[0].oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    CHECK(writeWhole.images[1].oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    CHECK(writeWhole.images[2].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED);
+    CHECK(writeWhole.images[0].srcStageMask ==
+          (static_cast<VkPipelineStageFlags2>(
+              VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT |
+              VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT |
+              VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR |
+              VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT | VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT)));
+    CHECK(writeWhole.images[1].srcAccessMask == (VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_READ_BIT));
+    CHECK(writeWhole.images[2].srcStageMask == VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
+}
+
+TEST_CASE("RenderGraphBarrier: adjacent subresources with identical masks coalesce into one barrier range",
+          "[RenderGraphBarrier][ImageSubresource]")
+{
+    // Two mips whose recorded history differs only in `performed*` (so their state partitions do not merge)
+    // still need the same barrier. Coalescing is on the derived masks, so the barrier covers both mips.
+    const auto kImage = FakeImage();
+    const auto resolve = ImageTargetResolver(kImage, 2, 1);
+    std::unordered_map<ResourceHandle, BarrierPriorState> states;
+    SubresourceStateMap subresources;
+    const auto derive = [&](const ResolvedResourceUse& use)
+    { return DeriveBarrierBatch({use}, states, 0, kAllStages, resolve, nullptr, &subresources); };
+
+    // Give mip 0 an extra earlier read so its `performed` union differs from mip 1's.
+    derive(MakeImageUse("Atlas", ResourceIOType::READ, ResourceUsage::SAMPLED,
+                        ImageSubresourceRange{.baseMip = 0, .mipCount = 1, .baseLayer = 0, .layerCount = 1}));
+    derive(MakeImageUse("Atlas", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST,
+                        ImageSubresourceRange{.baseMip = 0, .mipCount = 1, .baseLayer = 0, .layerCount = 1}));
+    derive(MakeImageUse("Atlas", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST,
+                        ImageSubresourceRange{.baseMip = 1, .mipCount = 1, .baseLayer = 0, .layerCount = 1}));
+
+    const BarrierBatch wholeRead = derive(MakeImageUse("Atlas", ResourceIOType::READ, ResourceUsage::SAMPLED));
+    REQUIRE(wholeRead.images.size() == 1);
+    CheckSubresourceRange(wholeRead.images[0].subresourceRange, 0, 2, 0, 1);
+    CHECK(wholeRead.images[0].oldLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    CHECK(wholeRead.images[0].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    CHECK(wholeRead.images[0].srcStageMask == VK_PIPELINE_STAGE_2_TRANSFER_BIT);
+    CHECK(wholeRead.images[0].srcAccessMask == VK_ACCESS_2_TRANSFER_WRITE_BIT);
+}
+
+TEST_CASE("RenderGraphBarrier: adjacent array layers with identical masks coalesce into one barrier range",
+          "[RenderGraphBarrier][ImageSubresource]")
+{
+    // The layer-axis counterpart of the mip coalescing case: two layers with different `performed` history
+    // need the same barrier, and the range covers both layers.
+    const auto kImage = FakeImage();
+    const auto resolve = ImageTargetResolver(kImage, 1, 2);
+    std::unordered_map<ResourceHandle, BarrierPriorState> states;
+    SubresourceStateMap subresources;
+    const auto derive = [&](const ResolvedResourceUse& use)
+    { return DeriveBarrierBatch({use}, states, 0, kAllStages, resolve, nullptr, &subresources); };
+
+    derive(MakeImageUse("Atlas", ResourceIOType::READ, ResourceUsage::SAMPLED,
+                        ImageSubresourceRange{.baseMip = 0, .mipCount = 1, .baseLayer = 0, .layerCount = 1}));
+    derive(MakeImageUse("Atlas", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST,
+                        ImageSubresourceRange{.baseMip = 0, .mipCount = 1, .baseLayer = 0, .layerCount = 1}));
+    derive(MakeImageUse("Atlas", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST,
+                        ImageSubresourceRange{.baseMip = 0, .mipCount = 1, .baseLayer = 1, .layerCount = 1}));
+
+    const BarrierBatch wholeRead = derive(MakeImageUse("Atlas", ResourceIOType::READ, ResourceUsage::SAMPLED));
+    REQUIRE(wholeRead.images.size() == 1);
+    CheckSubresourceRange(wholeRead.images[0].subresourceRange, 0, 1, 0, 2);
+    CHECK(wholeRead.images[0].oldLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    CHECK(wholeRead.images[0].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    CHECK(wholeRead.images[0].srcStageMask == VK_PIPELINE_STAGE_2_TRANSFER_BIT);
+    CHECK(wholeRead.images[0].srcAccessMask == VK_ACCESS_2_TRANSFER_WRITE_BIT);
+}
+
+TEST_CASE("RenderGraphBarrier: whole-image fallback expands ranged uses for unsafe disjoint tracking",
+          "[RenderGraphBarrier][ImageSubresource]")
+{
+    const auto kImage = FakeImage();
+    const ImageSubresourceRange mip1{.baseMip = 1, .mipCount = 1, .baseLayer = 0, .layerCount = 1};
+
+    SECTION("An aliasing hand-over keeps the use whole-image and waits for the previous occupant")
+    {
+        std::unordered_map<ResourceHandle, BarrierPriorState> states;
+        BarrierPriorState seeded;
+        SeedAliasHandover(seeded, kComputeStage, kShaderWrite);
+        states["Atlas"] = seeded;
+        SubresourceStateMap subresources;
+
+        const BarrierBatch batch = DeriveBarrierBatch(
+            {MakeImageUse("Atlas", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST, mip1)}, states, 0,
+            kAllStages, ImageTargetResolver(kImage, 4, 2), nullptr, &subresources);
+        REQUIRE(batch.images.size() == 1);
+        CheckImageRange(batch.images[0].subresourceRange, VK_IMAGE_ASPECT_COLOR_BIT, 4, 2);
+        CHECK(batch.images[0].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED);
+        CHECK(batch.images[0].newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        CHECK(batch.images[0].srcStageMask == kComputeStage);
+        CHECK(batch.images[0].srcAccessMask == kShaderWrite);
+        CHECK(subresources.find("Atlas") == subresources.end());
+    }
+
+    SECTION("A queue-family transfer fallback keeps the use whole-image")
+    {
+        std::unordered_map<ResourceHandle, BarrierPriorState> states;
+        SubresourceStateMap subresources;
+        const BarrierBatch batch = DeriveBarrierBatch(
+            {MakeImageUse("Atlas", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST, mip1)}, states, 0,
+            kAllStages, ImageTargetResolver(kImage, 4, 2, true), nullptr, &subresources);
+        REQUIRE(batch.images.size() == 1);
+        CheckImageRange(batch.images[0].subresourceRange, VK_IMAGE_ASPECT_COLOR_BIT, 4, 2);
+        CHECK(batch.images[0].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED);
+        CHECK(batch.images[0].newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        CHECK(states["Atlas"].bWholeImageFallback);
+        CHECK(subresources.find("Atlas") == subresources.end());
+    }
+
+    SECTION("A host write discards per-subresource state and forces whole-image barriers")
+    {
+        std::unordered_map<ResourceHandle, BarrierPriorState> states;
+        SubresourceStateMap subresources;
+        const auto resolve = ImageTargetResolver(kImage, 4, 2);
+        DeriveBarrierBatch({MakeImageUse("Atlas", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST, mip1)},
+                           states, 0, kAllStages, resolve, nullptr, &subresources);
+        REQUIRE(subresources.find("Atlas") != subresources.end());
+
+        const ResolvedResourceUse hostWrite = MakeUse("Atlas", ResourceKind::IMAGE, ResourceIOType::HOST_WRITE,
+                                                      ResourceUsage::STORAGE_IMAGE, kHostStageBits, kHostAccessBits);
+        ApplyHostWrites({hostWrite}, states, &subresources);
+        CHECK(subresources.find("Atlas") == subresources.end());
+        CHECK(states["Atlas"].bWholeImageFallback);
+
+        const BarrierBatch batch = DeriveBarrierBatch(
+            {MakeImageUse("Atlas", ResourceIOType::READ, ResourceUsage::SAMPLED,
+                          ImageSubresourceRange{.baseMip = 0, .mipCount = 1, .baseLayer = 0, .layerCount = 1})},
+            states, 0, kAllStages, resolve, nullptr, &subresources);
+        REQUIRE(batch.images.size() == 1);
+        CheckImageRange(batch.images[0].subresourceRange, VK_IMAGE_ASPECT_COLOR_BIT, 4, 2);
+        CHECK(batch.images[0].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED);
+        CHECK(batch.images[0].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        CHECK(batch.images[0].srcStageMask == VK_PIPELINE_STAGE_2_HOST_BIT);
+        CHECK(batch.images[0].srcAccessMask == VK_ACCESS_2_HOST_WRITE_BIT);
+    }
+
+    SECTION("A fallback requested after per-subresource state was recorded is reported")
+    {
+        std::unordered_map<ResourceHandle, BarrierPriorState> states;
+        SubresourceStateMap subresources;
+        DeriveBarrierBatch({MakeImageUse("Atlas", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST, mip1)},
+                           states, 0, kAllStages, ImageTargetResolver(kImage, 4, 2), nullptr, &subresources);
+        CHECK_THROWS_WITH(
+            DeriveBarrierBatch(
+                {MakeImageUse("Atlas", ResourceIOType::READ, ResourceUsage::SAMPLED,
+                              ImageSubresourceRange{.baseMip = 0, .mipCount = 1, .baseLayer = 0, .layerCount = 1})},
+                states, 0, kAllStages, ImageTargetResolver(kImage, 4, 2, true), nullptr, &subresources),
+            Catch::Matchers::ContainsSubstring("requires whole-image barrier semantics"));
+    }
+}
+
+TEST_CASE("RenderGraphBarrier: an imported image's stated layout seeds per-subresource tracking",
+          "[RenderGraphBarrier][ImageSubresource]")
+{
+    // The stated layout holds for every subresource, so the first ranged use starts from it and the untouched
+    // mips keep it; this is why imported layout state is not forced onto the whole-image fallback.
+    const auto kImage = FakeImage();
+    const auto resolve = ImageTargetResolver(kImage, 4, 1);
+    std::unordered_map<ResourceHandle, BarrierPriorState> states;
+    SeedImportedImageLayout(states["Atlas"], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    SubresourceStateMap subresources;
+
+    const BarrierBatch writeMip1 = DeriveBarrierBatch(
+        {MakeImageUse("Atlas", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST,
+                      ImageSubresourceRange{.baseMip = 1, .mipCount = 1, .baseLayer = 0, .layerCount = 1})},
+        states, 0, kAllStages, resolve, nullptr, &subresources);
+    REQUIRE(writeMip1.images.size() == 1);
+    CheckSubresourceRange(writeMip1.images[0].subresourceRange, 1, 1, 0, 1);
+    CHECK(writeMip1.images[0].oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    CHECK(writeMip1.images[0].newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    CHECK(writeMip1.images[0].srcStageMask == VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
+    CHECK(writeMip1.images[0].srcAccessMask == 0);
+
+    // Mip 0 was never touched, so it still transitions from the import's stated layout rather than UNDEFINED.
+    const BarrierBatch readMip0 = DeriveBarrierBatch(
+        {MakeImageUse("Atlas", ResourceIOType::READ, ResourceUsage::SAMPLED,
+                      ImageSubresourceRange{.baseMip = 0, .mipCount = 1, .baseLayer = 0, .layerCount = 1})},
+        states, 0, kAllStages, resolve, nullptr, &subresources);
+    REQUIRE(readMip0.images.size() == 1);
+    CheckSubresourceRange(readMip0.images[0].subresourceRange, 0, 1, 0, 1);
+    CHECK(readMip0.images[0].oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    CHECK(readMip0.images[0].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    CHECK(readMip0.images[0].srcStageMask == VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
+    CHECK(readMip0.images[0].srcAccessMask == 0);
+}
+
+TEST_CASE("RenderGraphBarrier: image subresource ranges are validated against the image and the kind",
+          "[RenderGraphBarrier][ImageSubresource]")
+{
+    CHECK_NOTHROW(ValidateImageSubresourceRange("Node", "Atlas", ImageSubresourceRange{0, 4, 0, 2}, 4, 2));
+    CHECK_NOTHROW(ValidateImageSubresourceRange("Node", "Atlas", ImageSubresourceRange{3, 1, 1, 1}, 4, 2));
+
+    CHECK_THROWS_WITH(ValidateImageSubresourceRange("Node", "Atlas", ImageSubresourceRange{0, 0, 0, 1}, 4, 2),
+                      Catch::Matchers::ContainsSubstring("empty imageRange") &&
+                          Catch::Matchers::ContainsSubstring("mipCount 0") &&
+                          Catch::Matchers::ContainsSubstring("leave imageRange unset"));
+    CHECK_THROWS_WITH(
+        ValidateImageSubresourceRange("Node", "Atlas", ImageSubresourceRange{0, 1, 0, 0}, 4, 2),
+        Catch::Matchers::ContainsSubstring("empty imageRange") && Catch::Matchers::ContainsSubstring("layerCount 0"));
+    CHECK_THROWS_WITH(
+        ValidateImageSubresourceRange("Node", "Atlas", ImageSubresourceRange{1, 2, 0, 1}, 2, 2),
+        Catch::Matchers::ContainsSubstring("imageRange mips [1, 3)") &&
+            Catch::Matchers::ContainsSubstring("outside the image's 2 mip level(s) and 2 array layer(s)"));
+    CHECK_THROWS_WITH(
+        ValidateImageSubresourceRange("Node", "Atlas", ImageSubresourceRange{3, 1, 0, 1}, 3, 1),
+        Catch::Matchers::ContainsSubstring("imageRange mips [3, 4)") &&
+            Catch::Matchers::ContainsSubstring("outside the image's 3 mip level(s) and 1 array layer(s)"));
+    CHECK_THROWS_WITH(
+        ValidateImageSubresourceRange("Node", "Atlas", ImageSubresourceRange{0, 1, 1, 2}, 1, 2),
+        Catch::Matchers::ContainsSubstring("imageRange mips [0, 1) and layers [1, 3)") &&
+            Catch::Matchers::ContainsSubstring("outside the image's 1 mip level(s) and 2 array layer(s)"));
+}
+
+TEST_CASE("RenderGraphBarrier: a malformed image range is reported by the subresource derivation",
+          "[RenderGraphBarrier][ImageSubresource]")
+{
+    const auto kImage = FakeImage();
+    std::unordered_map<ResourceHandle, BarrierPriorState> states;
+    SubresourceStateMap subresources;
+
+    // Out of bounds against the target the resolver reports.
+    CHECK_THROWS_WITH(
+        DeriveBarrierBatch(
+            {MakeImageUse("Atlas", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST,
+                          ImageSubresourceRange{.baseMip = 1, .mipCount = 2, .baseLayer = 0, .layerCount = 1})},
+            states, 0, kAllStages, ImageTargetResolver(kImage, 2, 2), nullptr, &subresources),
+        Catch::Matchers::ContainsSubstring("Image 'Atlas'") &&
+            Catch::Matchers::ContainsSubstring("outside the image") &&
+            Catch::Matchers::ContainsSubstring("2 mip level(s)"));
+
+    // An empty range is rejected before splitting.
+    CHECK_THROWS_WITH(
+        DeriveBarrierBatch(
+            {MakeImageUse("Atlas", ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST,
+                          ImageSubresourceRange{.baseMip = 0, .mipCount = 0, .baseLayer = 0, .layerCount = 1})},
+            states, 0, kAllStages, ImageTargetResolver(kImage, 2, 2), nullptr, &subresources),
+        Catch::Matchers::ContainsSubstring("Image 'Atlas'") && Catch::Matchers::ContainsSubstring("outside the image"));
+
+    // A range on a non-image is a declaration error even when no subresource state is supplied.
+    const ResolvedResourceUse bufferUse =
+        ResolveResourceUse(ResourceUse{.handle = ResourceHandle("Buffer"),
+                                       .io = ResourceIOType::READ,
+                                       .usage = ResourceUsage::STORAGE_BUFFER,
+                                       .kind = ResourceKind::BUFFER,
+                                       .imageRange = ImageSubresourceRange{0, 1, 0, 1}});
+    CHECK_THROWS_WITH(DeriveBarrierBatch({bufferUse}, states, 0, kAllStages, ResolveAnyTarget),
+                      Catch::Matchers::ContainsSubstring("Resource 'Buffer' sets imageRange") &&
+                          Catch::Matchers::ContainsSubstring("non-image"));
 }
 
 // ── Multi-reader synchronization (#344, #359) ─────────────────────────────────────────────────────────
