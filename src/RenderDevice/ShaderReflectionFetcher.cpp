@@ -50,6 +50,30 @@ const char* VulkanFeatureForCapability(SpvCapability capability)
             return nullptr;
     }
 }
+
+/// @param spirvCode Words of a SPIR-V module.
+/// @return True when the module declares an acceleration-structure type (`OpTypeAccelerationStructureKHR`),
+///         which is how both a heap-handle shader and a root-data device-address shader use a TLAS.
+///
+/// SPIRV-Reflect does not expose instruction types, so this is the one direct walk of the instruction
+/// stream: skip the five-word header, then step by each instruction's word count. The walk is
+/// bounds-checked so malformed input cannot loop or read past the words; reflection itself has already
+/// accepted the module by the time this runs.
+bool UsesAccelerationStructure(const SpirvCode& spirvCode)
+{
+    constexpr size_t kHeaderWords = 5;
+    size_t nWord = kHeaderWords;
+    while (nWord < spirvCode.size())
+    {
+        const uint32_t nInstruction = spirvCode[nWord];
+        const uint32_t nWordCount = nInstruction >> 16U;
+        const uint32_t nOpcode = nInstruction & 0xFFFFU;
+        if (nWordCount == 0 || nWordCount > spirvCode.size() - nWord) break;
+        if (nOpcode == SpvOpTypeAccelerationStructureKHR) return true;
+        nWord += nWordCount;
+    }
+    return false;
+}
 }  // namespace
 
 ShaderReflection FetchShaderReflection(const SpirvCode& spirvCode)
@@ -203,6 +227,7 @@ ShaderReflection FetchShaderReflection(const SpirvCode& spirvCode)
             reflection.requiredFeatures.emplace_back(sFeature);
         }
     }
+    reflection.bUsesAccelerationStructure = UsesAccelerationStructure(spirvCode);
 
     // Specialization constants
     {
@@ -373,6 +398,7 @@ ShaderReflection MergeShaderReflections(const std::vector<ShaderReflection>& ref
     };
     for (const auto& refl : reflections)
     {
+        merged.bUsesAccelerationStructure = merged.bUsesAccelerationStructure || refl.bUsesAccelerationStructure;
         mergeUnique(merged.inputVariables, refl.inputVariables);
         mergeUnique(merged.outputVariables, refl.outputVariables);
         mergeUnique(merged.entryPoints, refl.entryPoints);

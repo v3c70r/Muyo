@@ -92,8 +92,10 @@ struct RenderGraphNodeCreateInfo
     /// `CPU` and `COPY` nodes, which create no pipeline.
     /// When queueType == RAY_TRACING these are compiled into a heap-flagged ray tracing pipeline (with a
     /// graph-managed shader binding table) and the node automatically issues vkCmdTraceRaysKHR over the
-    /// extent of its first STORAGE_IMAGE resource. The TLAS, storage image and buffer handles reach the
-    /// shaders through `PushData`, like every other heap node.
+    /// extent of its first STORAGE_IMAGE resource. A TLAS reaches the shaders as a device address in root
+    /// data (`GetAccelerationStructureAddress`, converted with `OpConvertUToAccelerationStructureKHR`), and
+    /// the storage image and buffer handles reach them through `GetHeapIndex` and `PushData`, like every
+    /// other heap node; acceleration structures have no heap slot (M5, #399).
     std::vector<std::string> rtShaderNames;
     PSODesc psoDesc = {};   ///< Graphics pipeline state (ignored for compute/RT).
     uint32_t costHint = 1;  ///< Reserved for the future scheduler.
@@ -376,10 +378,14 @@ public:
     ///         a mesh pipeline declares a `VERTEX_BUFFER` or `INDEX_BUFFER` use. A shader whose SPIR-V
     ///         capabilities require a tier the device did not enable (`rayQuery`, `rayTracingPipeline`,
     ///         `shaderFloat16`, `shaderInt8`, the 8-bit/dot-product bits...) is rejected by name, as is a
-    ///         ray-tracing shader stage without the RT pipeline tier. An acceleration-structure use is
-    ///         stage- and tier-aware: a compute or graphics read needs `rayQuery`, a ray-tracing read needs
-    ///         `rayTracingPipeline`, a write needs `accelerationStructure`, and each is rejected naming the
-    ///         node, resource and missing tier. Shader load and stage feature failures are reported before
+    ///         ray-tracing shader stage without the RT pipeline tier. A shader that declares an
+    ///         acceleration-structure type (`OpTypeAccelerationStructureKHR`) requires the
+    ///         `accelerationStructure` tier and an `ACCEL_STRUCTURE` READ use on the node: the graph binds
+    ///         the structure through a root-data device address, not a descriptor-heap slot (M5, #399), and
+    ///         the use is what emits the build-to-read barrier and keeps it alive. An acceleration-structure
+    ///         use is stage- and tier-aware: a compute or graphics read needs `rayQuery`, a ray-tracing read
+    ///         needs `rayTracingPipeline`, a write needs `accelerationStructure`, and each is rejected naming
+    ///         the node, resource and missing tier. Shader load and stage feature failures are reported before
     ///         a module is created, so a missing feature is a named graph error rather than a
     ///         validation-layer abort.
     ///
@@ -420,7 +426,9 @@ public:
     ///         the injected heap's `Config` (the error names the requirement and the configured capacity); a
     ///         `PSODesc` or shader stage layout that needs an optional device feature the device did not
     ///         enable (for example `meshShader`, `taskShader`, `rayQuery` or `rayTracingPipeline`); an
-    ///         acceleration-structure use on a queue or device tier that cannot stage it; and anything else
+    ///         acceleration-structure use on a queue or device tier that cannot stage it; an acceleration
+    ///         structure whose imported handle or backing buffer is null, or whose device address is zero or
+    ///         not 256-byte aligned (M5, #399); and anything else
     ///         `CompileRenderGraphNode` rejects (shader load, specialization ids, a missing heap service).
     ///         `docs/RenderGraph.md` has the failure index.
     void Build();
@@ -482,9 +490,14 @@ public:
     /// is recorded; this execution's own timing trace is read by a later `PollTimings()`, `Execute()` or
     /// `WaitIdle()`.
     ///
-    /// Every GPU node's use of an imported or transient resource acquires one slot per execution from
-    /// the injected heap's ring, so the heap's `Config::ringSlots` must cover the graph's per-execution
-    /// use count. `Build()` rejects an over-capacity graph naming the needed and configured counts, and
+    /// An acceleration structure re-pointed since `Build()` is re-validated before recording, so a null
+    /// handle, missing backing buffer or zero/misaligned device address fails naming the node and resource
+    /// instead of producing a zero-hit trace or a barrier on a null buffer (#399).
+    ///
+    /// Every GPU node's use of an imported or transient image or buffer acquires one slot per execution
+    /// from the injected heap's ring, so the heap's `Config::ringSlots` must cover the graph's
+    /// per-execution use count; acceleration structures are bound through root data and acquire no slot
+    /// (#399). `Build()` rejects an over-capacity graph naming the needed and configured counts, and
     /// `DescriptorHeapService` throws if an execution acquires past the configured ring.
     /// @param info External semaphores to wait on before, and signal after, this execution.
     void Execute(const RenderGraphExecuteInfo& info);

@@ -13,6 +13,15 @@
 
 namespace Muyo::RenderGraph
 {
+/// The byte alignment an acceleration structure's device address must satisfy.
+///
+/// The graph passes an acceleration structure to a shader as a root-data device address converted by
+/// `OpConvertUToAccelerationStructureKHR`, and the same address is what a heap acceleration-structure
+/// descriptor carries; both require a 256-byte-aligned structure address. The device allocator's
+/// `PoolType::BVH` pool enforces this bound for the structures it allocates, and the graph validates
+/// every imported structure against it before using the structure (M5, #399).
+inline constexpr VkDeviceAddress kAccelerationStructureAlignment = 256;
+
 /// Reports whether a format can be a depth or stencil attachment with optimal tiling.
 /// @param physicalDevice Physical device to ask.
 /// @param format         Image format.
@@ -237,21 +246,33 @@ public:
     virtual uint32_t GetImageLayerCount() const = 0;
 };
 
-/// An acceleration structure the graph can bind and barrier.
+/// An acceleration structure the graph can barrier and hand to a shader through root data.
+///
+/// The graph binds an acceleration structure by **device address in root data**, not through a
+/// descriptor-heap slot (M5, #399): a node reads `GetDeviceAddress()` through
+/// `RenderGraphNodeContext::GetAccelerationStructureAddress()` and puts it in `PushData` or an
+/// `AllocateRoot` slice, and the shader converts it with `OpConvertUToAccelerationStructureKHR`. That
+/// representation does not depend on the implementation's acceleration-structure descriptor width.
 ///
 /// A `vkCmdPipelineBarrier2` has no barrier type for an acceleration structure, so a queue-family handover
 /// is expressed as a buffer barrier on `GetBackingBuffer()`. That is why the interface exposes the backing
 /// buffer and not only the structure handle.
+///
+/// The imported structure must be created from a backing buffer with
+/// `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR` and
+/// `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`, with a 256-byte-aligned offset, so its handle, backing
+/// buffer and device address are all present and aligned. `Build()` and `Execute()` reject an imported
+/// structure that violates this by name, before a barrier or shader can use it.
 class IGraphAccelerationStructure : public IGraphResource
 {
 public:
     /// The acceleration-structure handle.
     /// @return The structure handle.
     virtual const VkAccelerationStructureKHR& GetAccelerationStructure() const = 0;
-    /// The device address of the structure, as a descriptor heap takes it.
-    /// @return The device address used to write the structure into a descriptor heap.
+    /// The device address of the structure, as a root-data shader reference and a descriptor heap take it.
+    /// @return The device address used to reference the structure from a shader or a descriptor heap.
     virtual VkDeviceAddress GetDeviceAddress() const = 0;
-    /// The buffer the structure's memory lives in.
+    /// The buffer the structure's memory lives in; the graph barriers and hands over this buffer.
     /// @return The buffer the structure's memory lives in.
     virtual VkBuffer GetBackingBuffer() const = 0;
 };

@@ -20,7 +20,7 @@ enum class PoolType
 {
     Default,  ///< VMA's default allocation path.
     SBT,      ///< The shader-binding-table pool, aligned for ray-tracing groups.
-    BVH,      ///< The acceleration-structure pool, aligned for scratch offsets.
+    BVH,      ///< The acceleration-structure pool, aligned for scratch offsets and 256-byte structure addresses.
 };
 
 /// The VMA allocator this repository's resources allocate through.
@@ -181,8 +181,9 @@ private:
     VmaAllocator m_allocator = VK_NULL_HANDLE;
     /// Shader-binding-table pool; created only when the device enabled the ray-tracing pipeline tier.
     VmaPool m_SBTPool = VK_NULL_HANDLE;
-    /// Acceleration-structure pool, aligned to at least 256 bytes; created only when the device enabled
-    /// the acceleration-structure tier.
+    /// Acceleration-structure pool, aligned to at least 256 bytes so a structure's device address meets the
+    /// root-data and heap-descriptor alignment; created only when the device enabled the
+    /// acceleration-structure tier.
     VmaPool m_BVHPool = VK_NULL_HANDLE;
 };
 

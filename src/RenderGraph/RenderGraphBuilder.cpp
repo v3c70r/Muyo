@@ -444,15 +444,14 @@ struct RenderGraphBuilder::Impl
     /// resource hits, while a recreated resource at a new image/address misses even though its handle is
     /// unchanged. Image entries compare the view create info and layout, which includes the image handle,
     /// view type, format and subresource range - so two uses of one image over different mip/layer ranges
-    /// are distinct descriptors (#404, M12b); buffer and acceleration-structure entries compare device
-    /// address and, for buffers, the range.
+    /// are distinct descriptors (#404, M12b); buffer entries compare device address and the range.
     struct DescriptorKey
     {
         VkDescriptorType type = VK_DESCRIPTOR_TYPE_MAX_ENUM;  ///< Descriptor type.
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;     ///< Image layout, undefined for the others.
-        VkDeviceAddress address = 0;                          ///< Buffer / AS device address.
+        VkDeviceAddress address = 0;                          ///< Buffer device address.
         VkDeviceSize size = 0;                                ///< Buffer range in bytes.
-        VkImageViewCreateInfo view{};                         ///< Image view identity; unused by buffers and AS.
+        VkImageViewCreateInfo view{};                         ///< Image view identity; unused by buffers.
         /// @param other Key to compare.
         /// @return True when both keys describe the same descriptor content.
         bool operator==(const DescriptorKey& other) const;
@@ -553,12 +552,12 @@ struct RenderGraphBuilder::Impl
         }
     };
 
-    /// Typed descriptor-heap regions the graph binds a resource into. Samplers are not graph-bound.
+    /// Typed descriptor-heap regions the graph binds a resource into. Samplers are not graph-bound, and
+    /// acceleration structures are bound through root data rather than a heap slot (M5, #399).
     enum class HeapRegion : uint8_t
     {
         Image,
         Buffer,
-        Acceleration,
         Count,
     };
 
@@ -839,6 +838,21 @@ struct RenderGraphBuilder::Impl
     void DestroyAttachmentViewsForImage(VkImage image);
     /// Destroy every cached per-subresource attachment view. The GPU must be idle.
     void DestroyAllAttachmentViews();
+
+    /// Validate every acceleration-structure use in one node (#399).
+    ///
+    /// The graph binds an acceleration structure through a root-data device address and barriers its
+    /// backing buffer, so an imported structure must resolve to an acceleration structure with a non-null
+    /// handle and backing buffer and a non-zero, 256-byte-aligned device address. Checked at `Build` and
+    /// before recording each node at `Execute`, so an absent, half-initialised or re-pointed-invalid
+    /// structure is a named error rather than a zero-hit trace or a null-handle barrier.
+    /// @param nodeName Node whose uses are checked, named in the error.
+    /// @param uses     The node's resolved uses.
+    /// @throws std::runtime_error if an acceleration-structure use does not resolve, resolves to a
+    ///         different resource kind, or names a structure whose handle, backing buffer or device
+    ///         address is missing, zero or misaligned.
+    void ValidateNodeAccelerationStructures(const std::string& nodeName,
+                                            const std::vector<ResolvedResourceUse>& uses) const;
 
     /// @param executionOrder Node order used to derive live ranges and queue-family domains.
     /// @return Every used aliased transient's planning identity, sorted by handle so the key and the
@@ -1570,8 +1584,6 @@ const char* RenderGraphBuilder::Impl::HeapRegionName(HeapRegion region)
             return "image";
         case HeapRegion::Buffer:
             return "buffer";
-        case HeapRegion::Acceleration:
-            return "acceleration-structure";
         case HeapRegion::Count:
             break;
     }
@@ -1586,8 +1598,6 @@ const char* RenderGraphBuilder::Impl::HeapRegionStaticCapacityField(HeapRegion r
             return "imageSlots";
         case HeapRegion::Buffer:
             return "bufferSlots";
-        case HeapRegion::Acceleration:
-            return "accelerationSlots";
         case HeapRegion::Count:
             break;
     }
@@ -1603,8 +1613,6 @@ uint32_t RenderGraphBuilder::Impl::HeapRegionStaticCapacity(const DescriptorHeap
             return config.imageSlots;
         case HeapRegion::Buffer:
             return config.bufferSlots;
-        case HeapRegion::Acceleration:
-            return config.accelerationSlots;
         case HeapRegion::Count:
             break;
     }
@@ -1622,8 +1630,6 @@ std::optional<RenderGraphBuilder::Impl::HeapRegion> RenderGraphBuilder::Impl::He
         case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
             return HeapRegion::Buffer;
-        case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
-            return HeapRegion::Acceleration;
         default:
             return std::nullopt;
     }
@@ -1644,7 +1650,9 @@ std::optional<RenderGraphBuilder::Impl::HeapRegion> RenderGraphBuilder::Impl::He
             if (kind == ResourceKind::BUFFER) return HeapRegion::Buffer;
             return std::nullopt;
         case ResourceUsage::ACCEL_STRUCTURE:
-            if (kind == ResourceKind::ACCELERATION_STRUCTURE) return HeapRegion::Acceleration;
+            // M5 (#399): an acceleration structure reaches a shader as a device address in root data,
+            // converted with OpConvertUToAccelerationStructureKHR. It is never bound through a
+            // descriptor-heap slot, so the graph acquires neither a static nor a ring AS descriptor.
             return std::nullopt;
         default:
             return std::nullopt;
@@ -1695,14 +1703,6 @@ std::optional<RenderGraphBuilder::Impl::HeapDescriptorSpec> RenderGraphBuilder::
             spec.key.size = size;
             break;
         }
-        case HeapRegion::Acceleration:
-        {
-            const auto* pAccelerationStructure = static_cast<const IGraphAccelerationStructure*>(pResource);
-            spec.type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-            spec.key.type = spec.type;
-            spec.key.address = pAccelerationStructure->GetDeviceAddress();
-            break;
-        }
         case HeapRegion::Count:
             return std::nullopt;
     }
@@ -1720,7 +1720,12 @@ DescriptorSlot RenderGraphBuilder::Impl::AcquireHeapDescriptor(const HeapDescrip
         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
             return m_services.descriptorHeap->AcquireBuffer(spec.key.address, spec.key.size, spec.type, bRing);
         case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
-            return m_services.descriptorHeap->AcquireAccelerationStructure(spec.key.address, bRing);
+            // Unreachable through the graph after M5 (#399): acceleration structures are root data, not
+            // heap descriptors. Kept as a named error so a future caller that reintroduces an AS spec
+            // fails loudly instead of acquiring a slot no root-data shader reads.
+            throw std::runtime_error(
+                "RenderGraphBuilder: acceleration structures are bound through root data, not a "
+                "descriptor-heap slot (M5, #399); call RenderGraphNodeContext::GetAccelerationStructureAddress.");
         default:
             throw std::runtime_error("RenderGraphBuilder: unsupported heap descriptor type");
     }
@@ -1950,6 +1955,9 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
     // does not point back at the authoring structures.
     result.name = rgn.name;
     result.resourceUses = rgn.resourceUses;
+    // Acceleration structures are imported and bound through root data, so an absent, null, zero-address
+    // or misaligned structure is a named Build error before any shader or barrier can use it (#399).
+    ValidateNodeAccelerationStructures(rgn.name, result.resourceUses);
     result.attachmentClearValues = rgn.attachmentClearValues;
     result.depthStencilClearValue = rgn.depthStencilClearValue;
     result.async = rgn.async;
@@ -2062,19 +2070,13 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
                                      "VK_KHR_acceleration_structure and VK_KHR_deferred_host_operations) at device "
                                      "creation, or use a compute ray-query node.");
         }
-        if (rgn.queueType == QueueType::RAY_TRACING && !m_services.descriptorHeap->CanUseDirectAccelerationStructure())
-        {
-            // Slang lowers RaytracingAccelerationStructure.Handle to an 8-byte value; the heap
-            // descriptor is sized by the implementation's AS descriptor size. A mismatch needs the
-            // mapping path, which B1b does not implement, so reject by name instead of feeding the
-            // shader a descriptor representation it cannot read (#223).
-            throw std::runtime_error(
-                "Node '" + rgn.name +
-                "' requests the descriptor heap, but the device's acceleration-structure descriptor is " +
-                std::to_string(m_services.device->GetDescriptorSize(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)) +
-                " bytes while Slang's direct RaytracingAccelerationStructure handle is 8; the mapping path "
-                "is not implemented (B1b, #223).");
-        }
+        // M5 (#399): the graph binds acceleration structures through root data - a 64-bit device address
+        // in PushData or an AllocateRoot slice, converted with OpConvertUToAccelerationStructureKHR -
+        // not through a descriptor-heap AS slot. That representation is independent of the
+        // implementation's acceleration-structure descriptor width (16 bytes on RADV, 8 on llvmpipe)
+        // and needs only the device floor's shaderInt64 + bufferDeviceAddress. The tier checks above
+        // (rayQuery/rayTracingPipeline/accelerationStructure) are the named capability decision: a device
+        // that cannot expose an acceleration-structure read is rejected by AddNode before this point.
         if (!mergedReflection.descriptorBindings.empty())
         {
             throw std::runtime_error("Node '" + rgn.name +
@@ -2927,6 +2929,47 @@ void RenderGraphBuilder::Impl::DestroyAllAttachmentViews()
     m_attachmentViews.clear();
 }
 
+void RenderGraphBuilder::Impl::ValidateNodeAccelerationStructures(const std::string& nodeName,
+                                                                  const std::vector<ResolvedResourceUse>& uses) const
+{
+    for (const ResolvedResourceUse& use : uses)
+    {
+        if (use.kind != ResourceKind::ACCELERATION_STRUCTURE && use.usage != ResourceUsage::ACCEL_STRUCTURE) continue;
+        const std::string sPrefix = "Node '" + nodeName + "' uses acceleration structure '" + use.handle + "', but ";
+        const IGraphResource* pResource = ResolveResource(use.handle);
+        if (pResource == nullptr)
+        {
+            throw std::runtime_error(sPrefix + "the resource does not resolve; import it before Build.");
+        }
+        if (pResource->GetResourceKind() != ResourceKind::ACCELERATION_STRUCTURE)
+        {
+            throw std::runtime_error(sPrefix + "the resource is not an acceleration structure.");
+        }
+        const auto* pAccelerationStructure = static_cast<const IGraphAccelerationStructure*>(pResource);
+        if (pAccelerationStructure->GetAccelerationStructure() == VK_NULL_HANDLE)
+        {
+            throw std::runtime_error(sPrefix + "its imported VkAccelerationStructureKHR handle is null.");
+        }
+        if (pAccelerationStructure->GetBackingBuffer() == VK_NULL_HANDLE)
+        {
+            throw std::runtime_error(sPrefix +
+                                     "it has no backing buffer; the graph barriers and hands over "
+                                     "that buffer, so the structure must be created in one.");
+        }
+        const VkDeviceAddress address = pAccelerationStructure->GetDeviceAddress();
+        if (address == 0)
+        {
+            throw std::runtime_error(sPrefix + "its device address is zero; create the structure before Build.");
+        }
+        if ((address % kAccelerationStructureAlignment) != 0)
+        {
+            throw std::runtime_error(sPrefix + "its device address " + std::to_string(address) +
+                                     " is not a multiple of " + std::to_string(kAccelerationStructureAlignment) +
+                                     "; create it from a 256-byte-aligned backing-buffer offset (the allocator's "
+                                     "PoolType::BVH pool meets that bound).");
+        }
+    }
+}
 /// Check a node's shader/execute shape against its queue type (#132), and reject shader names on the
 /// queue types that create no pipeline (#375).
 ///
@@ -3198,6 +3241,15 @@ void RenderGraphBuilder::Impl::AddNode(const RenderGraphNodeCreateInfo& nodeCrea
                                      "', which this device did not enable; enable it at device creation or use a "
                                      "different shader.");
         }
+        // A shader that declares an acceleration-structure type gets its TLAS from root data, so the
+        // acceleration-structure tier must be enabled even when no resource use has been resolved yet.
+        if (reflection.bUsesAccelerationStructure && !m_services.device->IsAccelerationStructureEnabled())
+        {
+            throw std::runtime_error(
+                "Node '" + nodeName + "': shader '" + shaderName +
+                "' uses an acceleration structure (OpTypeAccelerationStructureKHR), which requires "
+                "VK_KHR_acceleration_structure with accelerationStructure; this device did not enable it.");
+        }
     };
     const auto shaderStageValidator = [validateShaderReflectionForDevice](std::string shaderName)
     {
@@ -3253,6 +3305,44 @@ void RenderGraphBuilder::Impl::AddNode(const RenderGraphNodeCreateInfo& nodeCrea
         if (const ShaderAsset* pAsset = ResolveShaderAsset(rgn.rtShaders[i]))
         {
             validateShaderReflectionForDevice(pAsset->shaderReflection, nodeCreateInfo.rtShaderNames[i]);
+        }
+    }
+
+    // M5 (#399): a shader that declares an acceleration-structure type reads it through a root-data device
+    // address, so the node must declare an ACCEL_STRUCTURE READ use. That use emits the build-to-read
+    // barrier and keeps the structure alive, and GetAccelerationStructureAddress checks it; without it the
+    // shader could trace an unbuilt or stale structure and report zero hits.
+    {
+        std::string sAsUser;
+        const auto recordFirstAsUser = [&sAsUser](const ShaderAsset* pAsset, const std::string& shaderName)
+        {
+            if (sAsUser.empty() && pAsset != nullptr && pAsset->shaderReflection.bUsesAccelerationStructure)
+            {
+                sAsUser = shaderName;
+            }
+        };
+        for (size_t i = 0; i < nodeCreateInfo.shaderNames.size() && i < rgn.shaders.size(); ++i)
+        {
+            recordFirstAsUser(ResolveShaderAsset(rgn.shaders[i]), nodeCreateInfo.shaderNames[i]);
+        }
+        for (size_t i = 0; i < nodeCreateInfo.rtShaderNames.size() && i < rgn.rtShaders.size(); ++i)
+        {
+            recordFirstAsUser(ResolveShaderAsset(rgn.rtShaders[i]), nodeCreateInfo.rtShaderNames[i]);
+        }
+        if (!sAsUser.empty())
+        {
+            const bool bHasAccelerationStructureRead = std::any_of(
+                nodeCreateInfo.resourceUses.begin(), nodeCreateInfo.resourceUses.end(), [](const ResourceUse& use)
+                { return use.usage == ResourceUsage::ACCEL_STRUCTURE && use.io == ResourceIOType::READ; });
+            if (!bHasAccelerationStructureRead)
+            {
+                throw std::runtime_error(
+                    "Node '" + nodeName + "': shader '" + sAsUser +
+                    "' uses an acceleration structure (OpTypeAccelerationStructureKHR), but the node declares no "
+                    "ACCEL_STRUCTURE READ use; the graph would neither order its build nor keep it alive, and "
+                    "GetAccelerationStructureAddress would reject the read. Declare the TLAS as an "
+                    "ACCEL_STRUCTURE READ use and read its address with GetAccelerationStructureAddress.");
+            }
         }
     }
 
@@ -4676,6 +4766,17 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
     // includes transients the graph owns and persistent resources it allocated itself.
     context.resolveResource = [this](const ResourceHandle& handle) { return ResolveResource(handle); };
     context.allocateRoot = [this](size_t size, size_t alignment) { return AllocateRoot(size, alignment); };
+    // Each node's callback sees its own name and declared uses, so GetAccelerationStructureAddress can
+    // reject a read whose ACCEL_STRUCTURE READ use the node did not declare, naming the node.
+    const auto selectContextNode = [&context](const CompiledRenderGraphNode& node)
+    {
+        context.nodeName = node.name;
+        context.hasResourceUse = [&node](const ResourceHandle& handle, ResourceUsage usage, ResourceIOType io)
+        {
+            return std::any_of(node.resourceUses.begin(), node.resourceUses.end(), [&](const ResolvedResourceUse& use)
+                               { return use.handle == handle && use.usage == usage && use.io == io; });
+        };
+    };
 
     AttachmentWriteSet alreadyWritten;
     std::vector<VkRenderingAttachmentInfo> colorAttachments;
@@ -4688,6 +4789,10 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
     for (const CompiledRenderGraphNode& node : nodes)
     {
         ValidateNodeAttachmentImageShapes(node.name, node.resourceUses);
+        // An imported acceleration structure may have been re-pointed since Build without a rebuild (#83),
+        // so re-check the handle, backing buffer and 256-byte-aligned device address before any barrier or
+        // shader can use it (#399).
+        ValidateNodeAccelerationStructures(node.name, node.resourceUses);
     }
     // Acquire the slot before any callback runs: a CPU node can allocate a root slice too, and the slice
     // must live in the arena of the execution that will read it. AcquireSlot waits for this slot's
@@ -4717,6 +4822,7 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
     {
         const CompiledRenderGraphNode& rgn = nodes[i];
         context.queueType = rgn.queueType;
+        selectContextNode(rgn);
         context.commandBuffer = VK_NULL_HANDLE;
         context.pipeline = VK_NULL_HANDLE;
         rgn.execute(context);
@@ -4845,6 +4951,7 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
             // can never be recorded as GPU work.
             if (rgn.queueType == QueueType::CPU) continue;
             context.queueType = rgn.queueType;
+            selectContextNode(rgn);
             context.commandBuffer = cmdBuf;
             context.pipeline = rgn.pipeline;
             context.descriptorHeap = m_services.descriptorHeap;

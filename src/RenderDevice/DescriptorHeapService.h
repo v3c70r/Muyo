@@ -44,7 +44,8 @@ public:
     {
         uint32_t imageSlots = 256;        ///< Static slots for images and texel buffers.
         uint32_t bufferSlots = 256;       ///< Static slots for uniform and storage buffers.
-        uint32_t accelerationSlots = 16;  ///< Static slots for acceleration structures.
+        uint32_t accelerationSlots = 16;  ///< Static slots for acceleration structures (direct callers; the graph
+                                          ///< binds them through root data since M5, #399).
         uint32_t samplerSlots = 64;       ///< Slots in the sampler heap.
         uint32_t ringSlots = 32;          ///< Slots reserved per execution slot for ring allocations.
         uint32_t inFlightCount = 2;       ///< Execution slots; every region keeps one ring cursor per slot.
@@ -146,6 +147,9 @@ public:
                                  VkDescriptorType type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bool bRing = false);
 
     /// Register an acceleration-structure descriptor.
+    /// Direct consumers use this when the implementation's AS descriptor matches the shader's
+    /// representation; the render graph does not, because it passes acceleration structures as root-data
+    /// device addresses (`RenderGraphNodeContext::GetAccelerationStructureAddress`, M5, #399).
     /// @param address Acceleration-structure device address; must be a multiple of 256.
     /// @param bRing True to allocate from the ring of the execution selected by `BeginExecution`; false
     ///        to allocate a static slot. Defaults to false.
@@ -246,8 +250,9 @@ public:
 
     /// Reports whether acceleration-structure descriptors can use Slang's direct handle representation.
     /// @return True when the implementation's AS descriptor is 8 bytes, matching Slang's direct
-    ///         `RaytracingAccelerationStructure.Handle` representation. False means B1b must map or
-    ///         reject AS on this implementation.
+    ///         `RaytracingAccelerationStructure.Handle` representation. False means direct `.Handle` shaders
+    ///         cannot index a heap AS slot on this implementation; the graph does not rely on this path,
+    ///         because it passes acceleration structures through root data (M5, #399).
     bool CanUseDirectAccelerationStructure() const { return m_accelerationStride == 8; }
 
     /// Reports the descriptor-heap properties the service was initialized with.

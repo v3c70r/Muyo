@@ -17,6 +17,7 @@
 #include "DeviceTestShaders.h"
 #include "MeshTestShaders.h"
 #include "RayQueryTestShaders.h"
+#include "RayTracingTestShaders.h"
 #include "RenderGraph/ResourceUseResolver.h"
 #include "ShaderReflectionFetcher.h"
 #include "TestShaderSources.h"
@@ -94,6 +95,28 @@ TEST_CASE("Shader reflection: required features come from SPIR-V capabilities", 
     const ShaderReflection rayQueryPlain = FetchShaderReflection(WordsOf(Muyo::TestShaders::RayQueryPlainWords));
     CHECK(HasFeature(rayQueryPlain, "rayQuery"));
 
+    // M5 (#399): a shader that reads or traces a TLAS declares an acceleration-structure type, whether it
+    // takes the TLAS through a heap handle or a root-data device address. `requiredFeatures` stays the
+    // capability list; `bUsesAccelerationStructure` is the separate type-use flag the graph uses to require
+    // an ACCEL_STRUCTURE READ use.
+    CHECK(rayQuery.bUsesAccelerationStructure);
+    CHECK(rayQueryPlain.bUsesAccelerationStructure);
+    const ShaderReflection rayQueryRoot = FetchShaderReflection(WordsOf(Muyo::TestShaders::RayQueryRootWords));
+    CHECK(HasFeature(rayQueryRoot, "rayQuery"));
+    CHECK(rayQueryRoot.bUsesAccelerationStructure);
+    const ShaderReflection rayTracingRayGen = FetchShaderReflection(WordsOf(Muyo::TestShaders::RayTracingRayGenWords));
+    CHECK(HasFeature(rayTracingRayGen, "rayTracingPipeline"));
+    CHECK(rayTracingRayGen.bUsesAccelerationStructure);
+    // The miss and closest-hit stages declare no acceleration-structure type of their own.
+    const ShaderReflection rayTracingMiss = FetchShaderReflection(WordsOf(Muyo::TestShaders::RayTracingMissWords));
+    const ShaderReflection rayTracingClosestHit =
+        FetchShaderReflection(WordsOf(Muyo::TestShaders::RayTracingClosestHitWords));
+    CHECK_FALSE(rayTracingMiss.bUsesAccelerationStructure);
+    CHECK_FALSE(rayTracingClosestHit.bUsesAccelerationStructure);
+    const ShaderReflection mergedRayTracing =
+        MergeShaderReflections({rayTracingRayGen, rayTracingMiss, rayTracingClosestHit});
+    CHECK(mergedRayTracing.bUsesAccelerationStructure);
+
     // Existing modules gain their capability-derived requirements too: a mesh shader needs meshShader, and
     // the 16-bit storage kernels need the storage and F16-arithmetic features (#78).
     const ShaderReflection mesh = FetchShaderReflection(WordsOf(Muyo::TestShaders::MeshPassWords));
@@ -111,6 +134,7 @@ TEST_CASE("Shader reflection: required features come from SPIR-V capabilities", 
     // A plain compute module declares no optional capability, so its requirement list is empty.
     const ShaderReflection plain = FetchShaderReflection(WordsOf(Muyo::TestShaders::PlainComputeWords));
     CHECK(plain.requiredFeatures.empty());
+    CHECK_FALSE(plain.bUsesAccelerationStructure);
 
     // Merging deduplicates: two ray-query stages (or the same stage twice) yield one "rayQuery".
     const ShaderReflection merged = MergeShaderReflections({rayQuery, rayQueryPlain});

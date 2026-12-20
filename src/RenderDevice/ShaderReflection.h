@@ -175,6 +175,13 @@ struct ShaderReflection
     /// `FeatureTierName(FeatureTier)` for the tiers the device models, so a graph can reject a shader whose
     /// optional feature the device did not enable before `vkCreateShaderModule` runs.
     std::vector<std::string> requiredFeatures;
+    /// True when the module declares an acceleration-structure type (`OpTypeAccelerationStructureKHR`).
+    ///
+    /// A module that reads or traces a TLAS declares the type even when it obtains the structure as a
+    /// root-data device address converted with `OpConvertUToAccelerationStructureKHR` (M5, #399). The
+    /// graph uses this flag to require an `ACCEL_STRUCTURE` READ use on the node and to verify the
+    /// acceleration-structure tier before `vkCreateShaderModule` runs.
+    bool bUsesAccelerationStructure = false;
     std::vector<std::string> requiredExtensions;  ///< Required extension names; not filled by `FetchShaderReflection`.
 };
 }  // namespace Muyo

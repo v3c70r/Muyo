@@ -78,8 +78,10 @@ void VkMemoryAllocator::Initalize(VkRenderDevice* pDevice)
             vmaFindMemoryTypeIndexForBufferInfo(m_allocator, &bufferCreateInfo, &sampleAllocCreateInfo, &memTypeIndex));
         VmaPoolCreateInfo poolCreateInfo = {};
         poolCreateInfo.memoryTypeIndex = memTypeIndex;
-        // A heap acceleration-structure descriptor requires a 256-byte-aligned address, while this property
-        // can be smaller (llvmpipe reports 8); the pool and its allocations must meet the stricter bound.
+        // Both a heap acceleration-structure descriptor and a root-data device-address reference
+        // (`OpConvertUToAccelerationStructureKHR`, M5 #399) need a 256-byte-aligned structure address, while
+        // this property can be smaller (llvmpipe reports 8); the pool and its allocations meet the stricter
+        // bound.
         poolCreateInfo.minAllocationAlignment =
             std::max<uint32_t>(bvhProperty.minAccelerationStructureScratchOffsetAlignment, 256);
         VK_ASSERT(vmaCreatePool(m_allocator, &poolCreateInfo, &m_BVHPool));
@@ -154,8 +156,9 @@ void VkMemoryAllocator::AllocateBuffer(VkDeviceSize nSize, VkBufferUsageFlags nB
                     "pool was not created (#287).");
             }
             allocInfo.pool = m_BVHPool;
-            // A heap acceleration-structure descriptor requires a 256-byte-aligned structure
-            // address even where the scratch bound is smaller (see AccelerationStructure).
+            // A 256-byte-aligned structure address is required both for a heap acceleration-structure
+            // descriptor and for a root-data device-address reference (OpConvertUToAccelerationStructureKHR,
+            // M5 #399), even where the scratch bound is smaller.
             allocInfo.minAlignment = 256;
             break;
         default:

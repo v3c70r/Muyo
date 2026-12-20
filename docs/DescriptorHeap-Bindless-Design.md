@@ -83,10 +83,11 @@ The only "layout" left is the **host's root data**. The graph treats it as bytes
 | D8 | Heap-visible images live in `VK_IMAGE_LAYOUT_GENERAL`, which removes their layout transitions **now**. `VK_KHR_unified_image_layouts` is deferred until every target driver exposes it. | A measured cost of `GENERAL`, or a driver that needs the extension for a valid layout. |
 | D9 | The legacy `RenderPassManager` kept its descriptor-set shaders until P3 (#51, landed); the graph uses **separate `.heap.slang`** sources rather than `#if` variants. | P3 arrived before the graph variants were done; the legacy renderer is now deleted. |
 | D10 | Heap allocation is a static free-list plus **one dynamic ring per in-flight execution**; preallocate 8-16 MB and double at a frame boundary. | A measured need for a larger budget, or a low-memory target. |
-| D11 | RT pipelines use the heap flag with a **null layout**; the SBT remains, and per-hit shader-record resources are a later slice. | A driver rejecting the null RT layout. |
+| D11 | RT pipelines use the heap flag with a **null layout**; the SBT remains, and per-hit shader-record resources are a later slice. Their TLAS is root data (D15), not a heap AS descriptor. | A driver rejecting the null RT layout. |
 | D12 | The heap service writes **separate image and sampler descriptors**; combined `Sampler2D` is a shader-side composition of two heap indices, not a combined descriptor. Root layout is the host's concern. | A resource type that requires a combined or embedded descriptor. |
 | D13 | **GPU-driven execution is host-owned.** The graph guarantees the binding primitives (heap, push data/root memory, indirect/draw usage) are usable from a host-recorded node; it does not add a DGC, meshlet or work-graph API. | A host feature the binding primitives cannot express. |
 | D14 | **Direct-heap exceptions are explicit.** Input attachments and YCbCr/subsampled/embedded samplers go through mappings or are rejected with a named diagnostic; custom-border samplers carry a registered index. | A driver or format that needs another exception. |
+| D15 | **Acceleration structures are root data, not a heap descriptor (M5, #399).** A TLAS reaches a shader as a 64-bit device address in `PushData` or an `AllocateRoot` slice, converted with `OpConvertUToAccelerationStructureKHR`; the graph acquires no AS heap slot and keeps the AS use for build->read barriers, queue handover and lifetime. Direct `.Handle` remains available only to direct consumers where the implementation's AS descriptor is 8 bytes; the `VkShaderDescriptorSetAndBindingMappingInfoEXT` mapping path is the unimplemented fallback. | A driver that cannot convert a device address to an acceleration structure, or a supported row where the root-data conversion fails. |
 
 ### Device requirements and the deliberate floor raise
 
@@ -361,14 +362,19 @@ Each region has its own free-list and its own ring. The shader's handle type sel
 buffer stride, `SamplerState` the sampler stride. The host's root data carries type-specific indices;
 a buffer descriptor does not waste image-size padding.
 
-**Acceleration structures are provisional.** Slang's default AS heap representation is a literal 8-byte
-device address, but the heap descriptor written by `vkWriteResourceDescriptorsEXT` is sized by
-`bufferDescriptorSize` and aligned by `bufferDescriptorAlignment`. An 8-byte shader-side representation
-does **not** prove that an 8-byte packed heap stride is valid. B0 must query
-`vkGetPhysicalDeviceDescriptorSizeEXT(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)`, write a real TLAS
-descriptor and test the direct path. If the representation does not match on an implementation, AS uses
-the mapping path (still heap-flagged, null layout) or is rejected with a named diagnostic; it is not
-silently packed at 8 bytes.
+**Acceleration structures are root data (D15, M5 #399).** Slang's default AS heap representation is a
+literal 8-byte device address, but the heap descriptor written by `vkWriteResourceDescriptorsEXT` is
+sized by `vkGetPhysicalDeviceDescriptorSizeEXT(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)`: 16 bytes
+on RADV and 8 on llvmpipe. An 8-byte shader-side representation does **not** prove an 8-byte packed heap
+stride is valid, and the B1b graph guard that rejected RT nodes when the descriptor was not 8 bytes is
+gone. The graph now binds a TLAS through root data: the node reads the imported structure's device address
+(`RenderGraphNodeContext::GetAccelerationStructureAddress`), puts it in `PushData` or an `AllocateRoot`
+slice, and the shader converts it with `OpConvertUToAccelerationStructureKHR`
+(`(RaytracingAccelerationStructure)address`). That needs only the floor's `shaderInt64` and
+`bufferDeviceAddress`, works for compute ray queries and RT-pipeline `TraceRay`, and spends no AS heap
+slot. `GetHeapIndex(..., ACCEL_STRUCTURE)` throws by name; direct `.Handle` remains for direct
+`DescriptorHeapService` consumers only where `CanUseDirectAccelerationStructure()` is true. The
+`VkShaderDescriptorSetAndBindingMappingInfoEXT` mapping path is the unimplemented fallback.
 
 **There is a heap ceiling, but it is not a root table.** RADV reports `maxResourceHeapSize = UINT64_MAX`
 and llvmpipe about 8 GB; the practical bound is device memory, not a descriptor count. The host decides
@@ -684,7 +690,7 @@ stays, the `pipelineLayout` argument and `vkCmdPushConstants` call go. That file
 | Input attachment declared under direct heap access | `Build()` | reject with a named diagnostic until the mapping path is implemented |
 | YCbCr / subsampled / embedded sampler declared under direct heap access | `Build()` | reject with a named diagnostic; these require the mapping path |
 | Custom-border sampler without a registered index | `Build()` | reject; the create info must carry `VkSamplerCustomBorderColorIndexCreateInfoEXT` |
-| Acceleration-structure direct representation unverified/mismatched | B0 / `Build()` | record the implementation; use the mapping path or reject, never assume an 8-byte packed stride |
+| Acceleration structure absent, null, backing-buffer-less, zero or misaligned (not 256 bytes) | `AddNode()` / `Build()` / `Execute()` / `GetAccelerationStructureAddress` | named error naming the node and resource; the graph binds a TLAS through root data (D15), never an 8-byte packed heap stride; direct `.Handle` consumers still check `CanUseDirectAccelerationStructure()` |
 | Descriptor heap full past `maxResourceHeapSize` | `Build()` / allocation | name the resource and the size; do not silently drop a descriptor |
 | Sampler has no create info | `Build()` | ask the resource for it; a sampler handle alone cannot be written |
 
@@ -803,9 +809,13 @@ commands contain.
 10. **AMDVLK 1.4.313 on this box lacks the extension entirely.** The hard requirement excludes it until
     it is updated; RADV is the AMD validation driver for this work. That is a deliberate consequence of
     D1, not an oversight.
-11. **Acceleration-structure sizing is unproven.** Slang's 8-byte AS heap representation may not match
-    the implementation's `bufferDescriptorSize`/`bufferDescriptorAlignment`. B0 must test a real TLAS;
-    if it does not match, AS uses mappings or is rejected, not packed at 8 bytes.
+11. **Acceleration-structure representation is decided (M5, #399).** Slang's direct `.Handle` AS heap
+    representation is 8 bytes while RADV reports a 16-byte AS descriptor, and the RTX 3090 lost the device
+    on the direct trace (#223). The graph therefore passes the TLAS as a root-data device address and
+    converts it with `OpConvertUToAccelerationStructureKHR` (D15); the mapping path is the untested
+    fallback. The root-data path is proven on RADV RDNA2 for compute ray query and RT-pipeline `TraceRay`
+    (§16); RDNA3/RDNA4 rows are recorded by the lead. NVIDIA rows (#223/#238/renderer #18) stay open
+    outside the current acceptance matrix.
 12. **Structured-buffer reads through the heap diverge on NVIDIA.** On RTX 3090 driver 595.99.02,
     `StructuredBuffer` reads of array-typed struct members return garbage (#262) and a non-zero-offset
     member read is suspected to drop its offset (#233; the mechanism is unconfirmed, and the confirmed
@@ -908,6 +918,39 @@ like glm; SPIR-V `RowMajor`/`MatrixStride 16`) and 192 bytes of unread sentinel 
   `[StructuredProbe]` case fails there; run it on the driver under test and record the `[test device]` line and
   the word mismatches. #233/#262/#223/#238 and renderer #18 remain open outside current acceptance.
 
+**M5 acceleration-structure representation (2026-12-19, #399).** The spike and graph integration are in
+`src/tests/RenderGraphAccelerationStructureTests.cpp`; the embedded SPIR-V is in
+`src/tests/RayQueryTestShaders.h` (`RayQueryRootWords`) and `src/tests/RayTracingTestShaders.h` (raygen,
+miss and closest-hit for `TraceRay`), compiled offline with SDK Slang 2026.17 and validated with
+`spirv-val --target-env vulkan1.4`. The shaders lower `(RaytracingAccelerationStructure)address` to
+`OpConvertUToAccelerationStructureKHR`; the RT ray generation shader uses `OpTraceRayKHR`, and its miss
+and closest-hit stages declare no descriptors and need no descriptor-heap capability. The graph acquires
+no AS heap slot (`DescriptorHeapService::Config::accelerationSlots` set to 0 in the tests).
+
+- **RADV RDNA2 (`qgu-z13`, RADV REMBRANDT, Mesa 26.3.1, Vulkan 1.4.363, SDK/VVL 1.4.363, Slang 2026.17),
+  2026-12-19:** `rg_tests "*acceleration structures*"` passes 6 cases / 198 assertions, 0 VUIDs. Evidence:
+  compute ray query reading a root-buffer TLAS in both the RT-pipeline-absent and RT-pipeline-present
+  configurations -> `hit=1 t=2` against the CPU reference `hit=1 t=2`; RT-pipeline `TraceRay` with the RT
+  pipeline enabled and **ray query disabled**, acceleration-structure descriptor size **16** -> 16/16
+  pixels `hit=1 t=2` against the CPU reference; `inFlightCount = 2` with double-buffered TLAS imports ->
+  both executions match; async-compute TLAS build handing over to a graphics-queue ray query -> plan has
+  one TLAS transfer between the dedicated compute family and the graphics family, hit matches. Named
+  rejections: an AS shader without an `ACCEL_STRUCTURE` READ use, a misaligned (non-256) address, a null
+  handle, and a re-pointed invalid structure all fail by name. Device line: `AMD Radeon Graphics (RADV
+  REMBRANDT) ... driver=radv Mesa 26.3.1 - kisak-mesa PPA, loader=1.4.363 ... heap:
+  descriptorHeap=supported (enabled), shaderStorageBufferArrayNonUniformIndexing=enabled`.
+- **RADV RDNA3 and RDNA4 rows:** handled by the lead after integration; the tests are feature-driven and
+  expect the same root-data path on any device with the acceleration-structure and ray-query/RT-pipeline
+  tiers, independent of the AS descriptor width. The direct `.Handle` 8-byte representation remains
+  unproven/mismatched on 16-byte implementations; NVIDIA rows (#223/#238/renderer #18) remain outside
+  acceptance.
+- **Renderer follow-up (separate `muyo-renderer` PR):** migrate `testPrimary.rgen.heap.slang` and
+  `heapProbe.rgen.heap.slang` from `.Handle` to the device-address constructor, replace the RT push
+  block's heap AS index with the imported structure's `GetAccelerationStructureAddress`, unskip the four
+  RT heap graph cases when the AS descriptor is 16 bytes, and make the B0 probe trace through the
+  root-data path on 16-byte implementations. The B0 probe's direct `.Handle` trace remains only where
+  `CanUseDirectAccelerationStructure()` is true.
+
 **Quoted VUIDs.** `VkRayTracingPipelineCreateInfoKHR-flags-11311`,
 `vkCmdTraceRaysKHR-None-11308/11309/11376`, and `vkWriteSamplerDescriptorsEXT-pSamplers-11204` /
 `-borderColor-11444` / `-borderColor-11205` were checked against the SDK 1.4.363 `validusage.json` by the
@@ -920,9 +963,9 @@ review; they exist on the commands the note cites them for.
 
 **Descriptor-size definitions.** `imageDescriptorSize` covers images and texel buffers;
 `bufferDescriptorSize` covers unformatted buffers and acceleration structures;
-`vkGetPhysicalDeviceDescriptorSizeEXT` is authoritative per type. The AS direct path is **not** tested:
-B0 must write a real TLAS descriptor and compare the shader representation with the implementation's
-size/alignment.
+`vkGetPhysicalDeviceDescriptorSizeEXT` is authoritative per type. The graph no longer writes an AS heap
+descriptor (M5, D15), so the direct `.Handle` path is not used by the graph; direct consumers can still
+compare the shader representation with the queried size/alignment via `CanUseDirectAccelerationStructure()`.
 
 **GLSL path.** Not compiled here: glslangValidator 16.6.0 advertises `GL_EXT_descriptor_heap` and
 `GL_EXT_structured_descriptor_heap` in `glslang/MachineIndependent/Versions.h`; B0 settles the syntax and
@@ -934,12 +977,15 @@ emitted capabilities.
    the right minimal surface? Should the helper start host-visible with a per-execution barrier, or
    device-local with a staging copy? The graph must not learn the host's root layout either way.
 2. **Direct-heap exceptions.** B1 rejects input attachments and YCbCr/subsampled samplers with named
-   diagnostics; should the mapping slice land in B1 or B2? The same decision applies to acceleration
-   structures if B0 finds their direct representation does not match the implementation's descriptor
-   size/alignment.
+   diagnostics; should the mapping slice land in B1 or B2? Acceleration structures are no longer a
+   direct-heap exception: M5 (#399) decided root-data device addresses (D15), and the mapping path stays
+   an unimplemented fallback.
 3. **Descriptor sizing and AS.** The allocator will use `vkGetPhysicalDeviceDescriptorSizeEXT` and the
-   matching alignment per type; texel buffers sit in the image region. B0 must prove the AS direct path
-   on each implementation, or route it to mappings. No 8-byte packed AS assumption is accepted yet.
+   matching alignment per type; texel buffers sit in the image region. The graph no longer writes an AS
+   heap descriptor, so the implementation's AS descriptor width does not gate the graph path; direct
+   consumers still query it (`CanUseDirectAccelerationStructure()`). Root-data references use the
+   256-byte alignment `VkAccelerationStructureCreateInfoKHR::offset` requires and the allocator's BVH pool
+   enforces.
 4. **Heap budget**: static free-list plus per-slot rings, preallocated at 8-16 MB and doubled at a frame
    boundary. Is 16 MB acceptable on the lowest-memory target?
 5. **RT shader records**: the null-layout RT pipeline is spec-required with the heap flag
