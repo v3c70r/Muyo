@@ -110,9 +110,55 @@ void CheckRayQueryRootOutput(const std::vector<float>& output, const RayHitRefer
     CHECK(std::fabs(output[1] - reference.t) < 1e-3F);
 }
 
+/// Record the root-data ray-query dispatch for one TLAS: write its address into an `AllocateRoot` slice and
+/// push the slice address plus the output heap index.
+void ExecuteRootBufferRayQuery(RenderGraphNodeContext& context, const ResourceHandle& tlasHandle,
+                               const ResourceHandle& outputHandle)
+{
+    const std::optional<uint32_t> outputIndex = context.GetHeapIndex(outputHandle, ResourceUsage::STORAGE_BUFFER);
+    REQUIRE(outputIndex.has_value());
+    RenderGraphRootSlice root = context.AllocateRoot(sizeof(VkDeviceAddress), alignof(VkDeviceAddress));
+    REQUIRE(root.host != nullptr);
+    context.WriteRootAddress(root, 0, context.GetAccelerationStructureAddress(tlasHandle));
+    context.FlushRoot();
+    const TlasPush push{*outputIndex, 0, root.deviceAddress};
+    context.PushData(0, std::as_bytes(std::span{&push, 1}));
+    vkCmdDispatch(context.commandBuffer, 1, 1, 1);
+}
+
+/// @return A caller-owned timeline semaphore starting at `initialValue`.
+VkSemaphore CreateTimelineSemaphore(VkDevice device, uint64_t initialValue)
+{
+    VkSemaphoreTypeCreateInfo typeInfo{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+    typeInfo.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    typeInfo.initialValue = initialValue;
+    VkSemaphoreCreateInfo createInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    createInfo.pNext = &typeInfo;
+    VkSemaphore semaphore = VK_NULL_HANDLE;
+    VK_ASSERT(vkCreateSemaphore(device, &createInfo, nullptr, &semaphore));
+    return semaphore;
+}
+
+/// Signal a timeline semaphore to `value`.
+void SignalTimelineSemaphore(VkDevice device, VkSemaphore semaphore, uint64_t value)
+{
+    VkSemaphoreSignalInfo signalInfo{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
+    signalInfo.semaphore = semaphore;
+    signalInfo.value = value;
+    VK_ASSERT(vkSignalSemaphore(device, &signalInfo));
+}
+
+/// What one execution's build node records: a full build or an in-place refit, for a chosen fixture.
+struct RayQueryGraphControl
+{
+    AccelerationStructureFixture* pBuildFixture = nullptr;  ///< Fixture to build/refit; null means `asFixture`.
+    bool bRefit = false;                                    ///< True records an UPDATE build; false a full build.
+};
+
 /// Declare the BuildTLAS -> RayQuery graph for a root-buffer TLAS and a host-visible float[2] output.
 void DeclareRootBufferRayQueryGraph(RenderGraphBuilder& builder, AccelerationStructureFixture& asFixture,
-                                    const std::string& tlasHandle, const std::string& outputHandle)
+                                    const std::string& tlasHandle, const std::string& outputHandle,
+                                    RayQueryGraphControl* pControl = nullptr)
 {
     builder.ImportResource(tlasHandle, asFixture.TlasResource());
     builder.AddResource(outputHandle, BufferResourceDesc{.count = 2,
@@ -121,14 +167,26 @@ void DeclareRootBufferRayQueryGraph(RenderGraphBuilder& builder, AccelerationStr
                                                          .memoryProperties = GraphMemoryUsage::CpuToGpu,
                                                          .lifetime = ResourceLifetime::Persistent});
 
-    builder.AddNode(
-        {.nodeName = "BuildTLAS",
-         .queueType = QueueType::COMPUTE,
-         .resourceUses = {{.handle = ResourceHandle(tlasHandle),
-                           .io = ResourceIOType::WRITE,
-                           .usage = ResourceUsage::ACCEL_STRUCTURE,
-                           .kind = ResourceKind::ACCELERATION_STRUCTURE}},
-         .execute = [&asFixture](RenderGraphNodeContext& context) { asFixture.RecordBuild(context.commandBuffer); }});
+    builder.AddNode({.nodeName = "BuildTLAS",
+                     .queueType = QueueType::COMPUTE,
+                     .resourceUses = {{.handle = ResourceHandle(tlasHandle),
+                                       .io = ResourceIOType::WRITE,
+                                       .usage = ResourceUsage::ACCEL_STRUCTURE,
+                                       .kind = ResourceKind::ACCELERATION_STRUCTURE}},
+                     .execute = [&asFixture, pControl](RenderGraphNodeContext& context)
+                     {
+                         AccelerationStructureFixture& buildFixture =
+                             pControl != nullptr && pControl->pBuildFixture != nullptr ? *pControl->pBuildFixture
+                                                                                       : asFixture;
+                         if (pControl != nullptr && pControl->bRefit)
+                         {
+                             buildFixture.RecordRefit(context.commandBuffer);
+                         }
+                         else
+                         {
+                             buildFixture.RecordBuild(context.commandBuffer);
+                         }
+                     }});
 
     builder.AddNode({.nodeName = "RayQuery",
                      .queueType = QueueType::COMPUTE,
@@ -143,19 +201,49 @@ void DeclareRootBufferRayQueryGraph(RenderGraphBuilder& builder, AccelerationStr
                      .shaderNames = {"rayQueryRoot.comp"},
                      .execute = [tlasHandle = ResourceHandle(tlasHandle),
                                  outputHandle = ResourceHandle(outputHandle)](RenderGraphNodeContext& context)
+                     { ExecuteRootBufferRayQuery(context, tlasHandle, outputHandle); }});
+    builder.AddDependency("BuildTLAS", "RayQuery");
+}
+
+/// Declare the BuildTLAS -> RayQuery graph for an already-imported TLAS and an imported output buffer.
+///
+/// The imported output lets each in-flight execution be pointed at its own buffer without a graph-owned
+/// persistent resource, which `inFlightCount > 1` rejects.
+void DeclareImportedOutputRayQueryGraph(RenderGraphBuilder& builder, const std::string& tlasHandle,
+                                        const std::string& outputHandle, RayQueryGraphControl& control)
+{
+    builder.AddNode({.nodeName = "BuildTLAS",
+                     .queueType = QueueType::COMPUTE,
+                     .resourceUses = {{.handle = ResourceHandle(tlasHandle),
+                                       .io = ResourceIOType::WRITE,
+                                       .usage = ResourceUsage::ACCEL_STRUCTURE,
+                                       .kind = ResourceKind::ACCELERATION_STRUCTURE}},
+                     .execute = [&control](RenderGraphNodeContext& context)
                      {
-                         const std::optional<uint32_t> outputIndex =
-                             context.GetHeapIndex(outputHandle, ResourceUsage::STORAGE_BUFFER);
-                         REQUIRE(outputIndex.has_value());
-                         RenderGraphRootSlice root =
-                             context.AllocateRoot(sizeof(VkDeviceAddress), alignof(VkDeviceAddress));
-                         REQUIRE(root.host != nullptr);
-                         context.WriteRootAddress(root, 0, context.GetAccelerationStructureAddress(tlasHandle));
-                         context.FlushRoot();
-                         const TlasPush push{*outputIndex, 0, root.deviceAddress};
-                         context.PushData(0, std::as_bytes(std::span{&push, 1}));
-                         vkCmdDispatch(context.commandBuffer, 1, 1, 1);
+                         REQUIRE(control.pBuildFixture != nullptr);
+                         if (control.bRefit)
+                         {
+                             control.pBuildFixture->RecordRefit(context.commandBuffer);
+                         }
+                         else
+                         {
+                             control.pBuildFixture->RecordBuild(context.commandBuffer);
+                         }
                      }});
+    builder.AddNode({.nodeName = "RayQuery",
+                     .queueType = QueueType::COMPUTE,
+                     .resourceUses = {{.handle = ResourceHandle(tlasHandle),
+                                       .io = ResourceIOType::READ,
+                                       .usage = ResourceUsage::ACCEL_STRUCTURE,
+                                       .kind = ResourceKind::ACCELERATION_STRUCTURE},
+                                      {.handle = ResourceHandle(outputHandle),
+                                       .io = ResourceIOType::WRITE,
+                                       .usage = ResourceUsage::STORAGE_BUFFER,
+                                       .kind = ResourceKind::BUFFER}},
+                     .shaderNames = {"rayQueryRoot.comp"},
+                     .execute = [tlasHandle = ResourceHandle(tlasHandle),
+                                 outputHandle = ResourceHandle(outputHandle)](RenderGraphNodeContext& context)
+                     { ExecuteRootBufferRayQuery(context, tlasHandle, outputHandle); }});
     builder.AddDependency("BuildTLAS", "RayQuery");
 }
 }  // namespace
@@ -595,6 +683,451 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "RenderGraph acceleration structures: an in-place refit keeps the imported address and updates the ray "
+    "query",
+    "[RenderGraphBuilder][RayQuery][DescriptorHeap]")
+{
+    // M6 (#400): a refit (VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR) reuses the same structure and address.
+    // The graph still sees an ACCEL_STRUCTURE WRITE on the refit node, emits the build->read barrier into the query,
+    // and hands the unchanged address to the shader; no re-import or root refresh is involved.
+    const RayHitReference initialReference = CpuReferenceRayHit(0.0F);
+    const RayHitReference refitReference = CpuReferenceRayHit(1.0F);
+    REQUIRE(initialReference.bHit);
+    REQUIRE(refitReference.bHit);
+    REQUIRE(std::fabs(refitReference.t - initialReference.t) > 0.5F);
+
+    HeapDeviceFeatureRequest request;
+    request.bMeshShader = false;
+    request.bRayQuery = true;
+    request.bRayTracingPipeline = false;
+    HeapTestDevice fixture(request);
+    fixture.RequireRayQuery();
+
+    VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
+    DescriptorHeapService::Config heapConfig;
+    heapConfig.accelerationSlots = 0;
+    DescriptorHeapService heap;
+    heap.Initialize(&fixture.device, heapConfig);
+    const AccelerationStructureShaderSource shaderSource;
+    AccelerationStructureFixture asFixture(fixture.device, fixture.allocator, 0.0F);
+    RayQueryGraphControl control;
+
+    RenderGraphBuilder builder(RenderGraphServices{.device = &fixture.device,
+                                                   .resourceAllocator = &graphAllocator,
+                                                   .descriptorHeap = &heap,
+                                                   .shaderSource = &shaderSource});
+    DeclareRootBufferRayQueryGraph(builder, asFixture, "AsRefitTLAS", "AsRefitOutput", &control);
+    builder.Build();
+
+    const CompiledRenderGraphNode* pBuildNode = FindNode(builder, "BuildTLAS");
+    REQUIRE(pBuildNode != nullptr);
+    const ResolvedResourceUse* pBuildUse = FindUse(*pBuildNode, "AsRefitTLAS", ResourceIOType::WRITE);
+    REQUIRE(pBuildUse != nullptr);
+    CHECK(pBuildUse->stages == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
+    CHECK(pBuildUse->access == VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+    const CompiledRenderGraphNode* pQueryNode = FindNode(builder, "RayQuery");
+    REQUIRE(pQueryNode != nullptr);
+    const ResolvedResourceUse* pReadUse = FindUse(*pQueryNode, "AsRefitTLAS", ResourceIOType::READ);
+    REQUIRE(pReadUse != nullptr);
+    CHECK(pReadUse->stages == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    CHECK(pReadUse->access == VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+
+    const VkDeviceAddress addressBefore = asFixture.TlasResource()->GetDeviceAddress();
+    const VkBuffer backingBefore = asFixture.TlasResource()->GetBackingBuffer();
+    REQUIRE(addressBefore == asFixture.TlasAddress());
+    REQUIRE(addressBefore != 0);
+
+    IGraphBuffer* pOutput = static_cast<IGraphBuffer*>(builder.ResolveResource("AsRefitOutput"));
+    REQUIRE(pOutput != nullptr);
+    const float zeros[2] = {0.0F, 0.0F};
+    pOutput->SetData(zeros, sizeof(zeros));
+    builder.Execute();
+    CheckRayQueryRootOutput(ReadFloatBuffer(*pOutput, 2), initialReference);
+
+    // The second execution records an UPDATE build for the same structure, with the instance transform changed on
+    // the host. The imported object, structure handle and address are untouched.
+    control.bRefit = true;
+    asFixture.SetInstanceTranslationZ(1.0F);
+    pOutput->SetData(zeros, sizeof(zeros));
+    builder.Execute();
+    CheckRayQueryRootOutput(ReadFloatBuffer(*pOutput, 2), refitReference);
+
+    CHECK(asFixture.TlasResource()->GetDeviceAddress() == addressBefore);
+    CHECK(asFixture.TlasResource()->GetBackingBuffer() == backingBefore);
+    CHECK(asFixture.TlasAddress() == addressBefore);
+    CHECK(builder.ResolveResource("AsRefitTLAS") == asFixture.TlasResource());
+}
+
+TEST_CASE("RenderGraph acceleration structures: a recreated structure is used only after re-import and root refresh",
+          "[RenderGraphBuilder][RayQuery][DescriptorHeap]")
+{
+    // M6 (#400): an import keeps the object and address the host gave it. Creating a new structure and pointing the
+    // build callback at it without re-importing leaves the graph handing the old address to the shader, so the
+    // trace still reads the old structure; re-importing the new structure refreshes the address the per-execution
+    // root data carries.
+    const RayHitReference reference0 = CpuReferenceRayHit(0.0F);
+    const RayHitReference reference1 = CpuReferenceRayHit(1.0F);
+    const RayHitReference reference2 = CpuReferenceRayHit(2.0F);
+    REQUIRE(reference0.bHit);
+    REQUIRE(reference1.bHit);
+    REQUIRE(reference2.bHit);
+    REQUIRE(std::fabs(reference1.t - reference0.t) > 0.5F);
+    REQUIRE(std::fabs(reference2.t - reference1.t) > 0.5F);
+
+    HeapDeviceFeatureRequest request;
+    request.bMeshShader = false;
+    request.bRayQuery = true;
+    request.bRayTracingPipeline = false;
+    HeapTestDevice fixture(request);
+    fixture.RequireRayQuery();
+
+    VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
+    DescriptorHeapService::Config heapConfig;
+    heapConfig.accelerationSlots = 0;
+    DescriptorHeapService heap;
+    heap.Initialize(&fixture.device, heapConfig);
+    const AccelerationStructureShaderSource shaderSource;
+    AccelerationStructureFixture asFixture0(fixture.device, fixture.allocator, 0.0F);
+    RayQueryGraphControl control;
+
+    RenderGraphBuilder builder(RenderGraphServices{.device = &fixture.device,
+                                                   .resourceAllocator = &graphAllocator,
+                                                   .descriptorHeap = &heap,
+                                                   .shaderSource = &shaderSource});
+    DeclareRootBufferRayQueryGraph(builder, asFixture0, "AsRecreateTLAS", "AsRecreateOutput", &control);
+    builder.Build();
+    IGraphBuffer* pOutput = static_cast<IGraphBuffer*>(builder.ResolveResource("AsRecreateOutput"));
+    REQUIRE(pOutput != nullptr);
+    const float zeros[2] = {0.0F, 0.0F};
+    pOutput->SetData(zeros, sizeof(zeros));
+    builder.Execute();
+    CheckRayQueryRootOutput(ReadFloatBuffer(*pOutput, 2), reference0);
+
+    // Recreate: a fresh structure at a different address. Re-importing it is what makes the graph hand its
+    // address to the shader; the root slice is written per execution from the current import.
+    AccelerationStructureFixture asFixture1(fixture.device, fixture.allocator, 1.0F);
+    REQUIRE(asFixture1.TlasAddress() != asFixture0.TlasAddress());
+    control.pBuildFixture = &asFixture1;
+    builder.ImportResource("AsRecreateTLAS", asFixture1.TlasResource());
+    CHECK(builder.ResolveResource("AsRecreateTLAS") == asFixture1.TlasResource());
+    pOutput->SetData(zeros, sizeof(zeros));
+    builder.Execute();
+    CheckRayQueryRootOutput(ReadFloatBuffer(*pOutput, 2), reference1);
+
+    // No re-import: building a third structure does not change what the graph resolves or hands to the shader, so
+    // the trace still reads the second structure. The graph cannot see an outside creation; re-import is the
+    // host's half of the contract.
+    AccelerationStructureFixture asFixture2(fixture.device, fixture.allocator, 2.0F);
+    control.pBuildFixture = &asFixture2;
+    CHECK(builder.ResolveResource("AsRecreateTLAS") == asFixture1.TlasResource());
+    pOutput->SetData(zeros, sizeof(zeros));
+    builder.Execute();
+    CheckRayQueryRootOutput(ReadFloatBuffer(*pOutput, 2), reference1);
+
+    // Re-importing the third structure completes the refresh.
+    builder.ImportResource("AsRecreateTLAS", asFixture2.TlasResource());
+    CHECK(builder.ResolveResource("AsRecreateTLAS") == asFixture2.TlasResource());
+    pOutput->SetData(zeros, sizeof(zeros));
+    builder.Execute();
+    CheckRayQueryRootOutput(ReadFloatBuffer(*pOutput, 2), reference2);
+}
+
+TEST_CASE(
+    "RenderGraph acceleration structures: rebuilding a structure used by an in-flight execution is rejected "
+    "by name",
+    "[RenderGraphBuilder][RayQuery][DescriptorHeap][InFlight]")
+{
+    // M6 (#400): the graph's barriers and root data are per execution and do not order one execution against
+    // another. A single import rebuilt while its previous execution is still in flight is a data race, so Execute
+    // rejects it by name; the documented alternatives are two imports (double buffering) or inFlightCount = 1.
+    const RayHitReference reference = CpuReferenceRayHit();
+    REQUIRE(reference.bHit);
+
+    HeapDeviceFeatureRequest request;
+    request.bMeshShader = false;
+    request.bRayQuery = true;
+    request.bRayTracingPipeline = false;
+    HeapTestDevice fixture(request);
+    fixture.RequireRayQuery();
+
+    VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
+    DescriptorHeapService::Config heapConfig;
+    heapConfig.accelerationSlots = 0;
+    heapConfig.ringSlots = 16;
+    DescriptorHeapService heap;
+    heap.Initialize(&fixture.device, heapConfig);
+    const AccelerationStructureShaderSource shaderSource;
+    AccelerationStructureFixture asFixture(fixture.device, fixture.allocator);
+
+    std::unique_ptr<IGraphBuffer> pOutput = graphAllocator.CreateBuffer(
+        2 * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        GraphMemoryUsage::CpuToGpu, "AsGuardOutput", GraphBufferPool::Default);
+    REQUIRE(pOutput != nullptr);
+
+    RayQueryGraphControl control;
+    RenderGraphBuilder builder(RenderGraphServices{.device = &fixture.device,
+                                                   .resourceAllocator = &graphAllocator,
+                                                   .descriptorHeap = &heap,
+                                                   .shaderSource = &shaderSource},
+                               2);
+    control.pBuildFixture = &asFixture;
+    builder.ImportResource("AsGuardTLAS", asFixture.TlasResource());
+    builder.ImportResource("AsGuardOutput", pOutput.get());
+    DeclareImportedOutputRayQueryGraph(builder, "AsGuardTLAS", "AsGuardOutput", control);
+    builder.Build();
+    const float zeros[2] = {0.0F, 0.0F};
+    pOutput->SetData(zeros, sizeof(zeros));
+
+    VkDevice vkDevice = fixture.device.GetDevice();
+    VkSemaphore gate = CreateTimelineSemaphore(vkDevice, 0);
+    // The gate keeps execution 1 deterministically in flight: its first segment waits on a timeline value only the
+    // test signals, so slot 0 cannot complete before the second Execute runs.
+    builder.Execute(RenderGraphExecuteInfo{.waitSemaphore = gate, .waitValue = 1});
+    CHECK_THROWS_WITH(builder.Execute(RenderGraphExecuteInfo{}),
+                      ContainsSubstring("Node 'BuildTLAS'") &&
+                          ContainsSubstring("writes imported acceleration structure") &&
+                          ContainsSubstring("'AsGuardTLAS'") && ContainsSubstring("in-flight execution") &&
+                          ContainsSubstring("inFlightCount = 1"));
+
+    // Releasing the gate lets the first execution finish. The rejected execution recorded nothing, so the first
+    // result is intact and the drained slot can be reused for another execution of the same import.
+    SignalTimelineSemaphore(vkDevice, gate, 1);
+    builder.WaitIdle();
+    CheckRayQueryRootOutput(ReadFloatBuffer(*pOutput, 2), reference);
+    pOutput->SetData(zeros, sizeof(zeros));
+    builder.Execute();
+    CheckRayQueryRootOutput(ReadFloatBuffer(*pOutput, 2), reference);
+    vkDestroySemaphore(vkDevice, gate, nullptr);
+}
+
+TEST_CASE("RenderGraph acceleration structures: inFlightCount = 1 serialises a rebuild of one import",
+          "[RenderGraphBuilder][RayQuery][DescriptorHeap][InFlight]")
+{
+    // M6 (#400): the other documented in-flight alternative to double buffering. With one slot, AcquireSlot waits
+    // for the previous execution before recording the refit, so the same structure is never built twice at once.
+    const RayHitReference initialReference = CpuReferenceRayHit(0.0F);
+    const RayHitReference refitReference = CpuReferenceRayHit(1.0F);
+    REQUIRE(initialReference.bHit);
+    REQUIRE(refitReference.bHit);
+
+    HeapDeviceFeatureRequest request;
+    request.bMeshShader = false;
+    request.bRayQuery = true;
+    request.bRayTracingPipeline = false;
+    HeapTestDevice fixture(request);
+    fixture.RequireRayQuery();
+
+    VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
+    DescriptorHeapService::Config heapConfig;
+    heapConfig.accelerationSlots = 0;
+    heapConfig.ringSlots = 16;
+    DescriptorHeapService heap;
+    heap.Initialize(&fixture.device, heapConfig);
+    const AccelerationStructureShaderSource shaderSource;
+    AccelerationStructureFixture asFixture(fixture.device, fixture.allocator, 0.0F);
+    RayQueryGraphControl control;
+
+    RenderGraphBuilder builder(RenderGraphServices{.device = &fixture.device,
+                                                   .resourceAllocator = &graphAllocator,
+                                                   .descriptorHeap = &heap,
+                                                   .shaderSource = &shaderSource});
+    DeclareRootBufferRayQueryGraph(builder, asFixture, "AsSerialTLAS", "AsSerialOutput", &control);
+    builder.Build();
+    IGraphBuffer* pOutput = static_cast<IGraphBuffer*>(builder.ResolveResource("AsSerialOutput"));
+    REQUIRE(pOutput != nullptr);
+    const float zeros[2] = {0.0F, 0.0F};
+    pOutput->SetData(zeros, sizeof(zeros));
+
+    // Both submissions are non-blocking; the second Execute's AcquireSlot is what waits for the first slot. The
+    // refit would be invalid without that wait because the first execution's build is its update source.
+    builder.Execute(RenderGraphExecuteInfo{});
+    control.bRefit = true;
+    asFixture.SetInstanceTranslationZ(1.0F);
+    builder.Execute(RenderGraphExecuteInfo{});
+    builder.WaitIdle();
+    CheckRayQueryRootOutput(ReadFloatBuffer(*pOutput, 2), refitReference);
+}
+
+TEST_CASE("RenderGraph acceleration structures: double-buffered imports sustain concurrent rebuilds in flight",
+          "[RenderGraphBuilder][RayQuery][DescriptorHeap][InFlight]")
+{
+    // M6 (#400): two imports are two structures with distinct handles and addresses. Each in-flight execution
+    // builds/refits its own and hands over its own address, so the in-flight guard allows both even though
+    // execution 1 is held in flight by a caller timeline while execution 2 is recorded and submitted.
+    const RayHitReference reference0 = CpuReferenceRayHit(0.0F);
+    const RayHitReference reference1 = CpuReferenceRayHit(1.0F);
+    const RayHitReference reference2 = CpuReferenceRayHit(2.0F);
+    const RayHitReference reference3 = CpuReferenceRayHit(3.0F);
+    for (const RayHitReference& reference : {reference0, reference1, reference2, reference3})
+    {
+        REQUIRE(reference.bHit);
+    }
+    REQUIRE(std::fabs(reference1.t - reference0.t) > 0.5F);
+    REQUIRE(std::fabs(reference2.t - reference1.t) > 0.5F);
+    REQUIRE(std::fabs(reference3.t - reference2.t) > 0.5F);
+
+    HeapDeviceFeatureRequest request;
+    request.bMeshShader = false;
+    request.bRayQuery = true;
+    request.bRayTracingPipeline = false;
+    HeapTestDevice fixture(request);
+    fixture.RequireRayQuery();
+
+    VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
+    DescriptorHeapService::Config heapConfig;
+    heapConfig.accelerationSlots = 0;
+    heapConfig.ringSlots = 16;
+    DescriptorHeapService heap;
+    heap.Initialize(&fixture.device, heapConfig);
+    const AccelerationStructureShaderSource shaderSource;
+    AccelerationStructureFixture asFixture0(fixture.device, fixture.allocator, 0.0F);
+    AccelerationStructureFixture asFixture1(fixture.device, fixture.allocator, 1.0F);
+    REQUIRE(asFixture0.TlasAddress() != asFixture1.TlasAddress());
+
+    const auto makeOutput = [&graphAllocator](const char* name)
+    {
+        return graphAllocator.CreateBuffer(
+            2 * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+            GraphMemoryUsage::CpuToGpu, name, GraphBufferPool::Default);
+    };
+    std::unique_ptr<IGraphBuffer> pOutput0 = makeOutput("AsDoubleOutput0");
+    std::unique_ptr<IGraphBuffer> pOutput1 = makeOutput("AsDoubleOutput1");
+    REQUIRE(pOutput0 != nullptr);
+    REQUIRE(pOutput1 != nullptr);
+
+    RayQueryGraphControl control;
+    RenderGraphBuilder builder(RenderGraphServices{.device = &fixture.device,
+                                                   .resourceAllocator = &graphAllocator,
+                                                   .descriptorHeap = &heap,
+                                                   .shaderSource = &shaderSource},
+                               2);
+    builder.ImportResource("AsDoubleTLAS", asFixture0.TlasResource());
+    builder.ImportResource("AsDoubleOutput", pOutput0.get());
+    control.pBuildFixture = &asFixture0;
+    DeclareImportedOutputRayQueryGraph(builder, "AsDoubleTLAS", "AsDoubleOutput", control);
+    builder.Build();
+
+    VkDevice vkDevice = fixture.device.GetDevice();
+    VkSemaphore gate = CreateTimelineSemaphore(vkDevice, 0);
+    const float zeros[2] = {0.0F, 0.0F};
+
+    // Round 1: initial build of each structure, with execution 1 held in flight while execution 2 runs.
+    control.pBuildFixture = &asFixture0;
+    pOutput0->SetData(zeros, sizeof(zeros));
+    builder.Execute(RenderGraphExecuteInfo{.waitSemaphore = gate, .waitValue = 1});
+    control.pBuildFixture = &asFixture1;
+    builder.ImportResource("AsDoubleTLAS", asFixture1.TlasResource());
+    builder.ImportResource("AsDoubleOutput", pOutput1.get());
+    pOutput1->SetData(zeros, sizeof(zeros));
+    builder.Execute(RenderGraphExecuteInfo{});
+    SignalTimelineSemaphore(vkDevice, gate, 1);
+    builder.WaitIdle();
+    CheckRayQueryRootOutput(ReadFloatBuffer(*pOutput0, 2), reference0);
+    CheckRayQueryRootOutput(ReadFloatBuffer(*pOutput1, 2), reference1);
+
+    // Round 2: both structures are refit in place; their addresses do not change, and each execution still owns
+    // one structure.
+    const VkDeviceAddress address0 = asFixture0.TlasResource()->GetDeviceAddress();
+    const VkDeviceAddress address1 = asFixture1.TlasResource()->GetDeviceAddress();
+    control.bRefit = true;
+    control.pBuildFixture = &asFixture0;
+    asFixture0.SetInstanceTranslationZ(2.0F);
+    pOutput0->SetData(zeros, sizeof(zeros));
+    builder.ImportResource("AsDoubleTLAS", asFixture0.TlasResource());
+    builder.ImportResource("AsDoubleOutput", pOutput0.get());
+    builder.Execute(RenderGraphExecuteInfo{.waitSemaphore = gate, .waitValue = 2});
+    control.pBuildFixture = &asFixture1;
+    asFixture1.SetInstanceTranslationZ(3.0F);
+    pOutput1->SetData(zeros, sizeof(zeros));
+    builder.ImportResource("AsDoubleTLAS", asFixture1.TlasResource());
+    builder.ImportResource("AsDoubleOutput", pOutput1.get());
+    builder.Execute(RenderGraphExecuteInfo{});
+    SignalTimelineSemaphore(vkDevice, gate, 2);
+    builder.WaitIdle();
+    CheckRayQueryRootOutput(ReadFloatBuffer(*pOutput0, 2), reference2);
+    CheckRayQueryRootOutput(ReadFloatBuffer(*pOutput1, 2), reference3);
+    CHECK(asFixture0.TlasResource()->GetDeviceAddress() == address0);
+    CHECK(asFixture1.TlasResource()->GetDeviceAddress() == address1);
+    vkDestroySemaphore(vkDevice, gate, nullptr);
+}
+
+TEST_CASE("RenderGraph acceleration structures: read-only sharing across in-flight executions is allowed",
+          "[RenderGraphBuilder][RayQuery][DescriptorHeap][InFlight]")
+{
+    // M6 (#400): the in-flight guard rejects rebuilds, not sharing. A structure built once and only read by two
+    // overlapping executions is safe and stays allowed; each execution still gets its own root-data address and
+    // its own output.
+    const RayHitReference reference = CpuReferenceRayHit();
+    REQUIRE(reference.bHit);
+
+    HeapDeviceFeatureRequest request;
+    request.bMeshShader = false;
+    request.bRayQuery = true;
+    request.bRayTracingPipeline = false;
+    HeapTestDevice fixture(request);
+    fixture.RequireRayQuery();
+
+    VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
+    DescriptorHeapService::Config heapConfig;
+    heapConfig.accelerationSlots = 0;
+    heapConfig.ringSlots = 16;
+    DescriptorHeapService heap;
+    heap.Initialize(&fixture.device, heapConfig);
+    const AccelerationStructureShaderSource shaderSource;
+    AccelerationStructureFixture asFixture(fixture.device, fixture.allocator);
+    asFixture.BuildImmediately();
+
+    const auto makeOutput = [&graphAllocator](const char* name)
+    {
+        return graphAllocator.CreateBuffer(
+            2 * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+            GraphMemoryUsage::CpuToGpu, name, GraphBufferPool::Default);
+    };
+    std::unique_ptr<IGraphBuffer> pOutput0 = makeOutput("AsReadOnlyOutput0");
+    std::unique_ptr<IGraphBuffer> pOutput1 = makeOutput("AsReadOnlyOutput1");
+    REQUIRE(pOutput0 != nullptr);
+    REQUIRE(pOutput1 != nullptr);
+
+    RenderGraphBuilder builder(RenderGraphServices{.device = &fixture.device,
+                                                   .resourceAllocator = &graphAllocator,
+                                                   .descriptorHeap = &heap,
+                                                   .shaderSource = &shaderSource},
+                               2);
+    builder.ImportResource("AsReadOnlyTLAS", asFixture.TlasResource());
+    builder.ImportResource("AsReadOnlyOutput", pOutput0.get());
+    builder.AddNode({.nodeName = "ReadOnlyQuery",
+                     .queueType = QueueType::COMPUTE,
+                     .resourceUses = {{.handle = ResourceHandle("AsReadOnlyTLAS"),
+                                       .io = ResourceIOType::READ,
+                                       .usage = ResourceUsage::ACCEL_STRUCTURE,
+                                       .kind = ResourceKind::ACCELERATION_STRUCTURE},
+                                      {.handle = ResourceHandle("AsReadOnlyOutput"),
+                                       .io = ResourceIOType::WRITE,
+                                       .usage = ResourceUsage::STORAGE_BUFFER,
+                                       .kind = ResourceKind::BUFFER}},
+                     .shaderNames = {"rayQueryRoot.comp"},
+                     .execute = [](RenderGraphNodeContext& context) {
+                         ExecuteRootBufferRayQuery(context, ResourceHandle("AsReadOnlyTLAS"),
+                                                   ResourceHandle("AsReadOnlyOutput"));
+                     }});
+    builder.Build();
+
+    VkDevice vkDevice = fixture.device.GetDevice();
+    VkSemaphore gate = CreateTimelineSemaphore(vkDevice, 0);
+    const float zeros[2] = {0.0F, 0.0F};
+    pOutput0->SetData(zeros, sizeof(zeros));
+    builder.Execute(RenderGraphExecuteInfo{.waitSemaphore = gate, .waitValue = 1});
+    builder.ImportResource("AsReadOnlyOutput", pOutput1.get());
+    pOutput1->SetData(zeros, sizeof(zeros));
+    builder.Execute(RenderGraphExecuteInfo{});
+    SignalTimelineSemaphore(vkDevice, gate, 1);
+    builder.WaitIdle();
+    CheckRayQueryRootOutput(ReadFloatBuffer(*pOutput0, 2), reference);
+    CheckRayQueryRootOutput(ReadFloatBuffer(*pOutput1, 2), reference);
+    vkDestroySemaphore(vkDevice, gate, nullptr);
+}
+
+TEST_CASE(
     "RenderGraph acceleration structures: a shader that uses an acceleration structure must declare its "
     "READ use",
     "[RenderGraphBuilder][RayQuery][DescriptorHeap]")
@@ -631,19 +1164,39 @@ TEST_CASE(
                                                  ContainsSubstring("ACCEL_STRUCTURE READ use"));
 }
 
-TEST_CASE("RenderGraph acceleration structures: an absent or invalid imported structure is a named error",
+TEST_CASE("RenderGraph acceleration structures: the host-owned import contract is validated by name",
           "[RenderGraphBuilder][RayQuery][DescriptorHeap]")
 {
-    const auto makeInvalid = [](VkAccelerationStructureKHR handle, VkDeviceAddress address, VkBuffer backing)
+    // M6 (#400): the host-owned contract is checked where the graph can see it. ImportResource validates the
+    // structure handle, backing buffer, backing-buffer usage bits and 256-byte-aligned device address; a structure
+    // mutated after import is re-validated at Build and before recording at Execute; an AS import is kind-stable.
+    const auto makeAccessor = [](VkAccelerationStructureKHR handle, VkDeviceAddress address, VkBuffer backing,
+                                 VkBufferUsageFlags backingUsage)
     {
-        TestAccelerationStructure invalid;
-        invalid.Reset(handle, address, backing);
-        return invalid;
+        TestAccelerationStructure accessor;
+        accessor.Reset(handle, address, backing, backingUsage);
+        return accessor;
+    };
+    const auto makeValidAccessor = [&makeAccessor]()
+    {
+        return makeAccessor(reinterpret_cast<VkAccelerationStructureKHR>(0x10), 0x1000,
+                            reinterpret_cast<VkBuffer>(0x20), kAccelerationStructureBackingBufferUsage);
+    };
+    const auto makeBuildNode = []()
+    {
+        return RenderGraphNodeCreateInfo{.nodeName = "AsInvalidBuild",
+                                         .queueType = QueueType::COMPUTE,
+                                         .resourceUses = {{.handle = ResourceHandle("AsInvalidTLAS"),
+                                                           .io = ResourceIOType::WRITE,
+                                                           .usage = ResourceUsage::ACCEL_STRUCTURE,
+                                                           .kind = ResourceKind::ACCELERATION_STRUCTURE}},
+                                         .execute = [](RenderGraphNodeContext&) {}};
     };
 
     HeapDeviceFeatureRequest request;
     request.bMeshShader = false;
     request.bRayQuery = true;
+    request.bRayTracingPipeline = false;
     HeapTestDevice fixture(request);
     fixture.RequireRayQuery();
 
@@ -655,53 +1208,152 @@ TEST_CASE("RenderGraph acceleration structures: an absent or invalid imported st
                                        .resourceAllocator = &graphAllocator,
                                        .descriptorHeap = &heap,
                                        .shaderSource = &shaderSource};
+    const auto kValidHandle = reinterpret_cast<VkAccelerationStructureKHR>(0x10);
+    const auto kValidBacking = reinterpret_cast<VkBuffer>(0x20);
 
-    SECTION("a misaligned device address fails at Build")
+    SECTION("ImportResource rejects an invalid acceleration structure by name")
     {
-        TestAccelerationStructure invalid =
-            makeInvalid(reinterpret_cast<VkAccelerationStructureKHR>(1), 0x204, reinterpret_cast<VkBuffer>(1));
         RenderGraphBuilder builder(services);
-        builder.ImportResource("AsInvalidTLAS", &invalid);
-        builder.AddNode({.nodeName = "AsInvalidBuild",
-                         .queueType = QueueType::COMPUTE,
-                         .resourceUses = {{.handle = ResourceHandle("AsInvalidTLAS"),
-                                           .io = ResourceIOType::WRITE,
-                                           .usage = ResourceUsage::ACCEL_STRUCTURE,
-                                           .kind = ResourceKind::ACCELERATION_STRUCTURE}},
-                         .execute = [](RenderGraphNodeContext&) {}});
+        CHECK_THROWS_WITH(
+            builder.ImportResource("AsNullResource", nullptr),
+            ContainsSubstring("ImportResource('AsNullResource')") && ContainsSubstring("resource is null"));
+
+        TestAccelerationStructure misaligned =
+            makeAccessor(kValidHandle, 0x204, kValidBacking, kAccelerationStructureBackingBufferUsage);
+        CHECK_THROWS_WITH(builder.ImportResource("AsInvalidTLAS", &misaligned),
+                          ContainsSubstring("ImportResource('AsInvalidTLAS')") &&
+                              ContainsSubstring("imported an invalid acceleration structure") &&
+                              ContainsSubstring("not a multiple of 256"));
+
+        TestAccelerationStructure nullHandle =
+            makeAccessor(VK_NULL_HANDLE, 0x1000, kValidBacking, kAccelerationStructureBackingBufferUsage);
+        CHECK_THROWS_WITH(builder.ImportResource("AsInvalidTLAS", &nullHandle),
+                          ContainsSubstring("ImportResource('AsInvalidTLAS')") && ContainsSubstring("handle is null"));
+
+        TestAccelerationStructure noBacking =
+            makeAccessor(kValidHandle, 0x1000, VK_NULL_HANDLE, kAccelerationStructureBackingBufferUsage);
+        CHECK_THROWS_WITH(
+            builder.ImportResource("AsInvalidTLAS", &noBacking),
+            ContainsSubstring("ImportResource('AsInvalidTLAS')") && ContainsSubstring("no backing buffer"));
+
+        TestAccelerationStructure noStorage =
+            makeAccessor(kValidHandle, 0x1000, kValidBacking, VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+        CHECK_THROWS_WITH(builder.ImportResource("AsInvalidTLAS", &noStorage),
+                          ContainsSubstring("ImportResource('AsInvalidTLAS')") &&
+                              ContainsSubstring("backing buffer was created without") &&
+                              ContainsSubstring("VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR"));
+
+        TestAccelerationStructure noAddress =
+            makeAccessor(kValidHandle, 0x1000, kValidBacking, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR);
+        CHECK_THROWS_WITH(builder.ImportResource("AsInvalidTLAS", &noAddress),
+                          ContainsSubstring("ImportResource('AsInvalidTLAS')") &&
+                              ContainsSubstring("backing buffer was created without") &&
+                              ContainsSubstring("VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT"));
+    }
+
+    SECTION("Build re-validates an acceleration structure mutated after import")
+    {
+        TestAccelerationStructure accessor = makeValidAccessor();
+        RenderGraphBuilder builder(services);
+        builder.ImportResource("AsInvalidTLAS", &accessor);
+        accessor.Reset(kValidHandle, 0x204, kValidBacking, kAccelerationStructureBackingBufferUsage);
+        builder.AddNode(makeBuildNode());
         CHECK_THROWS_WITH(builder.Build(), ContainsSubstring("Node 'AsInvalidBuild'") &&
                                                ContainsSubstring("'AsInvalidTLAS'") &&
                                                ContainsSubstring("not a multiple of 256"));
+
+        accessor = makeValidAccessor();
+        RenderGraphBuilder nullHandleBuilder(services);
+        nullHandleBuilder.ImportResource("AsInvalidTLAS", &accessor);
+        accessor.Reset(VK_NULL_HANDLE, 0x1000, kValidBacking, kAccelerationStructureBackingBufferUsage);
+        nullHandleBuilder.AddNode(makeBuildNode());
+        CHECK_THROWS_WITH(nullHandleBuilder.Build(), ContainsSubstring("Node 'AsInvalidBuild'") &&
+                                                         ContainsSubstring("'AsInvalidTLAS'") &&
+                                                         ContainsSubstring("handle is null"));
+
+        accessor = makeValidAccessor();
+        RenderGraphBuilder usageBuilder(services);
+        usageBuilder.ImportResource("AsInvalidTLAS", &accessor);
+        accessor.Reset(kValidHandle, 0x1000, kValidBacking, VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+        usageBuilder.AddNode(makeBuildNode());
+        CHECK_THROWS_WITH(usageBuilder.Build(),
+                          ContainsSubstring("Node 'AsInvalidBuild'") && ContainsSubstring("'AsInvalidTLAS'") &&
+                              ContainsSubstring("backing buffer was created without") &&
+                              ContainsSubstring("VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR"));
     }
 
-    SECTION("a null structure handle fails at Build")
+    SECTION("Execute re-validates an acceleration structure mutated after Build")
     {
-        TestAccelerationStructure invalid = makeInvalid(VK_NULL_HANDLE, 0x1000, reinterpret_cast<VkBuffer>(1));
+        TestAccelerationStructure accessor = makeValidAccessor();
         RenderGraphBuilder builder(services);
-        builder.ImportResource("AsInvalidTLAS", &invalid);
-        builder.AddNode({.nodeName = "AsInvalidBuild",
-                         .queueType = QueueType::COMPUTE,
-                         .resourceUses = {{.handle = ResourceHandle("AsInvalidTLAS"),
-                                           .io = ResourceIOType::WRITE,
-                                           .usage = ResourceUsage::ACCEL_STRUCTURE,
-                                           .kind = ResourceKind::ACCELERATION_STRUCTURE}},
-                         .execute = [](RenderGraphNodeContext&) {}});
+        builder.ImportResource("AsInvalidTLAS", &accessor);
+        builder.AddNode(makeBuildNode());
+        REQUIRE_NOTHROW(builder.Build());
+        accessor.Reset(kValidHandle, 0x204, kValidBacking, kAccelerationStructureBackingBufferUsage);
+        CHECK_THROWS_WITH(builder.Execute(), ContainsSubstring("Node 'AsInvalidBuild'") &&
+                                                 ContainsSubstring("'AsInvalidTLAS'") &&
+                                                 ContainsSubstring("not a multiple of 256"));
+    }
+
+    SECTION("a structure changed after import must be re-imported before Build")
+    {
+        TestAccelerationStructure accessor = makeValidAccessor();
+        RenderGraphBuilder builder(services);
+        builder.ImportResource("AsInvalidTLAS", &accessor);
+        // A recreated structure with a different handle, address and backing buffer. The fields are valid, so the
+        // contract check passes; the import snapshot is what rejects the mutation without a re-import.
+        accessor.Reset(reinterpret_cast<VkAccelerationStructureKHR>(0x11), 0x2000, reinterpret_cast<VkBuffer>(0x21),
+                       kAccelerationStructureBackingBufferUsage);
+        builder.AddNode(makeBuildNode());
         CHECK_THROWS_WITH(builder.Build(), ContainsSubstring("Node 'AsInvalidBuild'") &&
                                                ContainsSubstring("'AsInvalidTLAS'") &&
-                                               ContainsSubstring("handle is null"));
+                                               ContainsSubstring("changed since it was imported") &&
+                                               ContainsSubstring("re-imported with ImportResource"));
+
+        // Importing the new identity refreshes the snapshot, so the same declaration builds.
+        RenderGraphBuilder reimportBuilder(services);
+        reimportBuilder.ImportResource("AsInvalidTLAS", &accessor);
+        reimportBuilder.AddNode(makeBuildNode());
+        CHECK_NOTHROW(reimportBuilder.Build());
     }
 
-    SECTION("a re-pointed invalid structure fails at Execute")
+    SECTION("a re-imported invalid structure is rejected at ImportResource and keeps the previous import")
     {
         AccelerationStructureFixture asFixture(fixture.device, fixture.allocator);
         RenderGraphBuilder builder(services);
         DeclareRootBufferRayQueryGraph(builder, asFixture, "AsRepointedTLAS", "AsRepointedOutput");
         builder.Build();
         TestAccelerationStructure invalid =
-            makeInvalid(reinterpret_cast<VkAccelerationStructureKHR>(1), 0x204, reinterpret_cast<VkBuffer>(1));
-        builder.ImportResource("AsRepointedTLAS", &invalid);
-        CHECK_THROWS_WITH(builder.Execute(), ContainsSubstring("Node 'BuildTLAS'") &&
-                                                 ContainsSubstring("'AsRepointedTLAS'") &&
-                                                 ContainsSubstring("not a multiple of 256"));
+            makeAccessor(reinterpret_cast<VkAccelerationStructureKHR>(1), 0x204, reinterpret_cast<VkBuffer>(1),
+                         kAccelerationStructureBackingBufferUsage);
+        CHECK_THROWS_WITH(
+            builder.ImportResource("AsRepointedTLAS", &invalid),
+            ContainsSubstring("ImportResource('AsRepointedTLAS')") && ContainsSubstring("not a multiple of 256"));
+        CHECK(builder.ResolveResource("AsRepointedTLAS") == asFixture.TlasResource());
+    }
+
+    SECTION("an acceleration-structure import cannot be re-pointed to another resource kind")
+    {
+        AccelerationStructureFixture asFixture(fixture.device, fixture.allocator);
+        std::unique_ptr<IGraphBuffer> pBuffer =
+            graphAllocator.CreateBuffer(sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GraphMemoryUsage::GpuOnly,
+                                        "AsKindBuffer", GraphBufferPool::Default);
+        REQUIRE(pBuffer != nullptr);
+
+        RenderGraphBuilder builder(services);
+        builder.ImportResource("AsKindStable", asFixture.TlasResource());
+        CHECK_THROWS_WITH(builder.ImportResource("AsKindStable", pBuffer.get()),
+                          ContainsSubstring("ImportResource('AsKindStable')") &&
+                              ContainsSubstring("was imported as an acceleration structure") &&
+                              ContainsSubstring("cannot be re-pointed to a buffer"));
+        CHECK(builder.ResolveResource("AsKindStable") == asFixture.TlasResource());
+
+        RenderGraphBuilder reverseBuilder(services);
+        reverseBuilder.ImportResource("AsKindStable", pBuffer.get());
+        CHECK_THROWS_WITH(reverseBuilder.ImportResource("AsKindStable", asFixture.TlasResource()),
+                          ContainsSubstring("ImportResource('AsKindStable')") &&
+                              ContainsSubstring("was imported as a buffer") &&
+                              ContainsSubstring("cannot be re-pointed to an acceleration structure"));
+        CHECK(reverseBuilder.ResolveResource("AsKindStable") == pBuffer.get());
     }
 }

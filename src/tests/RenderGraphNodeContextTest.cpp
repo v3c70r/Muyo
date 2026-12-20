@@ -50,6 +50,7 @@ public:
     VkAccelerationStructureKHR handle = VK_NULL_HANDLE;  ///< Reported structure handle.
     VkDeviceAddress address = 0;                         ///< Reported device address.
     VkBuffer backing = VK_NULL_HANDLE;                   ///< Reported backing buffer.
+    VkBufferUsageFlags backingUsage = 0;                 ///< Reported backing-buffer usage flags.
 
     /// @return The structure handle.
     const VkAccelerationStructureKHR& GetAccelerationStructure() const override { return handle; }
@@ -57,6 +58,8 @@ public:
     VkDeviceAddress GetDeviceAddress() const override { return address; }
     /// @return The backing buffer.
     VkBuffer GetBackingBuffer() const override { return backing; }
+    /// @return The backing-buffer usage flags.
+    VkBufferUsageFlags GetBackingBufferUsage() const override { return backingUsage; }
     /// @return `ResourceKind::ACCELERATION_STRUCTURE`.
     Muyo::RenderGraph::ResourceKind GetResourceKind() const override
     {
@@ -126,6 +129,7 @@ TEST_CASE("RenderGraphNodeContext::GetAccelerationStructureAddress validates the
     valid.handle = reinterpret_cast<VkAccelerationStructureKHR>(0x10);
     valid.address = 0x1000;
     valid.backing = reinterpret_cast<VkBuffer>(0x20);
+    valid.backingUsage = Muyo::RenderGraph::kAccelerationStructureBackingBufferUsage;
 
     Muyo::RenderGraph::RenderGraphNodeContext context = MakeContext(&valid);
     CHECK(context.GetAccelerationStructureAddress("TLAS") == 0x1000);
@@ -180,4 +184,24 @@ TEST_CASE("RenderGraphNodeContext::GetAccelerationStructureAddress validates the
     misaligned.address = 0x1004;
     CHECK_THROWS_WITH(MakeContext(&misaligned).GetAccelerationStructureAddress("TLAS"),
                       ContainsSubstring("not a multiple of 256"));
+
+    // M6 (#400): the graph checks the backing buffer's usage bits; the host reports them through the interface.
+    FakeAccelerationStructure noStorage = valid;
+    noStorage.backingUsage = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    CHECK_THROWS_WITH(MakeContext(&noStorage).GetAccelerationStructureAddress("TLAS"),
+                      ContainsSubstring("backing buffer was created without") &&
+                          ContainsSubstring("VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR"));
+
+    FakeAccelerationStructure noAddress = valid;
+    noAddress.backingUsage = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR;
+    CHECK_THROWS_WITH(MakeContext(&noAddress).GetAccelerationStructureAddress("TLAS"),
+                      ContainsSubstring("backing buffer was created without") &&
+                          ContainsSubstring("VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT"));
+
+    FakeAccelerationStructure noUsage = valid;
+    noUsage.backingUsage = 0;
+    CHECK_THROWS_WITH(MakeContext(&noUsage).GetAccelerationStructureAddress("TLAS"),
+                      ContainsSubstring("backing buffer was created without") &&
+                          ContainsSubstring("VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR and "
+                                            "VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT"));
 }

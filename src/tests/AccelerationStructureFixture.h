@@ -91,6 +91,7 @@ struct AccelerationFixtureBuffer
     VkBuffer buffer = VK_NULL_HANDLE;    ///< Created buffer.
     VmaAllocation allocation = nullptr;  ///< VMA allocation.
     VkDeviceAddress address = 0;         ///< Device address when the buffer carries the address bit.
+    VkBufferUsageFlags usage = 0;        ///< Usage flags the buffer was created with.
 };
 
 /// A test-owned acceleration structure exposed to the graph through `IGraphAccelerationStructure`.
@@ -104,11 +105,14 @@ public:
     /// @param accelerationStructure Structure handle reported to the graph.
     /// @param address               Device address reported to the graph.
     /// @param backingBuffer         Backing buffer used by the graph's barriers.
-    void Reset(VkAccelerationStructureKHR accelerationStructure, VkDeviceAddress address, VkBuffer backingBuffer)
+    /// @param backingUsage          Usage flags the backing buffer was created with.
+    void Reset(VkAccelerationStructureKHR accelerationStructure, VkDeviceAddress address, VkBuffer backingBuffer,
+               VkBufferUsageFlags backingUsage)
     {
         m_accelerationStructure = accelerationStructure;
         m_address = address;
         m_backingBuffer = backingBuffer;
+        m_backingUsage = backingUsage;
     }
 
     /// @return The structure handle.
@@ -117,6 +121,8 @@ public:
     VkDeviceAddress GetDeviceAddress() const override { return m_address; }
     /// @return The structure's backing buffer.
     VkBuffer GetBackingBuffer() const override { return m_backingBuffer; }
+    /// @return The usage flags the backing buffer was created with.
+    VkBufferUsageFlags GetBackingBufferUsage() const override { return m_backingUsage; }
     /// @return `ResourceKind::ACCELERATION_STRUCTURE`.
     Muyo::RenderGraph::ResourceKind GetResourceKind() const override
     {
@@ -131,6 +137,7 @@ private:
     VkAccelerationStructureKHR m_accelerationStructure = VK_NULL_HANDLE;
     VkDeviceAddress m_address = 0;
     VkBuffer m_backingBuffer = VK_NULL_HANDLE;
+    VkBufferUsageFlags m_backingUsage = 0;
 };
 
 /// A one-triangle BLAS and one-instance TLAS built by a graph node, owned by the test.
@@ -199,16 +206,15 @@ public:
 
         // The instance buffer references the built BLAS. Writing it is a host write in CPU_TO_GPU memory;
         // the build node's host barrier makes it visible to the TLAS build.
-        VkAccelerationStructureInstanceKHR instance{};
-        instance.transform.matrix[0][0] = 1.0F;
-        instance.transform.matrix[1][1] = 1.0F;
-        instance.transform.matrix[2][2] = 1.0F;
-        instance.transform.matrix[2][3] = fInstanceTranslationZ;
-        instance.mask = 0xFF;
-        instance.accelerationStructureReference = m_blasAddress;
-        m_instance = AllocateBuffer(sizeof(instance), kGeometryUsage, VMA_MEMORY_USAGE_CPU_TO_GPU, "AsFixtureInstance",
-                                    PoolType::Default);
-        WriteMapped(m_instance, &instance, sizeof(instance));
+        m_instanceData.transform.matrix[0][0] = 1.0F;
+        m_instanceData.transform.matrix[1][1] = 1.0F;
+        m_instanceData.transform.matrix[2][2] = 1.0F;
+        m_instanceData.transform.matrix[2][3] = fInstanceTranslationZ;
+        m_instanceData.mask = 0xFF;
+        m_instanceData.accelerationStructureReference = m_blasAddress;
+        m_instance = AllocateBuffer(sizeof(m_instanceData), kGeometryUsage, VMA_MEMORY_USAGE_CPU_TO_GPU,
+                                    "AsFixtureInstance", PoolType::Default);
+        WriteMapped(m_instance, &m_instanceData, sizeof(m_instanceData));
 
         VkAccelerationStructureGeometryInstancesDataKHR instances{
             VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR};
@@ -242,7 +248,9 @@ public:
         VkPhysicalDeviceAccelerationStructurePropertiesKHR asProperties{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
         m_device.GetPhysicalDeviceProperties(asProperties);
-        const VkDeviceSize scratchSize = std::max(blasSizes.buildScratchSize, tlasSizes.buildScratchSize);
+        // Build and update (refit) scratch are separate sizes; the host owns one allocation covering both.
+        const VkDeviceSize scratchSize = std::max({blasSizes.buildScratchSize, blasSizes.updateScratchSize,
+                                                   tlasSizes.buildScratchSize, tlasSizes.updateScratchSize});
         m_scratch =
             AllocateBuffer(scratchSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                            VMA_MEMORY_USAGE_GPU_ONLY, "AsFixtureScratch", PoolType::BVH);
@@ -255,7 +263,7 @@ public:
                                      std::to_string(m_scratch.address) + " is not aligned to " +
                                      std::to_string(scratchAlignment));
         }
-        m_tlasAccessor.Reset(m_tlas, m_tlasAddress, m_tlasBacking.buffer);
+        m_tlasAccessor.Reset(m_tlas, m_tlasAddress, m_tlasBacking.buffer, m_tlasBacking.usage);
     }
 
     ~AccelerationStructureFixture()
@@ -328,6 +336,51 @@ public:
         VkExt::vkCmdBuildAccelerationStructuresKHR(commandBuffer, 1, &tlasInfo, &pTlasRange);
     }
 
+    /// Records an in-place TLAS refit (`VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR`) into `commandBuffer`.
+    ///
+    /// The structure handle, backing buffer and device address stay the same; only the instance transform
+    /// written by `SetInstanceTranslationZ()` changes. The host write to the instance buffer is made visible
+    /// to the acceleration-structure build stage, as in `RecordBuild`.
+    /// @param commandBuffer Command buffer the refit node records into; it must be in the recording state.
+    void RecordRefit(VkCommandBuffer commandBuffer)
+    {
+        VkMemoryBarrier2 hostBarrier{};
+        hostBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+        hostBarrier.srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+        hostBarrier.srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT;
+        hostBarrier.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+        hostBarrier.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+        VkDependencyInfo hostDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        hostDependency.memoryBarrierCount = 1;
+        hostDependency.pMemoryBarriers = &hostBarrier;
+        vkCmdPipelineBarrier2(commandBuffer, &hostDependency);
+
+        VkAccelerationStructureBuildGeometryInfoKHR tlasInfo = m_tlasBuildInfo;
+        tlasInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
+        tlasInfo.srcAccelerationStructure = m_tlas;
+        tlasInfo.dstAccelerationStructure = m_tlas;
+        tlasInfo.scratchData.deviceAddress = m_scratch.address;
+        const VkAccelerationStructureBuildRangeInfoKHR* pTlasRange = &m_tlasRange;
+        VkExt::vkCmdBuildAccelerationStructuresKHR(commandBuffer, 1, &tlasInfo, &pTlasRange);
+    }
+
+    /// Rewrite the instance transform with a new +z translation, ready for a `RecordRefit` build.
+    ///
+    /// The write goes straight into the mapped instance buffer; `RecordRefit`'s host barrier makes it visible
+    /// to the update build. The TLAS and its device address do not change.
+    /// @param fInstanceTranslationZ New +z translation of the fixture's triangle instance.
+    void SetInstanceTranslationZ(float fInstanceTranslationZ)
+    {
+        m_instanceData.transform.matrix[2][3] = fInstanceTranslationZ;
+        WriteMapped(m_instance, &m_instanceData, sizeof(m_instanceData));
+    }
+
+    /// Build the BLAS and TLAS immediately on the device, for tests that need a prebuilt structure.
+    void BuildImmediately()
+    {
+        m_device.ExecuteImmediateCommand([this](VkCommandBuffer commandBuffer) { RecordBuild(commandBuffer); });
+    }
+
     /// @return The TLAS wrapper to import into the graph.
     Muyo::RenderGraph::IGraphAccelerationStructure* TlasResource() { return &m_tlasAccessor; }
     /// @return The TLAS address the shader casts to an acceleration structure.
@@ -341,6 +394,7 @@ private:
     {
         AccelerationFixtureBuffer result;
         m_allocator.AllocateBuffer(size, usage, memoryUsage, result.buffer, result.allocation, sName, poolType);
+        result.usage = usage;
         if ((usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0)
         {
             result.address = m_device.GetBufferDeviceAddress(result.buffer);
@@ -419,6 +473,7 @@ private:
     VkAccelerationStructureBuildGeometryInfoKHR m_tlasBuildInfo{};
     VkAccelerationStructureBuildRangeInfoKHR m_blasRange{};
     VkAccelerationStructureBuildRangeInfoKHR m_tlasRange{};
+    VkAccelerationStructureInstanceKHR m_instanceData{};
     TestAccelerationStructure m_tlasAccessor;
 };
 }  // namespace Muyo::TestSupport

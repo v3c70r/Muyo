@@ -298,6 +298,18 @@ public:
     /// replacement must keep the same `ResourceKind`: `Build()`'s ring-capacity ledger and `Execute()`'s
     /// descriptor binding classify a use from the resolved resource's kind.
     ///
+    /// An **acceleration structure** is validated when it is imported (M6, #400): the structure handle, its
+    /// backing buffer and device address must be present and the address 256-byte aligned, and the backing
+    /// buffer must carry `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR` and
+    /// `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`; `Build()`, `Execute()` and `GetAccelerationStructureAddress()`
+    /// re-check them, so an import mutated or re-pointed after import is still rejected. An acceleration
+    /// structure import is kind-stable: re-importing that handle with a buffer or image is rejected rather than
+    /// silently changing what the AS uses address. Prefer one import per structure; an in-place refit keeps the
+    /// handle and address and needs no re-import, while a recreated structure is a new import whose address the
+    /// per-execution root data resolves. The imported handle, device address, backing buffer and backing usage
+    /// are captured at import: changing any of them in place without re-importing is rejected at `Build()` and
+    /// `Execute()`, naming the node and structure.
+    ///
     /// The graph only calls the const interface on an imported resource and never writes it itself, but
     /// the resolver hands resources back as mutable pointers for host upload and readback (see
     /// `ResolveResource`); `resource` is therefore `IGraphResource*`. The caller owns the object and must
@@ -316,6 +328,10 @@ public:
     ///        statement has to stay true for every execution; re-import when the layout changes. A
     ///        non-`UNDEFINED` layout on a non-image is rejected.
     /// @return `*this` for chaining.
+    /// @throws std::runtime_error if `resource` is null, if `currentLayout` is non-`UNDEFINED` on a non-image,
+    ///         if an acceleration-structure handle is re-imported with another resource kind, or if an
+    ///         imported acceleration structure violates the backing-buffer, handle or 256-byte address
+    ///         contract.
     RenderGraphBuilder& ImportResource(const ResourceHandle& handle, IGraphResource* resource,
                                        VkImageLayout currentLayout = VK_IMAGE_LAYOUT_UNDEFINED);
 
@@ -427,8 +443,9 @@ public:
     ///         `PSODesc` or shader stage layout that needs an optional device feature the device did not
     ///         enable (for example `meshShader`, `taskShader`, `rayQuery` or `rayTracingPipeline`); an
     ///         acceleration-structure use on a queue or device tier that cannot stage it; an acceleration
-    ///         structure whose imported handle or backing buffer is null, or whose device address is zero or
-    ///         not 256-byte aligned (M5, #399); and anything else
+    ///         structure whose imported handle or backing buffer is null, whose backing buffer lacks a required
+    ///         usage bit, whose device address is zero or not 256-byte aligned, or whose identity changed since
+    ///         import (M5, #399; M6, #400); and anything else
     ///         `CompileRenderGraphNode` rejects (shader load, specialization ids, a missing heap service).
     ///         `docs/RenderGraph.md` has the failure index.
     void Build();
@@ -493,6 +510,13 @@ public:
     /// An acceleration structure re-pointed since `Build()` is re-validated before recording, so a null
     /// handle, missing backing buffer or zero/misaligned device address fails naming the node and resource
     /// instead of producing a zero-hit trace or a barrier on a null buffer (#399).
+    ///
+    /// Rebuilding or refitting an imported acceleration structure that an in-flight execution of this builder
+    /// is using is rejected by name, naming the node and resource: the graph's barriers are per execution and
+    /// do not order one execution against another. Double-buffer the structure with two imports or construct the
+    /// builder with `inFlightCount = 1`; sharing a structure read-only across in-flight executions is allowed
+    /// (#400). The guard is per builder: two builders that import the same structure must coordinate their
+    /// executions themselves.
     ///
     /// Every GPU node's use of an imported or transient image or buffer acquires one slot per execution
     /// from the injected heap's ring, so the heap's `Config::ringSlots` must cover the graph's
