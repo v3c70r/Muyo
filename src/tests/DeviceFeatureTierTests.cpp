@@ -126,6 +126,7 @@ TEST_CASE("VkRenderDevice: feature-tier queries report supported and enabled sta
 
     CHECK(device.IsMeshShaderSupported() == caps.bMeshShaderSupported);
     CHECK(device.IsTaskShaderSupported() == caps.bTaskShaderSupported);
+    CHECK(device.IsVertexInputDynamicStateSupported() == caps.bVertexInputDynamicStateSupported);
     CHECK(device.IsAccelerationStructureSupported() == caps.bAccelerationStructureSupported);
     CHECK(device.IsRayQuerySupported() == caps.bRayQuerySupported);
     CHECK(device.IsRayTracingPipelineSupported() == caps.bRayTracingPipelineSupported);
@@ -134,6 +135,7 @@ TEST_CASE("VkRenderDevice: feature-tier queries report supported and enabled sta
     // Nothing was requested: every extension-gated tier is supported-but-not-enabled.
     CheckTierEnabled(device, FeatureTier::MeshShader, false);
     CheckTierEnabled(device, FeatureTier::TaskShader, false);
+    CheckTierEnabled(device, FeatureTier::VertexInputDynamicState, false);
     CheckTierEnabled(device, FeatureTier::AccelerationStructure, false);
     CheckTierEnabled(device, FeatureTier::RayQuery, false);
     CheckTierEnabled(device, FeatureTier::RayTracingPipeline, false);
@@ -195,6 +197,11 @@ TEST_CASE("VkRenderDevice: feature-tier queries report supported and enabled sta
         INFO("device tier line: " << sTierReport);
         CHECK(sTierReport.find(sExpected) != std::string::npos);
     }
+    const std::string sExpectedVertexInputDynamicState =
+        std::string("vertexInputDynamicState=") +
+        (caps.bVertexInputDynamicStateSupported ? "supported/not-enabled" : "unsupported");
+    INFO("device tier line: " << sTierReport);
+    CHECK(sTierReport.find(sExpectedVertexInputDynamicState) != std::string::npos);
 
     // M8 (#80): cooperative matrix stays an independent optional tier. On a device without it (RADV
     // RDNA2) the four 8-bit/dot-product bits are still enabled, so the report must not fold them together.

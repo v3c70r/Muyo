@@ -43,7 +43,8 @@ struct CompiledRenderGraphNode
     VkSampleCountFlagBits attachmentSampleCount = VK_SAMPLE_COUNT_1_BIT;
     /// True when the node opted into the dedicated async compute queue.
     bool async = false;
-    /// True when the node's graphics pipeline enables `VK_DYNAMIC_STATE_DEPTH_BIAS`; `BeginRendering` sets
+    /// True when the node's graphics pipeline leaves depth bias dynamic (`DEPTH_BIAS` in the effective
+    /// `PSODesc::dynamicStates` list, which includes the M13a `dynamicDepthBias` flag); `BeginRendering` sets
     /// the declared depth-bias factors with `vkCmdSetDepthBias` before the node's work. False for a node
     /// without a graphics pipeline, whose `PSODesc` is a no-op.
     bool dynamicDepthBias = false;
@@ -53,12 +54,22 @@ struct CompiledRenderGraphNode
     float depthBiasClamp = 0.0F;
     /// Slope depth-bias factor `BeginRendering` sets when `dynamicDepthBias` is true.
     float depthBiasSlope = 0.0F;
-    /// True when the node's graphics pipeline enables `VK_DYNAMIC_STATE_BLEND_CONSTANTS`; `BeginRendering`
-    /// sets the four declared blend constants with `vkCmdSetBlendConstants` before the node's work. False for
-    /// a node without a graphics pipeline, whose `PSODesc` is a no-op.
+    /// True when the node's graphics pipeline leaves blend constants dynamic (`BLEND_CONSTANTS` in the
+    /// effective `PSODesc::dynamicStates` list, which includes the M13a `dynamicBlendConstants` flag);
+    /// `BeginRendering` sets the four declared blend constants with `vkCmdSetBlendConstants` before the
+    /// node's work. False for a node without a graphics pipeline, whose `PSODesc` is a no-op.
     bool dynamicBlendConstants = false;
     /// Blend constants `BeginRendering` sets when `dynamicBlendConstants` is true.
     std::array<float, 4> blendConstants{};
+    /// True when the node's graphics pipeline leaves vertex input dynamic (`VERTEX_INPUT` in the effective
+    /// `PSODesc::dynamicStates` list); `BeginRendering` sets the declared bindings and attributes with
+    /// `vkCmdSetVertexInputEXT` before the node's work. False for a node without a graphics pipeline or one
+    /// whose declaration does not list `VERTEX_INPUT`.
+    bool dynamicVertexInput = false;
+    /// Vertex input bindings `BeginRendering` sets when `dynamicVertexInput` is true.
+    std::vector<VkVertexInputBindingDescription> vertexInputBindings;
+    /// Vertex input attributes `BeginRendering` sets when `dynamicVertexInput` is true.
+    std::vector<VkVertexInputAttributeDescription> vertexInputAttributes;
 
     /// Compiled pipeline, or `VK_NULL_HANDLE` for CPU nodes. Every graph pipeline is created with
     /// `VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT` and `layout = VK_NULL_HANDLE` (B1b).

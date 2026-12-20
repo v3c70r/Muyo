@@ -140,6 +140,8 @@ const char* FeatureTierName(FeatureTier tier)
             return "shaderSharedInt64Atomics";
         case FeatureTier::CooperativeMatrix:
             return "cooperativeMatrix";
+        case FeatureTier::VertexInputDynamicState:
+            return "vertexInputDynamicState";
         case FeatureTier::COUNT:
             break;
     }
@@ -606,6 +608,8 @@ std::string FeatureStructLabel(VkStructureType sType)
     {
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT:
             return "VkPhysicalDeviceMeshShaderFeaturesEXT";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT:
+            return "VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT";
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR:
             return "VkPhysicalDeviceAccelerationStructureFeaturesKHR";
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR:
@@ -783,6 +787,7 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     m_rayQueryFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
     m_rayTracingPipelineFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
     m_meshShaderFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    m_vertexInputDynamicStateFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
 
     // Find supported queue
     uint32_t queueFamilyCount = 0;
@@ -860,6 +865,7 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     // every field it sets and owns the struct it appends in their place. A struct the device does not name
     // is passed through as before.
     const VkPhysicalDeviceMeshShaderFeaturesEXT* pCallerMeshFeatures = nullptr;
+    const VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT* pCallerVertexInputDynamicStateFeatures = nullptr;
     const VkPhysicalDeviceAccelerationStructureFeaturesKHR* pCallerAccelerationStructureFeatures = nullptr;
     const VkPhysicalDeviceRayQueryFeaturesKHR* pCallerRayQueryFeatures = nullptr;
     const VkPhysicalDeviceRayTracingPipelineFeaturesKHR* pCallerRayTracingPipelineFeatures = nullptr;
@@ -902,6 +908,10 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         {
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT:
                 pCallerMeshFeatures = reinterpret_cast<const VkPhysicalDeviceMeshShaderFeaturesEXT*>(pFeature);
+                break;
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT:
+                pCallerVertexInputDynamicStateFeatures =
+                    reinterpret_cast<const VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT*>(pFeature);
                 break;
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR:
                 pCallerAccelerationStructureFeatures =
@@ -973,6 +983,7 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     const bool bDeferredHostOperationsRequested = isRequested(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
     const bool bRayQueryRequested = isRequested(VK_KHR_RAY_QUERY_EXTENSION_NAME);
     const bool bRayTracingPipelineRequested = isRequested(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+    const bool bVertexInputDynamicStateRequested = isRequested(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
 
     // Query support whether or not the caller asked, so the test/device line can state an unsupported row
     // rather than omit it (docs/DescriptorHeap-Bindless-Design.md §3). The extension and the feature are
@@ -1026,6 +1037,25 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     }
     m_featureTiers[static_cast<size_t>(FeatureTier::MeshShader)].bSupported = bMeshShaderSupported;
     m_featureTiers[static_cast<size_t>(FeatureTier::TaskShader)].bSupported = bTaskShaderSupported;
+
+    // Dynamic vertex input is an optional extension (M13b, #405). Its extension and feature are queried
+    // whether or not the caller asked, so the capability report states the supported-but-not-enabled case
+    // and the graph can reject a declaration naming the feature by name. The extension feature struct is
+    // chained only when the extension is exposed.
+    const bool bVertexInputDynamicStateExtension =
+        HasDeviceExtension(vSupportedDeviceExtensions, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
+    bool bVertexInputDynamicStateSupported = false;
+    if (bVertexInputDynamicStateExtension)
+    {
+        VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT supportedVertexInput{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
+        VkPhysicalDeviceFeatures2 vertexInputQuery{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        vertexInputQuery.pNext = &supportedVertexInput;
+        vkGetPhysicalDeviceFeatures2(m_physicalDevice, &vertexInputQuery);
+        bVertexInputDynamicStateSupported = supportedVertexInput.vertexInputDynamicState == VK_TRUE;
+    }
+    m_featureTiers[static_cast<size_t>(FeatureTier::VertexInputDynamicState)].bSupported =
+        bVertexInputDynamicStateSupported;
 
     // Ray query, the ray-tracing pipeline and acceleration structures are three separate tiers, each with
     // its own extension and feature, and each queried whether or not the caller requests it. The
@@ -1140,6 +1170,14 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         }
     }
     const bool bTaskShaderRequested = pCallerMeshFeatures != nullptr && pCallerMeshFeatures->taskShader == VK_TRUE;
+    if (pCallerVertexInputDynamicStateFeatures != nullptr && !bVertexInputDynamicStateRequested)
+    {
+        throw std::runtime_error(
+            std::string("Device '") + deviceProperties.deviceName +
+            "': a VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT was supplied in features, but " +
+            VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME +
+            " was not requested; request the extension to enable dynamic vertex input state.");
+    }
 
     // The extension dependencies are part of the request: ray query and the ray-tracing pipeline need
     // acceleration structures, which in turn need deferred host operations. Refuse a chain missing one
@@ -1460,6 +1498,24 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         m_featureTiers[static_cast<size_t>(FeatureTier::TaskShader)].bEnabled = bTaskShaderRequested;
     }
 
+    // Dynamic vertex input state is extension-gated: requesting VK_EXT_vertex_input_dynamic_state verifies
+    // its single feature and appends the device-owned feature struct. A caller-supplied feature struct is
+    // read as a capability request and replaced by the device's struct, like the mesh one; the extension
+    // request enables vertexInputDynamicState even if the caller's struct leaves the field false.
+    if (bVertexInputDynamicStateRequested)
+    {
+        if (!bVertexInputDynamicStateSupported)
+        {
+            throw std::runtime_error(std::string("Device '") + deviceProperties.deviceName + "' exposes " +
+                                     VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME +
+                                     " but reports vertexInputDynamicState = VK_FALSE, so it cannot be enabled");
+        }
+        m_vertexInputDynamicStateFeatures.vertexInputDynamicState = VK_TRUE;
+        m_vertexInputDynamicStateFeatures.pNext = nullptr;
+        appendFeatureStruct(&m_vertexInputDynamicStateFeatures);
+        m_featureTiers[static_cast<size_t>(FeatureTier::VertexInputDynamicState)].bEnabled = true;
+    }
+
     // Verify caller-owned feature structs the device chains unchanged against a fresh physical-device query,
     // and link them after the device-owned structs. A known struct whose extension was not requested cannot
     // enable anything and is reported by name; a struct this device does not name is passed through as
@@ -1562,13 +1618,22 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     VkPhysicalDeviceVulkan11Features supported11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
     VkPhysicalDeviceMeshShaderFeaturesEXT supportedMeshForVerify{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT supportedVertexInputForVerify{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
     VkPhysicalDeviceFeatures2 supported2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     supported2.pNext = &supported11;
     supported11.pNext = &supported12;
     supported12.pNext = &supported13;
-    // Only chain the mesh feature struct when the extension is exposed: the struct is queryable either way,
-    // but a device without the extension has nothing to report and some loaders reject the chain.
-    if (bMeshExtensionSupported) supported13.pNext = &supportedMeshForVerify;
+    // Only chain an extension feature struct when that extension is exposed: the struct is queryable either
+    // way, but a device without the extension has nothing to report and some loaders reject the chain.
+    void* pVerifyNext = nullptr;
+    if (bVertexInputDynamicStateExtension) pVerifyNext = &supportedVertexInputForVerify;
+    if (bMeshExtensionSupported)
+    {
+        supportedMeshForVerify.pNext = pVerifyNext;
+        pVerifyNext = &supportedMeshForVerify;
+    }
+    if (pVerifyNext != nullptr) supported13.pNext = pVerifyNext;
     vkGetPhysicalDeviceFeatures2(m_physicalDevice, &supported2);
 
     const auto require = [](VkBool32 bSupported, const char* sName)
@@ -1627,6 +1692,8 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         require(supportedMeshForVerify.meshShader, "meshShader");
     if (m_featureTiers[static_cast<size_t>(FeatureTier::TaskShader)].bEnabled)
         require(supportedMeshForVerify.taskShader, "taskShader");
+    if (m_featureTiers[static_cast<size_t>(FeatureTier::VertexInputDynamicState)].bEnabled)
+        require(supportedVertexInputForVerify.vertexInputDynamicState, "vertexInputDynamicState");
     // The ray-tracing extensions are verified when their request structs are processed; these checks
     // re-state that the chain agrees with the support query that gated each one.
     if (m_featureTiers[static_cast<size_t>(FeatureTier::AccelerationStructure)].bEnabled)
@@ -1935,6 +2002,7 @@ void VkRenderDevice::DestroyDevice()
     // does not outlive it. A later CreateDevice resets the whole array before querying again.
     for (FeatureTierStatus& status : m_featureTiers) status.bEnabled = false;
     m_meshShaderFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    m_vertexInputDynamicStateFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
     m_accelerationStructureFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
     m_rayQueryFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
     m_rayTracingPipelineFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};

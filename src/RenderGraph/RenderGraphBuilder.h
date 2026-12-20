@@ -77,7 +77,9 @@ struct RenderGraphNodeCreateInfo
     /// For a graphics node the stage each module implements is derived from its reflected `main` entry
     /// point, so declaration order is not significant; the layout must be one of the three supported sets
     /// and is rejected by name otherwise. A mesh pipeline has no vertex input stage and rejects
-    /// `VERTEX_BUFFER`/`INDEX_BUFFER` uses, and its `PSODesc::vertexType`/`inputAssembly` are ignored.
+    /// `VERTEX_BUFFER`/`INDEX_BUFFER` uses; its vertex-input and `inputAssembly` fields are ignored by the
+    /// vertex pipeline path, and `Build()` rejects a non-empty `PSODesc::vertexInput`,
+    /// `VertexInputMode::CUSTOM`, or mesh-forbidden dynamic states by name.
     std::vector<std::string> shaderNames;
     /// Values for this node's shader specialization constants, by `constant_id`.
     ///
@@ -97,7 +99,9 @@ struct RenderGraphNodeCreateInfo
     /// the storage image and buffer handles reach them through `GetHeapIndex` and `PushData`, like every
     /// other heap node; acceleration structures have no heap slot (M5, #399).
     std::vector<std::string> rtShaderNames;
-    PSODesc psoDesc = {};   ///< Graphics pipeline state (ignored for compute/RT).
+    /// Graphics pipeline state (ignored for compute/RT). `Build()` validates the complete descriptor,
+    /// including a custom/no-vertex-input declaration and the configurable dynamic-state list.
+    PSODesc psoDesc = {};
     uint32_t costHint = 1;  ///< Reserved for the future scheduler.
     /// Optional clear values for the node's colour and present attachments, in attachment declaration order.
     /// Depth/stencil attachments use `depthStencilClearValue` instead; this vector does not index them.
@@ -470,8 +474,15 @@ public:
     ///         `maxUniformBufferRange`; a graph whose static or per-execution descriptor requirement exceeds
     ///         the injected heap's `Config` (the error names the requirement and the configured capacity); a
     ///         `PSODesc` or shader stage layout that needs an optional device feature the device did not
-    ///         enable (for example `meshShader`, `taskShader`, `sampleRateShading`, `rayQuery` or
-    ///         `rayTracingPipeline`); a graphics node whose rendered attachments do not share one
+    ///         enable (for example `meshShader`, `taskShader`, `sampleRateShading`, `rayQuery`,
+    ///         `rayTracingPipeline` or `vertexInputDynamicState`); a malformed vertex-input declaration
+    ///         (duplicate binding or location, attribute referencing an undeclared binding, zero stride,
+    ///         offset outside its stride, undefined format, or a count above the device limits); a
+    ///         `VERTEX_BUFFER` use count that does not match the pipeline's vertex binding count; a vertex
+    ///         attribute format the device does not report `VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT` for; a
+    ///         malformed dynamic-state list (duplicate entry, missing `VIEWPORT`/`SCISSOR`, or
+    ///         `VERTEX_INPUT`/`PRIMITIVE_TOPOLOGY` on a mesh pipeline); a graphics node whose rendered
+    ///         attachments do not share one
     ///         sample count (`VUID-VkRenderingInfo-multisampledRenderToSingleSampled-06857`) or whose
     ///         pipeline's `PSODesc::multisampleState.sampleCount` does not match them (named with the node,
     ///         image and pipeline sample count); an image format/sample-count pair the device does not support;

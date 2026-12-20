@@ -145,14 +145,17 @@ M4's runtime tiers and M5's root-data representation. The two `VUID-vkWaitForFen
 messages are deliberate: one provoked validation error from the `Debug callback: a validation error aborts in
 every build configuration` case, printed once as `[ERROR]` and once in the `[FATAL]` abort report.
 
-The RDNA2 device lines recorded from the M7 `rg_tests` run (Debug, 2026-12-20); M4 adds a `feature tiers:`
-line to every `[test device]` record and M7 adds the depth/stencil resolve fields to it and the
-optional-raster/depth-resolve `[device]` line:
+The RDNA2 device lines recorded from the M13b `rg_tests` run (Debug, 2026-12-20); M4 adds a `feature tiers:`
+line to every `[test device]` record, M7 adds the depth/stencil resolve fields to it and the
+optional-raster/depth-resolve `[device]` line, and M13b adds `vertexInputDynamicState` to the feature tiers
+and to the `[heap test device]` capability line:
 
 ```text
 [test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA, loader=1.4.363) - validation: layer=enabled, messenger=installed, heap: descriptorHeap=supported (not enabled), shaderStorageBufferArrayNonUniformIndexing=not enabled, optional-raster: depthClamp=on, fillModeNonSolid=on, sampleRateShading=on, independentBlend=on, logicOp=on, dualSrcBlend=on, depthBiasClamp=on, depthResolveModes=0x2f, stencilResolveModes=0x2d, independentResolve=1, independentResolveNone=1, mesh: meshShader=supported (not enabled), taskShader=supported (not enabled), timestamps: validBits gfx=64 compute=64, period=10 ns, calibrated=supported/not-requested, shared-clock=no, families graphics=0, compute=1 (dedicated compute family present, the COMPUTE segment runs on it)
+[test device] AMD Radeon Graphics (RADV REMBRANDT) feature tiers: meshShader=supported/not-enabled, taskShader=supported/not-enabled, accelerationStructure=supported/not-enabled, rayQuery=supported/not-enabled, rayTracingPipeline=supported/not-enabled, storageBuffer16BitAccess=supported+enabled, uniformAndStorageBuffer16BitAccess=supported+enabled, shaderFloat16=supported+enabled, shaderInt16=supported+enabled, shaderInt8=supported+enabled, storageBuffer8BitAccess=supported+enabled, uniformAndStorageBuffer8BitAccess=supported+enabled, shaderIntegerDotProduct=supported+enabled, shaderBufferInt64Atomics=supported+enabled, shaderSharedInt64Atomics=supported+enabled, cooperativeMatrix=unsupported, vertexInputDynamicState=supported/not-enabled
 [device] AMD Radeon Graphics (RADV REMBRANDT): optional raster: depthClamp=on, fillModeNonSolid=on, sampleRateShading=on, independentBlend=on, logicOp=on, dualSrcBlend=on, depthBiasClamp=on; depth/stencil resolve: depthModes=0x2f stencilModes=0x2d independentResolve=1 independentResolveNone=1
-[heap test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA) - validation: layer enabled, messenger=installed; heap: descriptorHeap=supported (enabled), shaderStorageBufferArrayNonUniformIndexing=supported (enabled); mesh: VK_EXT_mesh_shader=supported (enabled), taskShader=supported (not enabled), maxMeshOutputVertices=256, maxMeshOutputPrimitives=256; limits: maxStorageBufferRange=4294967295, maxUniformBufferRange=4294967295, maxPushDataSize=256
+[heap test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA) - validation: layer enabled, messenger=installed; heap: descriptorHeap=supported (enabled), shaderStorageBufferArrayNonUniformIndexing=supported (enabled); mesh: VK_EXT_mesh_shader=supported (enabled), taskShader=supported (not enabled), vertexInputDynamicState=supported (enabled), maxMeshOutputVertices=256, maxMeshOutputPrimitives=256; limits: maxStorageBufferRange=4294967295, maxUniformBufferRange=4294967295, maxPushDataSize=256
+[heap test device] AMD Radeon Graphics (RADV REMBRANDT) feature tiers: meshShader=supported+enabled, taskShader=supported/not-enabled, accelerationStructure=supported/not-enabled, rayQuery=supported/not-enabled, rayTracingPipeline=supported/not-enabled, storageBuffer16BitAccess=supported+enabled, uniformAndStorageBuffer16BitAccess=supported+enabled, shaderFloat16=supported+enabled, shaderInt16=supported+enabled, shaderInt8=supported+enabled, storageBuffer8BitAccess=supported+enabled, uniformAndStorageBuffer8BitAccess=supported+enabled, shaderIntegerDotProduct=supported+enabled, shaderBufferInt64Atomics=supported+enabled, shaderSharedInt64Atomics=supported+enabled, cooperativeMatrix=unsupported, vertexInputDynamicState=supported+enabled
 ```
 
 For RDNA3 and RDNA4 the recorded device-line fields are `AMD Radeon 740M Graphics (RADV PHOENIX2)` /
@@ -250,6 +253,13 @@ applies `PSODesc::multisampleState.alphaToCoverageEnable` without a device reque
 depth/stencil resolve properties are queried whether or not a resolve is declared and exposed through
 `GetDepthStencilResolveProperties()`; depth/stencil resolve also has no feature bit to enable.
 
+`VK_EXT_vertex_input_dynamic_state` (M13b, #405) is an optional extension for dynamic vertex input state.
+Requesting it verifies and enables its `vertexInputDynamicState` feature and resolves
+`vkCmdSetVertexInputEXT`; the feature is queried at device creation whether or not the extension is
+requested, so a capability report states the supported-but-not-enabled case. A `PSODesc` that lists
+`DynamicState::VERTEX_INPUT` on a device that did not enable it is rejected at `Build()` naming the state
+and the extension, and the extension is not enabled on the caller's behalf.
+
 | Category | What is enabled | When |
 | --- | --- | --- |
 | Core 1.0 features | `multiDrawIndirect`, `shaderInt64`, `shaderStorageImageReadWithoutFormat`, `shaderStorageImageWriteWithoutFormat` | always |
@@ -263,6 +273,7 @@ depth/stencil resolve properties are queried whether or not a resolve is declare
 | Heap array indexing | `shaderUniformBufferArrayNonUniformIndexing`, `shaderStorageBufferArrayNonUniformIndexing`, `shaderStorageImageArrayNonUniformIndexing`, `shaderUniformTexelBufferArrayNonUniformIndexing`, `shaderStorageTexelBufferArrayNonUniformIndexing` | each when you request the heap extensions **and** the device reports it where supported; the device line records any it cannot |
 | Cooperative matrix | `VK_KHR_cooperative_matrix` with `cooperativeMatrix` | when you request the extension |
 | Mesh shading | `VK_EXT_mesh_shader` with `meshShader`; optional `taskShader` | when you request the extension; `taskShader` only when a `VkPhysicalDeviceMeshShaderFeaturesEXT` asks for it |
+| Dynamic vertex input state | `VK_EXT_vertex_input_dynamic_state` with `vertexInputDynamicState` | when you request the extension; the graph rejects a `PSODesc` that lists `DynamicState::VERTEX_INPUT` when it was not enabled |
 | Acceleration structures | `VK_KHR_acceleration_structure` with `accelerationStructure` | when you request it, with `VK_KHR_deferred_host_operations` |
 | Ray query | `VK_KHR_ray_query` with `rayQuery` | when you request it, with `VK_KHR_acceleration_structure` and `VK_KHR_deferred_host_operations`; does not require the RT pipeline |
 | Ray-tracing pipeline | `VK_KHR_ray_tracing_pipeline` with `rayTracingPipeline` | when you request it, with `VK_KHR_acceleration_structure` and `VK_KHR_deferred_host_operations` |
@@ -303,6 +314,14 @@ The rules a caller meets:
   setting `multiviewMeshShader`, `primitiveFragmentShadingRateMeshShader` or `meshShaderQueries` is
   rejected by name because this device does not enable them. The extension request enables
   `meshShader` even if the struct leaves that field false.
+- **Dynamic vertex input state is opt-in at the extension level.** Requesting
+  `VK_EXT_vertex_input_dynamic_state` verifies and enables its single `vertexInputDynamicState` feature and
+  resolves `vkCmdSetVertexInputEXT`; `IsVertexInputDynamicStateEnabled()` reports the result. The device
+  verifies the extension and feature, owns the feature struct it chains, and replaces a caller-supplied
+  `VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT`; supplying that struct without requesting the
+  extension is rejected by name, and leaving its field false does not disable the feature the extension
+  request enables. A device that exposes the extension while reporting `vertexInputDynamicState = VK_FALSE`
+  cannot enable it and says so.
 - **A GLSL heap client needs one array-indexing feature for a dynamic index.** glslang emits
   `ShaderNonUniform` + `StorageBufferArrayNonUniformIndexing` for a dynamically indexed
   `layout(descriptor_heap)` storage-buffer array, so `vkCreateShaderModule` requires
@@ -341,6 +360,7 @@ return "unsupported" before `CreateDevice`:
 | `GetDepthStencilResolveProperties()` | not a predicate: returns the queried `supportedDepthResolveModes`, `supportedStencilResolveModes`, `independentResolve` and `independentResolveNone` (zeroed before `CreateDevice`); the graph uses it to accept or reject a depth/stencil resolve mode by name |
 | `IsMeshShaderSupported()` / `IsMeshShaderEnabled()` | the device exposes `VK_EXT_mesh_shader` with `meshShader` / the extension was requested and the feature enabled |
 | `IsTaskShaderSupported()` / `IsTaskShaderEnabled()` | the device reports `taskShader` / a caller feature struct requested it and `CreateDevice` enabled it (off by default) |
+| `IsVertexInputDynamicStateSupported()` / `IsVertexInputDynamicStateEnabled()` | the device exposes `VK_EXT_vertex_input_dynamic_state` with `vertexInputDynamicState` / the extension was requested and the feature enabled |
 | `IsCooperativeMatrixSupported()` | the device exposes `VK_KHR_cooperative_matrix` and the feature that gates it |
 | `IsRayQuerySupported()` / `IsRayQueryEnabled()` | the physical device exposes `VK_KHR_ray_query` with its acceleration-structure dependencies and reports `rayQuery` / the extension was requested and the feature enabled |
 | `IsRayTracingPipelineSupported()` / `IsRayTracingPipelineEnabled()` | the physical device exposes `VK_KHR_ray_tracing_pipeline` with its dependencies and reports `rayTracingPipeline` / the extension was requested and the feature enabled |
@@ -379,14 +399,17 @@ The device reports its optional features as a fixed set of tiers, independent of
 | `IntegerDotProduct` | `shaderIntegerDotProduct` | optional integer dot product (M8) |
 | `BufferInt64Atomics`, `SharedInt64Atomics` | `shaderBufferInt64Atomics`, `shaderSharedInt64Atomics` | optional 64-bit atomics |
 | `CooperativeMatrix` | `cooperativeMatrix` | `VK_KHR_cooperative_matrix`; property enumeration stays lazy (#72) |
+| `VertexInputDynamicState` | `vertexInputDynamicState` | `VK_EXT_vertex_input_dynamic_state`; extension-gated, enabled only when requested (M13b) |
 
 `FeatureTierName(tier)` returns the Vulkan feature name and `FindFeatureTier(name)` maps a name back, which is
 how the graph matches a shader's reflected `requiredFeatures` to the device's answers. Every `CreateDevice`
 prints a `[device] <name>: feature tiers: ...` line with all tiers, and the test fixtures print the same
 report on their `[test device]`/`[heap test device]` lines. A tier whose extension or feature the physical
 device does not report is `unsupported`, not an error; a device that does not enable a tier still creates
-normally. Compute-shader derivatives and image-int64 atomics are extension-gated and are not part of this
-tier set yet; the 64-bit buffer and shared atomic bits are.
+normally. `VertexInputDynamicState` is the one tier that is not a shader capability: it reports the
+`PSODesc` dynamic vertex-input state's optional extension, and `FindFeatureTier("vertexInputDynamicState")`
+round-trips it like the others. Compute-shader derivatives and image-int64 atomics are extension-gated and
+are not part of this tier set yet; the 64-bit buffer and shared atomic bits are.
 
 `Device8BitDotTierTests.cpp` covers the four M8 (#80) tiers end to end. Embedded `glslc`-compiled kernels
 (`Storage8Words` and `DotProductWords` in `src/tests/DeviceTestShaders.h`, both `spirv-val` clean) are created
@@ -1000,6 +1023,8 @@ was wrong. Find the bracketed part in this table.
 | `a VkPhysicalDeviceMeshShaderFeaturesEXT was supplied in features, but VK_EXT_mesh_shader was not requested` | A mesh feature struct was passed without its extension. | Request `VK_EXT_mesh_shader` in the extension list, or remove the struct. |
 | `only meshShader and taskShader are supported from VkPhysicalDeviceMeshShaderFeaturesEXT` | The mesh feature struct set `multiviewMeshShader`, `primitiveFragmentShadingRateMeshShader` or `meshShaderQueries`. | Clear those fields; the device enables only `meshShader` and `taskShader`. |
 | `reports meshShader = VK_FALSE` / `reports taskShader = VK_FALSE` | The device exposes `VK_EXT_mesh_shader` but lacks the requested feature. | Remove the extension or the task request, or use a device that reports the feature. |
+| `a VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT was supplied in features, but VK_EXT_vertex_input_dynamic_state was not requested` | A dynamic-vertex-input feature struct was passed without its extension. | Request `VK_EXT_vertex_input_dynamic_state` in the extension list, or remove the struct. |
+| `exposes VK_EXT_vertex_input_dynamic_state but reports vertexInputDynamicState = VK_FALSE` | The device exposes the extension but not the feature that gates it. | Use a device that reports the feature, or do not request the extension. |
 | `contains more than one VkPhysicalDeviceMeshShaderFeaturesEXT` | `features` repeated the mesh feature struct. | Pass at most one mesh feature struct. |
 | `contains more than one <feature struct>` / `vpFeatures contains a null feature struct pointer` / `feature struct with sType 0` | The caller's feature list has a duplicate `sType`, a null entry, or a struct without `sType`. | Pass each feature struct once, with its `sType` set. |
 | `VkRenderDevice::CreateDevice owns <feature struct>` | The `features` chain passed a struct the device owns: the promoted 1.1/1.2/1.3 structs, one of their standalone aliases, or the heap, untyped-pointer or cooperative-matrix struct. | Leave those structs to the device; pass only caller-owned or request structs. |

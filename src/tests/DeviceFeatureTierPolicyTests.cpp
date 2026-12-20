@@ -67,6 +67,7 @@ TEST_CASE("Device feature tiers: names round-trip and unknown names have no tier
         FeatureTier::BufferInt64Atomics,
         FeatureTier::SharedInt64Atomics,
         FeatureTier::CooperativeMatrix,
+        FeatureTier::VertexInputDynamicState,
     };
     for (const FeatureTier tier : kExpectedOrder)
     {
@@ -79,6 +80,7 @@ TEST_CASE("Device feature tiers: names round-trip and unknown names have no tier
     CHECK(FindFeatureTier("rayQuery") == FeatureTier::RayQuery);
     CHECK(FindFeatureTier("rayTracingPipeline") == FeatureTier::RayTracingPipeline);
     CHECK(FindFeatureTier("shaderFloat16") == FeatureTier::Float16Arithmetic);
+    CHECK(FindFeatureTier("vertexInputDynamicState") == FeatureTier::VertexInputDynamicState);
     CHECK_FALSE(FindFeatureTier("notAFeature").has_value());
     CHECK(std::string(FeatureTierName(FeatureTier::COUNT)) == "(unknown feature tier)");
 }

@@ -5,6 +5,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -13,18 +14,64 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "PipelineStateBuilder.h"
 
 namespace Muyo::RenderGraph
 {
 
-/// Which vertex layout a graphics node's pipeline expects.
+/// The built-in vertex layout a vertex + fragment pipeline uses when `PSODesc::vertexInputMode` is
+/// `VertexInputMode::BUILTIN`.
 enum class VertexType : uint8_t
 {
     GENERIC,  ///< `Vertex` (position/normal/texcoord) used by scene geometry.
     UI,       ///< ImGui's `ImDrawVert` used by the UI pass.
     COUNT     ///< Number of values; not a valid value, only the bound for the layout table.
+};
+
+/// How a vertex + fragment pipeline declares its vertex input.
+///
+/// `BUILTIN` selects one of the two layouts `ToVertexLayout` states; `CUSTOM` uses the caller-supplied
+/// `PSODesc::vertexInput` bindings and attributes; `NONE` is the explicit no-vertex-input mode for a
+/// vertex pipeline whose vertex shader reads no attributes (a procedural/fullscreen draw). A mesh pipeline
+/// has no vertex input stage at all: it accepts `BUILTIN` (ignored, for compatibility) and `NONE`, and
+/// rejects `CUSTOM` or a non-empty `PSODesc::vertexInput` by name.
+enum class VertexInputMode : uint8_t
+{
+    BUILTIN,  ///< Use the built-in layout named by `PSODesc::vertexType` (`GENERIC` or `UI`).
+    CUSTOM,   ///< Use the caller-supplied bindings and attributes in `PSODesc::vertexInput`.
+    NONE,     ///< Declare no vertex input: zero bindings and zero attributes.
+    COUNT     ///< Number of values; not a valid value, only the bound for the table below.
+};
+
+/// Maps VertexInputMode to its name for diagnostics.
+/// @param mode The mode to name.
+/// @return `"BUILTIN"`, `"CUSTOM"` or `"NONE"`.
+/// @throws std::invalid_argument when `mode` is not one of its enumerators.
+inline const char* ToVertexInputModeName(VertexInputMode mode)
+{
+    constexpr std::array<const char*, static_cast<std::size_t>(VertexInputMode::COUNT)> kNames{"BUILTIN", "CUSTOM",
+                                                                                               "NONE"};
+    const std::size_t index = static_cast<std::size_t>(mode);
+    if (index >= kNames.size())
+    {
+        throw std::invalid_argument("VertexInputMode value " + std::to_string(index) +
+                                    " is not one of its enumerators.");
+    }
+    return kNames[index];
+}
+
+/// A vertex input layout: its vertex buffer bindings and attribute descriptions.
+///
+/// `ToVertexLayout` returns the built-in layouts (one binding, binding 0) for `VertexType::GENERIC` and
+/// `VertexType::UI`; a `VertexInputMode::CUSTOM` declaration supplies its own layout through
+/// `PSODesc::vertexInput`. `PSODescVulkanState` owns one of these while its create info points into it.
+struct VertexInputLayout
+{
+    std::vector<VkVertexInputBindingDescription> bindings;      ///< Vertex buffer bindings, one per binding.
+    std::vector<VkVertexInputAttributeDescription> attributes;  ///< Attribute descriptions, in location order.
 };
 
 /// Primitive topology for a graphics pipeline.
@@ -167,11 +214,12 @@ struct RasterState
     float depthBiasClamp = 0.0F;
     float depthBiasSlope = 0.0F;  ///< Slope depth bias factor.
 
-    /// Make depth bias dynamic: the pipeline enables `VK_DYNAMIC_STATE_DEPTH_BIAS` and the graph calls
-    /// `vkCmdSetDepthBias` at `BeginRendering` with `depthBiasConstant`, `depthBiasClamp` and
-    /// `depthBiasSlope`. A node callback may override the bias with `vkCmdSetDepthBias` before its draws.
-    /// `depthBias` (the enable) stays static in the pipeline. A direct caller of
-    /// `CreatePipelineFromPSODesc` that sets this must call `vkCmdSetDepthBias` itself before drawing.
+    /// Make depth bias dynamic: equivalent to adding `DynamicState::DEPTH_BIAS` to `PSODesc::dynamicStates`.
+    /// The pipeline enables `VK_DYNAMIC_STATE_DEPTH_BIAS` and the graph calls `vkCmdSetDepthBias` at
+    /// `BeginRendering` with `depthBiasConstant`, `depthBiasClamp` and `depthBiasSlope`. A node callback may
+    /// override the bias with `vkCmdSetDepthBias` before its draws. `depthBias` (the enable) stays static in
+    /// the pipeline. A direct caller of `CreatePipelineFromPSODesc` that makes depth bias dynamic must call
+    /// `vkCmdSetDepthBias` itself before drawing.
     bool dynamicDepthBias = false;
 };
 
@@ -418,10 +466,11 @@ struct BlendState
     /// (`VUID-VkPipelineColorBlendStateCreateInfo-logicOpEnable-00607`). Ignored by Vulkan when
     /// `logicOpEnable` is false; still converted, validated and recorded in the pipeline key.
     LogicOp logicOp = LogicOp::COPY;
-    /// Make blend constants dynamic: the pipeline enables `VK_DYNAMIC_STATE_BLEND_CONSTANTS` and the graph
-    /// calls `vkCmdSetBlendConstants` at `BeginRendering` with `blendConstants`. A node callback may override
-    /// them with `vkCmdSetBlendConstants` before its draws. A direct caller of `CreatePipelineFromPSODesc`
-    /// that sets this must call `vkCmdSetBlendConstants` itself before drawing.
+    /// Make blend constants dynamic: equivalent to adding `DynamicState::BLEND_CONSTANTS` to
+    /// `PSODesc::dynamicStates`. The pipeline enables `VK_DYNAMIC_STATE_BLEND_CONSTANTS` and the graph calls
+    /// `vkCmdSetBlendConstants` at `BeginRendering` with `blendConstants`. A node callback may override them
+    /// with `vkCmdSetBlendConstants` before its draws. A direct caller of `CreatePipelineFromPSODesc` that
+    /// makes blend constants dynamic must call `vkCmdSetBlendConstants` itself before drawing.
     bool dynamicBlendConstants = false;
 };
 
@@ -463,6 +512,87 @@ constexpr VkSampleCountFlagBits ToVkSampleCount(uint8_t sampleCount)
                                 " is not a supported Vulkan sample count (1, 2, 4, 8, 16, 32 or 64).");
 }
 
+/// A pipeline state a `PSODesc` can leave dynamic.
+///
+/// `PSODesc::dynamicStates` is the declaration for a graphics pipeline. `VIEWPORT` and `SCISSOR` are
+/// required: the graph carries no static viewport/scissor state and sets both at `BeginRendering` from the
+/// render area. `DEPTH_BIAS`, `BLEND_CONSTANTS` and `VERTEX_INPUT` are graph-owned too: when one is in the
+/// effective list, `BeginRendering` sets the declared values (`vkCmdSetDepthBias`, `vkCmdSetBlendConstants`
+/// or `vkCmdSetVertexInputEXT`) before the node callback, which may override them with the matching
+/// `vkCmdSet*` call. The remaining states are callback-owned: the pipeline enables them, the graph does not
+/// call the matching `vkCmdSet*`, and the node callback must set them before its first draw.
+enum class DynamicState : uint8_t
+{
+    VIEWPORT,              ///< Graph-owned: `vkCmdSetViewport` at `BeginRendering` from the render area.
+    SCISSOR,               ///< Graph-owned: `vkCmdSetScissor` at `BeginRendering` from the render area.
+    LINE_WIDTH,            ///< Callback-owned: `vkCmdSetLineWidth`.
+    DEPTH_BIAS,            ///< Graph-owned: `vkCmdSetDepthBias` at `BeginRendering` from `RasterState`.
+    BLEND_CONSTANTS,       ///< Graph-owned: `vkCmdSetBlendConstants` at `BeginRendering` from `BlendState`.
+    STENCIL_COMPARE_MASK,  ///< Callback-owned: `vkCmdSetStencilCompareMask`.
+    STENCIL_WRITE_MASK,    ///< Callback-owned: `vkCmdSetStencilWriteMask`.
+    STENCIL_REFERENCE,     ///< Callback-owned: `vkCmdSetStencilReference`.
+    CULL_MODE,             ///< Callback-owned: `vkCmdSetCullMode`.
+    FRONT_FACE,            ///< Callback-owned: `vkCmdSetFrontFace`.
+    PRIMITIVE_TOPOLOGY,    ///< Callback-owned: `vkCmdSetPrimitiveTopology`; not legal for a mesh pipeline.
+    VERTEX_INPUT,          ///< Graph-owned: `vkCmdSetVertexInputEXT`; requires `VK_EXT_vertex_input_dynamic_state`.
+    COUNT                  ///< Number of values; not a valid value, only the bound for the table below.
+};
+
+/// Maps DynamicState to its name for diagnostics.
+/// @param state The state to name.
+/// @return The enumerator name, such as `"DEPTH_BIAS"`.
+/// @throws std::invalid_argument when `state` is not one of its enumerators.
+inline const char* DynamicStateName(DynamicState state)
+{
+    constexpr std::array<const char*, static_cast<std::size_t>(DynamicState::COUNT)> kNames{
+        "VIEWPORT",           "SCISSOR",
+        "LINE_WIDTH",         "DEPTH_BIAS",
+        "BLEND_CONSTANTS",    "STENCIL_COMPARE_MASK",
+        "STENCIL_WRITE_MASK", "STENCIL_REFERENCE",
+        "CULL_MODE",          "FRONT_FACE",
+        "PRIMITIVE_TOPOLOGY", "VERTEX_INPUT"};
+    const std::size_t index = static_cast<std::size_t>(state);
+    if (index >= kNames.size())
+    {
+        throw std::invalid_argument("DynamicState value " + std::to_string(index) + " is not one of its enumerators.");
+    }
+    return kNames[index];
+}
+
+/// Maps DynamicState to the Vulkan enumerator.
+/// @param state The graph's dynamic-state value to convert.
+/// @return The `VkDynamicState` it maps to.
+/// @throws std::invalid_argument when `state` is not one of its enumerators.
+constexpr VkDynamicState ToVkDynamicState(DynamicState state)
+{
+    constexpr std::array kMap{VK_DYNAMIC_STATE_VIEWPORT,           VK_DYNAMIC_STATE_SCISSOR,
+                              VK_DYNAMIC_STATE_LINE_WIDTH,         VK_DYNAMIC_STATE_DEPTH_BIAS,
+                              VK_DYNAMIC_STATE_BLEND_CONSTANTS,    VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+                              VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+                              VK_DYNAMIC_STATE_CULL_MODE,          VK_DYNAMIC_STATE_FRONT_FACE,
+                              VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY, VK_DYNAMIC_STATE_VERTEX_INPUT_EXT};
+    return ToVkIndexed(state, kMap, "DynamicState");
+}
+
+/// Reports whether the graph sets `state` at `BeginRendering` rather than leaving it to the node callback.
+/// @param state The dynamic state to classify.
+/// @return True for the graph-owned states (`VIEWPORT`, `SCISSOR`, `DEPTH_BIAS`, `BLEND_CONSTANTS`,
+///         `VERTEX_INPUT`); false for the callback-owned states.
+constexpr bool IsGraphOwnedDynamicState(DynamicState state)
+{
+    return state == DynamicState::VIEWPORT || state == DynamicState::SCISSOR || state == DynamicState::DEPTH_BIAS ||
+           state == DynamicState::BLEND_CONSTANTS || state == DynamicState::VERTEX_INPUT;
+}
+
+/// Reports whether a Vulkan dynamic-state list contains `state`.
+/// @param states Dynamic-state list to search.
+/// @param state  State to look for.
+/// @return True when `states` contains `state`.
+inline bool HasDynamicState(std::span<const VkDynamicState> states, VkDynamicState state)
+{
+    return std::find(states.begin(), states.end(), state) != states.end();
+}
+
 /// Full pipeline state for a graphics node.
 ///
 /// The graph turns this into a `VkPipeline` (via `CreatePipelineFromPSODesc`), deriving the
@@ -472,14 +602,28 @@ constexpr VkSampleCountFlagBits ToVkSampleCount(uint8_t sampleCount)
 /// is true. A field that enables a dynamic state (`RasterState::dynamicDepthBias`,
 /// `BlendState::dynamicBlendConstants`) still contributes its declared value to the key, so changing a
 /// declaration misses the cache; the graph sets the declared value at `BeginRendering` and a node callback
-/// may override it with the matching `vkCmdSet*` call.
-/// `vertexType` and `inputAssembly` apply to a vertex + fragment pipeline only: a mesh pipeline has no
-/// vertex input or input assembly, so those two fields are neither applied nor keyed for it.
+/// may override it with the matching `vkCmdSet*` call. `dynamicStates` is the full list of pipeline states
+/// the pipeline leaves dynamic (the M13a flags are aliases that add `DEPTH_BIAS` / `BLEND_CONSTANTS` to it),
+/// and it is keyed together with the declared values of every dynamic field; `VIEWPORT` and `SCISSOR` must
+/// remain in the list because the graph sets them at `BeginRendering`.
+/// Vertex input and `inputAssembly` apply to a vertex + fragment pipeline only: a mesh pipeline has no vertex
+/// input or input assembly, so those fields are neither applied nor keyed for it. `dynamicStates` applies to
+/// both: a mesh pipeline still declares its dynamic states and they are keyed.
 struct PSODesc
 {
-    /// Vertex layout for a vertex + fragment pipeline. Ignored for a mesh pipeline, which has no vertex
-    /// input stage (and is not part of that pipeline's cache key).
+    /// How a vertex + fragment pipeline declares its vertex input. `BUILTIN` uses `vertexType`, `CUSTOM`
+    /// uses `vertexInput`, and `NONE` is the explicit no-vertex-input mode. A mesh pipeline has no vertex
+    /// input stage: `BUILTIN` is accepted and ignored (for compatibility) and `NONE` is an explicit
+    /// declaration of no vertex input, while `CUSTOM` is rejected by name.
+    VertexInputMode vertexInputMode = VertexInputMode::BUILTIN;
+    /// Built-in vertex layout for a vertex + fragment pipeline, used when `vertexInputMode` is `BUILTIN`.
+    /// Ignored for a mesh pipeline, which has no vertex input stage (and is not part of that pipeline's
+    /// cache key).
     VertexType vertexType = VertexType::GENERIC;
+    /// Caller-supplied vertex bindings and attributes, used when `vertexInputMode` is `CUSTOM`. Must be
+    /// empty for `BUILTIN` and `NONE` and for a mesh pipeline; `BuildPSODescVulkanState` rejects a
+    /// declaration that leaves bindings here while another mode is selected.
+    VertexInputLayout vertexInput{};
     InputAssemblyState inputAssembly{
         .topology = PrimitiveTopology::TRIANGLES,
         .primitiveRestart = false};  ///< Input assembly for a vertex pipeline; ignored for a mesh pipeline.
@@ -505,6 +649,11 @@ struct PSODesc
                           .dynamicBlendConstants = false};  ///< Blend state.
     MultisampleState multisampleState{
         .sampleCount = 1, .sampleShadingEnable = false, .minSampleShading = 0.0F};  ///< Multisample state.
+    /// Pipeline states the pipeline leaves dynamic, in declaration order. `VIEWPORT` and `SCISSOR` are
+    /// required and default; M13a's `RasterState::dynamicDepthBias` and `BlendState::dynamicBlendConstants`
+    /// are aliases that add `DEPTH_BIAS` and `BLEND_CONSTANTS` to the effective list. A duplicate entry is
+    /// rejected at `BuildPSODescVulkanState`; the key and pipeline use the deduplicated canonical order.
+    std::vector<DynamicState> dynamicStates{DynamicState::VIEWPORT, DynamicState::SCISSOR};
 };
 
 /// Validate a graphics pipeline's shader stage layout.
@@ -639,13 +788,6 @@ inline bool IsMeshPipeline(std::span<const VkShaderStageFlagBits> shaderStages)
     return false;
 }
 
-/// Vertex input layout selected by a `VertexType`.
-struct VertexInputLayout
-{
-    VkVertexInputBindingDescription binding;                    ///< The layout's single binding (binding 0).
-    std::vector<VkVertexInputAttributeDescription> attributes;  ///< Attribute descriptions, in location order.
-};
-
 /// Map a `VertexType` to the vertex input layout its pipeline must declare.
 ///
 /// A table indexed by the enum, for the reason `ToVkIndexed` records: a `switch` made "this type has a layout" a
@@ -677,8 +819,10 @@ inline VertexInputLayout ToVertexLayout(VertexType vertexType)
         {.location = 2, .binding = 0, .format = VK_FORMAT_R8G8B8A8_UNORM, .offset = 16}};
 
     static const std::array kMap{
-        VertexInputLayout{kGenericBinding, {std::begin(kGenericAttributes), std::end(kGenericAttributes)}},
-        VertexInputLayout{kUIBinding, {std::begin(kUIAttributes), std::end(kUIAttributes)}}};
+        VertexInputLayout{.bindings = {kGenericBinding},
+                          .attributes = {std::begin(kGenericAttributes), std::end(kGenericAttributes)}},
+        VertexInputLayout{.bindings = {kUIBinding},
+                          .attributes = {std::begin(kUIAttributes), std::end(kUIAttributes)}}};
     return ToVkIndexed(vertexType, kMap, "VertexType");
 }
 
@@ -703,15 +847,27 @@ struct PSODescFeatureSupport
     bool depthBiasClamp = false;     ///< `VkPhysicalDeviceFeatures::depthBiasClamp` is enabled.
     bool meshShader = false;         ///< `VK_EXT_mesh_shader`'s `meshShader` feature is enabled on the device.
     bool taskShader = false;         ///< `VK_EXT_mesh_shader`'s `taskShader` feature is enabled on the device.
+    /// `VK_EXT_vertex_input_dynamic_state`'s `vertexInputDynamicState` feature is enabled on the device;
+    /// a declaration that lists `DynamicState::VERTEX_INPUT` requires it.
+    bool vertexInputDynamicState = false;
+    /// `VkPhysicalDeviceLimits::maxVertexInputBindings`; defaults to the Vulkan minimum (16) so a direct
+    /// caller without a device still validates against a determined limit.
+    uint32_t maxVertexInputBindings = 16;
+    /// `VkPhysicalDeviceLimits::maxVertexInputAttributes`; defaults to the Vulkan minimum (16).
+    uint32_t maxVertexInputAttributes = 16;
+    /// `VkPhysicalDeviceLimits::maxVertexInputBindingStride`; defaults to the Vulkan minimum (2048).
+    uint32_t maxVertexInputBindingStride = 2048;
+    /// `VkPhysicalDeviceLimits::maxVertexInputAttributeOffset`; defaults to the Vulkan minimum (2047).
+    uint32_t maxVertexInputAttributeOffset = 2047;
 };
 
 /// A Vulkan pipeline-state snapshot whose create infos point into its own storage.
 ///
 /// `BuildPSODescVulkanState` fills a default-constructed instance in place. The create infos point into
-/// this object's own `vertexInputLayout` and `colorBlendAttachments`, so the object must outlive every
-/// use of them. It is deliberately non-copyable and non-movable: a copy or move would leave create infos
-/// naming the source object's arrays. Call `BuildPSODescVulkanState` again on the same object to reset
-/// and refill it.
+/// this object's own `vertexInputLayout` and `colorBlendAttachments`, and `CreatePipelineFromPSODesc` passes
+/// its `dynamicStates`, so the object must outlive every use of them. It is deliberately non-copyable and
+/// non-movable: a copy or move would leave create infos naming the source object's arrays. Call
+/// `BuildPSODescVulkanState` again on the same object to reset and refill it.
 struct PSODescVulkanState
 {
     /// Constructs an empty state for `BuildPSODescVulkanState` to fill.
@@ -736,7 +892,11 @@ struct PSODescVulkanState
     /// Per-attachment blend state, blend constants, logic-op enable/op and the blend-attachment count.
     VkPipelineColorBlendStateCreateInfo colorBlending{};
     VkPipelineDepthStencilStateCreateInfo depthStencil{};  ///< Depth test/write/compare and stencil state.
-    VertexInputLayout vertexInputLayout{};                 ///< Storage `vertexInput` points into.
+    VertexInputLayout vertexInputLayout{};  ///< Storage `vertexInput` points into (empty for a mesh pipeline).
+    /// Canonical effective dynamic-state list (`VkDynamicState` values in `DynamicState` order) the pipeline
+    /// enables, including `VIEWPORT`, `SCISSOR` and the M13a dynamic-state flags. The graph reads this to
+    /// decide which states `BeginRendering` sets; `CreatePipelineFromPSODesc` passes it to the pipeline.
+    std::vector<VkDynamicState> dynamicStates;
     std::array<VkPipelineColorBlendAttachmentState, MAX_COLOR_ATTACHMENTS>
         colorBlendAttachments{};  ///< Storage `colorBlending.pAttachments` points into.
 };
@@ -745,19 +905,34 @@ struct PSODescVulkanState
 ///
 /// The conversion validates the descriptor's caller-supplied values and its optional feature
 /// prerequisites before any Vulkan call: the blend attachment count is bounded, declarations needing
-/// `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend` or
-/// `depthBiasClamp` are checked against `featureSupport`, and the sample count, `minSampleShading`, stencil
-/// operations and enum fields are validated. A declaration whose used attachment entries differ must set
-/// `independentBlendEnable`; when it is false the entries must be identical
+/// `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend`,
+/// `depthBiasClamp` or `vertexInputDynamicState` are checked against `featureSupport`, and the sample count,
+/// `minSampleShading`, stencil operations and enum fields are validated. A declaration whose used attachment
+/// entries differ must set `independentBlendEnable`; when it is false the entries must be identical
 /// (`VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605`). `alphaToCoverageEnable` is core Vulkan
 /// state with no feature bit, so it is converted unconditionally. The graph calls this with the node's name,
 /// the device's enabled features and the node's derived stage layout; callers outside a graph can leave
 /// `nodeName` empty and pass the capabilities of their device.
 ///
+/// Vertex input follows `PSODesc::vertexInputMode`. `BUILTIN` resolves `vertexType` through `ToVertexLayout`,
+/// `CUSTOM` uses `PSODesc::vertexInput`, and `NONE` produces an explicit zero-binding, zero-attribute state.
+/// The resolved layout is validated against the binding/attribute rules (distinct locations and bindings,
+/// attributes referencing declared bindings, non-zero stride, offset inside the stride, input rate, defined
+/// format) and against the `featureSupport` limits (`maxVertexInputBindings`, `maxVertexInputAttributes`,
+/// `maxVertexInputBindingStride`, `maxVertexInputAttributeOffset`, defaulting to the Vulkan minimum limits).
+/// A `CUSTOM` layout with no bindings or no attributes, a `BUILTIN`/`NONE` declaration that leaves
+/// `PSODesc::vertexInput` filled, and any custom layout on a mesh pipeline are rejected by name.
+///
+/// `PSODesc::dynamicStates` is validated for enum validity, duplicates, the required `VIEWPORT`/`SCISSOR`
+/// pair, the mesh-pipeline restrictions (`PRIMITIVE_TOPOLOGY` and `VERTEX_INPUT` are rejected) and the
+/// `VERTEX_INPUT` feature requirement; `state.dynamicStates` receives the canonical effective list
+/// (`DynamicState` order, M13a flags folded in) that `CreatePipelineFromPSODesc` passes to the pipeline.
+///
 /// A mesh stage layout (`shaderStages` names `VK_SHADER_STAGE_MESH_BIT_EXT` or `VK_SHADER_STAGE_TASK_BIT_EXT`)
 /// produces no vertex input or input assembly: `state.vertexInput` and `state.inputAssembly` stay zero-filled,
-/// `psoDesc.vertexType` and `psoDesc.inputAssembly` are validated but not converted, and
-/// `featureSupport.meshShader` (and `featureSupport.taskShader` for a task stage) must be true.
+/// `psoDesc.vertexType` and `psoDesc.inputAssembly` are validated but not converted, `psoDesc.vertexInput`
+/// must be empty and `vertexInputMode` cannot be `CUSTOM`, and `featureSupport.meshShader` (and
+/// `featureSupport.taskShader` for a task stage) must be true.
 ///
 /// @param psoDesc  Pipeline state to convert.
 /// @param nodeName Node whose descriptor this is, prefixed to error messages; empty when there is no node.
@@ -770,13 +945,15 @@ struct PSODescVulkanState
 ///        and mesh or task stages require the matching `featureSupport` flag.
 /// @throws std::runtime_error if `psoDesc.blendState.attachmentCount` exceeds `MAX_COLOR_ATTACHMENTS`,
 ///         if the used blend attachment entries differ while `independentBlendEnable` is false, if
-///         `shaderStages` is not a supported graphics layout, or if the descriptor or stage layout declares
-///         an optional feature that `featureSupport` reports disabled; the message names the node, stage or
-///         field, and feature when applicable.
+///         `shaderStages` is not a supported graphics layout, if the vertex input or dynamic-state declaration
+///         is malformed, or if the descriptor or stage layout declares an optional feature that
+///         `featureSupport` reports disabled; the message names the node, stage or field, and feature when
+///         applicable.
 /// @throws std::invalid_argument if a rasterization, depth/stencil or blend enumerator (including a
 ///         `BlendFactor`, `BlendOp` or `LogicOp`), a stencil operation,
 ///         `psoDesc.multisampleState.sampleCount` or `psoDesc.multisampleState.minSampleShading` is not
-///         valid (the last must be finite and in [0, 1]); the message is prefixed with the node name when
+///         valid (the last must be finite and in [0, 1]), or if `vertexInputMode` or an entry of
+///         `dynamicStates` is not one of its enumerators; the message is prefixed with the node name when
 ///         `nodeName` is not empty.
 inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nodeName, PSODescVulkanState& state,
                                     const PSODescFeatureSupport& featureSupport = {},
@@ -888,6 +1065,204 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
                                  "feature; this device did not enable it.");
     }
 
+    // Validate a resolved vertex input layout against the structural rules and the device limits. The
+    // limits default to the Vulkan minimum required limits, so a direct caller without a device gets the
+    // same named errors the graph produces from the physical device's properties.
+    const auto validateVertexInputLayout = [&subject, &featureSupport](const VertexInputLayout& layout, bool bCustom)
+    {
+        if (bCustom && layout.bindings.empty())
+        {
+            throw std::runtime_error(subject +
+                                     " sets PSODesc::vertexInputMode = CUSTOM with no vertex bindings; use "
+                                     "VertexInputMode::NONE for a pipeline with no vertex input, or declare at least "
+                                     "one binding.");
+        }
+        if (bCustom && layout.attributes.empty())
+        {
+            throw std::runtime_error(subject +
+                                     " sets PSODesc::vertexInputMode = CUSTOM with no vertex attributes; use "
+                                     "VertexInputMode::NONE for a pipeline with no vertex input, or declare at least "
+                                     "one attribute.");
+        }
+        if (layout.bindings.size() > static_cast<std::size_t>(featureSupport.maxVertexInputBindings))
+        {
+            throw std::runtime_error(subject + " declares " + std::to_string(layout.bindings.size()) +
+                                     " vertex binding(s) in PSODesc::vertexInput, above this device's "
+                                     "maxVertexInputBindings (" +
+                                     std::to_string(featureSupport.maxVertexInputBindings) + ").");
+        }
+        if (layout.attributes.size() > static_cast<std::size_t>(featureSupport.maxVertexInputAttributes))
+        {
+            throw std::runtime_error(subject + " declares " + std::to_string(layout.attributes.size()) +
+                                     " vertex attribute(s) in PSODesc::vertexInput, above this device's "
+                                     "maxVertexInputAttributes (" +
+                                     std::to_string(featureSupport.maxVertexInputAttributes) + ").");
+        }
+        for (std::size_t i = 0; i < layout.bindings.size(); ++i)
+        {
+            const VkVertexInputBindingDescription& binding = layout.bindings[i];
+            const std::string field = "PSODesc::vertexInput.bindings[" + std::to_string(i) + "]";
+            if (binding.binding >= featureSupport.maxVertexInputBindings)
+            {
+                throw std::runtime_error(subject + " sets " + field + ".binding = " + std::to_string(binding.binding) +
+                                         ", which is not below maxVertexInputBindings (" +
+                                         std::to_string(featureSupport.maxVertexInputBindings) +
+                                         ") (VUID-VkVertexInputBindingDescription-binding-00618).");
+            }
+            for (std::size_t j = 0; j < i; ++j)
+            {
+                if (layout.bindings[j].binding == binding.binding)
+                {
+                    throw std::runtime_error(
+                        subject + " sets " + field + ".binding = " + std::to_string(binding.binding) +
+                        ", which duplicates PSODesc::vertexInput.bindings[" + std::to_string(j) +
+                        "]; binding numbers must be distinct "
+                        "(VUID-VkPipelineVertexInputStateCreateInfo-pVertexBindingDescriptions-00616).");
+                }
+            }
+            if (binding.stride == 0)
+            {
+                throw std::runtime_error(subject + " sets " + field +
+                                         ".stride = 0; a vertex binding stride must be positive.");
+            }
+            if (binding.stride > featureSupport.maxVertexInputBindingStride)
+            {
+                throw std::runtime_error(subject + " sets " + field + ".stride = " + std::to_string(binding.stride) +
+                                         ", above this device's maxVertexInputBindingStride (" +
+                                         std::to_string(featureSupport.maxVertexInputBindingStride) +
+                                         ") (VUID-VkVertexInputBindingDescription-stride-00619).");
+            }
+            if (binding.inputRate != VK_VERTEX_INPUT_RATE_VERTEX && binding.inputRate != VK_VERTEX_INPUT_RATE_INSTANCE)
+            {
+                throw std::runtime_error(subject + " sets " + field +
+                                         ".inputRate = " + std::to_string(static_cast<uint32_t>(binding.inputRate)) +
+                                         ", which is not VK_VERTEX_INPUT_RATE_VERTEX or "
+                                         "VK_VERTEX_INPUT_RATE_INSTANCE.");
+            }
+        }
+        for (std::size_t i = 0; i < layout.attributes.size(); ++i)
+        {
+            const VkVertexInputAttributeDescription& attribute = layout.attributes[i];
+            const std::string field = "PSODesc::vertexInput.attributes[" + std::to_string(i) + "]";
+            if (attribute.location >= featureSupport.maxVertexInputAttributes)
+            {
+                throw std::runtime_error(subject + " sets " + field +
+                                         ".location = " + std::to_string(attribute.location) +
+                                         ", which is not below maxVertexInputAttributes (" +
+                                         std::to_string(featureSupport.maxVertexInputAttributes) +
+                                         ") (VUID-VkVertexInputAttributeDescription-location-00620).");
+            }
+            for (std::size_t j = 0; j < i; ++j)
+            {
+                if (layout.attributes[j].location == attribute.location)
+                {
+                    throw std::runtime_error(
+                        subject + " sets " + field + ".location = " + std::to_string(attribute.location) +
+                        ", which duplicates PSODesc::vertexInput.attributes[" + std::to_string(j) +
+                        "]; attribute locations must be distinct "
+                        "(VUID-VkPipelineVertexInputStateCreateInfo-pVertexAttributeDescriptions-00617).");
+                }
+            }
+            const auto pBinding = std::find_if(layout.bindings.begin(), layout.bindings.end(),
+                                               [&attribute](const VkVertexInputBindingDescription& candidate)
+                                               { return candidate.binding == attribute.binding; });
+            if (pBinding == layout.bindings.end())
+            {
+                throw std::runtime_error(subject + " sets " + field +
+                                         ".binding = " + std::to_string(attribute.binding) +
+                                         ", but no PSODesc::vertexInput.bindings entry declares that binding "
+                                         "(VUID-VkPipelineVertexInputStateCreateInfo-binding-00615).");
+            }
+            if (attribute.format == VK_FORMAT_UNDEFINED)
+            {
+                throw std::runtime_error(subject + " sets " + field +
+                                         ".format = VK_FORMAT_UNDEFINED; a vertex attribute needs a defined format.");
+            }
+            if (attribute.offset > featureSupport.maxVertexInputAttributeOffset)
+            {
+                throw std::runtime_error(subject + " sets " + field + ".offset = " + std::to_string(attribute.offset) +
+                                         ", above this device's maxVertexInputAttributeOffset (" +
+                                         std::to_string(featureSupport.maxVertexInputAttributeOffset) +
+                                         ") (VUID-VkVertexInputAttributeDescription-offset-00622).");
+            }
+            if (attribute.offset >= pBinding->stride)
+            {
+                throw std::runtime_error(subject + " sets " + field + ".offset = " + std::to_string(attribute.offset) +
+                                         ", which is not below the stride (" + std::to_string(pBinding->stride) +
+                                         ") of binding " + std::to_string(pBinding->binding) +
+                                         "; a vertex attribute must start inside its vertex record.");
+            }
+        }
+    };
+
+    // Validate and canonicalise the dynamic-state list. `VIEWPORT` and `SCISSOR` are required because the
+    // graph owns them; the M13a flags add their states to the list; a mesh pipeline rejects the two states
+    // Vulkan forbids for mesh shaders; and a vertex pipeline requires the vertex-input dynamic-state
+    // extension to declare `VERTEX_INPUT`.
+    std::vector<DynamicState> effectiveDynamicStates;
+    const auto validateDynamicStates = [&]()
+    {
+        std::array<bool, static_cast<std::size_t>(DynamicState::COUNT)> bDeclared{};
+        for (std::size_t i = 0; i < psoDesc.dynamicStates.size(); ++i)
+        {
+            const DynamicState dynamicState = psoDesc.dynamicStates[i];
+            const char* sStateName = DynamicStateName(dynamicState);
+            const std::size_t index = static_cast<std::size_t>(dynamicState);
+            if (bDeclared[index])
+            {
+                throw std::runtime_error(subject + " lists DynamicState::" + sStateName +
+                                         " more than once in PSODesc::dynamicStates (entry " + std::to_string(i) +
+                                         "); each dynamic state may appear once "
+                                         "(VUID-VkPipelineDynamicStateCreateInfo-pDynamicStates-01442).");
+            }
+            bDeclared[index] = true;
+        }
+        if (psoDesc.rasterState.dynamicDepthBias) bDeclared[static_cast<std::size_t>(DynamicState::DEPTH_BIAS)] = true;
+        if (psoDesc.blendState.dynamicBlendConstants)
+        {
+            bDeclared[static_cast<std::size_t>(DynamicState::BLEND_CONSTANTS)] = true;
+        }
+        const auto missing = [&bDeclared, &subject](DynamicState state)
+        {
+            if (!bDeclared[static_cast<std::size_t>(state)])
+            {
+                throw std::runtime_error(subject + " omits DynamicState::" + DynamicStateName(state) +
+                                         " from PSODesc::dynamicStates; viewport and scissor are always dynamic "
+                                         "and are set by the graph at BeginRendering.");
+            }
+        };
+        missing(DynamicState::VIEWPORT);
+        missing(DynamicState::SCISSOR);
+        if (bMeshPipeline)
+        {
+            if (bDeclared[static_cast<std::size_t>(DynamicState::PRIMITIVE_TOPOLOGY)])
+            {
+                throw std::runtime_error(subject +
+                                         " lists DynamicState::PRIMITIVE_TOPOLOGY in PSODesc::dynamicStates for a mesh "
+                                         "pipeline, which has no input assembly "
+                                         "(VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07065).");
+            }
+            if (bDeclared[static_cast<std::size_t>(DynamicState::VERTEX_INPUT)])
+            {
+                throw std::runtime_error(subject +
+                                         " lists DynamicState::VERTEX_INPUT in PSODesc::dynamicStates for a mesh "
+                                         "pipeline, which has no vertex input stage "
+                                         "(VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07067).");
+            }
+        }
+        if (bDeclared[static_cast<std::size_t>(DynamicState::VERTEX_INPUT)] && !featureSupport.vertexInputDynamicState)
+        {
+            throw std::runtime_error(subject +
+                                     " lists DynamicState::VERTEX_INPUT in PSODesc::dynamicStates, which requires "
+                                     "VK_EXT_vertex_input_dynamic_state's vertexInputDynamicState feature; this "
+                                     "device did not enable it.");
+        }
+        for (std::size_t i = 0; i < bDeclared.size(); ++i)
+        {
+            if (bDeclared[i]) effectiveDynamicStates.push_back(static_cast<DynamicState>(i));
+        }
+    };
+
     state.vertexInput = {};
     state.inputAssembly = {};
     state.rasterization = {};
@@ -895,32 +1270,82 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
     state.colorBlending = {};
     state.depthStencil = {};
     state.vertexInputLayout = {};
+    state.dynamicStates.clear();
     state.colorBlendAttachments = {};
 
     try
     {
+        (void)ToVertexInputModeName(psoDesc.vertexInputMode);
+        // The built-in type is enum-validated even when another mode selects the layout, for the same reason
+        // a mesh pipeline validates it: a value outside the enum is malformed input wherever it is declared.
+        (void)ToVertexLayout(psoDesc.vertexType);
+        validateDynamicStates();
+        const bool bHasDeclaredVertexInput =
+            !psoDesc.vertexInput.bindings.empty() || !psoDesc.vertexInput.attributes.empty();
         if (bMeshPipeline)
         {
             // A mesh pipeline has no vertex input or input assembly. The PSODesc fields are still validated
             // for enum validity, but neither create info is filled: the state stays zero-filled for them and
             // CreatePipelineFromPSODesc omits both pointers.
-            (void)ToVertexLayout(psoDesc.vertexType);
             (void)ToVkInputAssembly(psoDesc.inputAssembly.topology);
+            if (psoDesc.vertexInputMode == VertexInputMode::CUSTOM)
+            {
+                throw std::runtime_error(subject +
+                                         " sets PSODesc::vertexInputMode = CUSTOM on a mesh pipeline, which has no "
+                                         "vertex input stage; use VertexInputMode::NONE or leave the BUILTIN default.");
+            }
+            if (bHasDeclaredVertexInput)
+            {
+                throw std::runtime_error(subject +
+                                         " sets PSODesc::vertexInput bindings/attributes on a mesh pipeline, which has "
+                                         "no vertex input stage; remove them.");
+            }
         }
         else
         {
-            state.vertexInputLayout = ToVertexLayout(psoDesc.vertexType);
+            if (psoDesc.vertexInputMode == VertexInputMode::BUILTIN && bHasDeclaredVertexInput)
+            {
+                throw std::runtime_error(subject +
+                                         " sets PSODesc::vertexInput but PSODesc::vertexInputMode is BUILTIN; set "
+                                         "vertexInputMode = CUSTOM to use the caller-supplied layout, or clear "
+                                         "vertexInput.");
+            }
+            if (psoDesc.vertexInputMode == VertexInputMode::NONE && bHasDeclaredVertexInput)
+            {
+                throw std::runtime_error(subject +
+                                         " sets PSODesc::vertexInput but PSODesc::vertexInputMode is NONE; remove "
+                                         "vertexInput for the explicit no-vertex-input mode.");
+            }
+            VertexInputLayout resolvedLayout;
+            if (psoDesc.vertexInputMode == VertexInputMode::BUILTIN)
+            {
+                resolvedLayout = ToVertexLayout(psoDesc.vertexType);
+            }
+            else if (psoDesc.vertexInputMode == VertexInputMode::CUSTOM)
+            {
+                resolvedLayout = psoDesc.vertexInput;
+            }
+            validateVertexInputLayout(resolvedLayout, psoDesc.vertexInputMode == VertexInputMode::CUSTOM);
+            state.vertexInputLayout = std::move(resolvedLayout);
             state.vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-            state.vertexInput.vertexBindingDescriptionCount = 1;
-            state.vertexInput.pVertexBindingDescriptions = &state.vertexInputLayout.binding;
+            state.vertexInput.vertexBindingDescriptionCount =
+                static_cast<uint32_t>(state.vertexInputLayout.bindings.size());
+            state.vertexInput.pVertexBindingDescriptions =
+                state.vertexInputLayout.bindings.empty() ? nullptr : state.vertexInputLayout.bindings.data();
             state.vertexInput.vertexAttributeDescriptionCount =
                 static_cast<uint32_t>(state.vertexInputLayout.attributes.size());
-            state.vertexInput.pVertexAttributeDescriptions = state.vertexInputLayout.attributes.data();
+            state.vertexInput.pVertexAttributeDescriptions =
+                state.vertexInputLayout.attributes.empty() ? nullptr : state.vertexInputLayout.attributes.data();
 
             InputAssemblyStateCIBuilder inputAssemblyBuilder;
             inputAssemblyBuilder.setPrimitiveRestartEnabled(psoDesc.inputAssembly.primitiveRestart)
                 .setTopology(ToVkInputAssembly(psoDesc.inputAssembly.topology));
             state.inputAssembly = inputAssemblyBuilder.Build();
+        }
+
+        for (const DynamicState dynamicState : effectiveDynamicStates)
+        {
+            state.dynamicStates.push_back(ToVkDynamicState(dynamicState));
         }
 
         RasterizationStateCIBuilder rasterizationBuilder;
@@ -1016,11 +1441,14 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
 /// @param shaderStages Optional stage layout, one stage per module in the same order; empty selects the
 ///        legacy vertex + fragment layout. A mesh layout (`MESH` or `TASK`) creates the pipeline without
 ///        vertex input or input assembly and requires the matching `featureSupport` flags. Every pipeline
-///        enables viewport and scissor dynamic state, plus `VK_DYNAMIC_STATE_DEPTH_BIAS` when
-///        `psoDesc.rasterState.dynamicDepthBias` is true and `VK_DYNAMIC_STATE_BLEND_CONSTANTS` when
-///        `psoDesc.blendState.dynamicBlendConstants` is true; all four are legal for mesh pipelines. A
-///        direct caller that enables one of the latter two must issue the matching `vkCmdSetDepthBias` or
-///        `vkCmdSetBlendConstants` before drawing (the graph does so at `BeginRendering`).
+///        enables the dynamic states `state.dynamicStates` holds - built from `psoDesc.dynamicStates` plus
+///        the M13a `dynamicDepthBias`/`dynamicBlendConstants` flags - including the required
+///        `VK_DYNAMIC_STATE_VIEWPORT`/`VK_DYNAMIC_STATE_SCISSOR`. A pipeline with
+///        `VK_DYNAMIC_STATE_VERTEX_INPUT_EXT` is created without a static vertex input state, so a direct
+///        caller must issue `vkCmdSetVertexInputEXT` before drawing; the graph does so at `BeginRendering`
+///        from the same declaration. The graph sets `vkCmdSetDepthBias` and `vkCmdSetBlendConstants` at
+///        `BeginRendering` for the graph-owned states, and a node callback must set any callback-owned
+///        dynamic state itself.
 /// @return The created pipeline (caller owns it). Always created with
 ///         VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT and `layout = VK_NULL_HANDLE` (B1b).
 /// @throws std::runtime_error if `psoDesc.blendState.attachmentCount` exceeds `MAX_COLOR_ATTACHMENTS`,
@@ -1072,16 +1500,9 @@ inline VkPipeline CreatePipelineFromPSODesc(const PSODesc& psoDesc, VkDevice vkD
                                     std::to_string(shaderStages.size()) + " stage(s).");
     }
 
-    // Create pipeline
+    // Create pipeline. The dynamic-state list is the state's canonical list, built and validated from the
+    // declaration; the graph sets the graph-owned states at BeginRendering and the callback owns the rest.
     PipelineStateBuilder psoBuilder;
-    // Viewport and scissor are legal for both vertex and mesh pipelines. No vertex-input, input-assembly
-    // or primitive-topology dynamic state is enabled, so a mesh pipeline carries only mesh-legal state.
-    // Depth bias and blend constants join the list only when the declaration asks for dynamic ownership;
-    // the graph then sets them from the same PSODesc at BeginRendering.
-    std::vector<VkDynamicState> dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    if (psoDesc.rasterState.dynamicDepthBias) dynamicStates.push_back(VK_DYNAMIC_STATE_DEPTH_BIAS);
-    if (psoDesc.blendState.dynamicBlendConstants) dynamicStates.push_back(VK_DYNAMIC_STATE_BLEND_CONSTANTS);
-
     psoBuilder.setDescriptorHeap();
     if (shaderStages.empty())
     {
@@ -1093,9 +1514,15 @@ inline VkPipeline CreatePipelineFromPSODesc(const PSODesc& psoDesc, VkDevice vkD
     }
     if (!IsMeshPipeline(shaderStages))
     {
-        psoBuilder.setVertexInput(state.vertexInput).setAssembly(state.inputAssembly);
+        psoBuilder.setAssembly(state.inputAssembly);
+        // With VK_DYNAMIC_STATE_VERTEX_INPUT_EXT the pipeline carries no static vertex input state; the
+        // graph sets it at BeginRendering and a direct caller must call vkCmdSetVertexInputEXT before drawing.
+        if (!HasDynamicState(state.dynamicStates, VK_DYNAMIC_STATE_VERTEX_INPUT_EXT))
+        {
+            psoBuilder.setVertexInput(state.vertexInput);
+        }
     }
-    return psoBuilder.setDynamicStates(dynamicStates)
+    return psoBuilder.setDynamicStates(state.dynamicStates)
         .setRasterizer(state.rasterization)
         .setMSAA(state.multisample)
         .setColorBlending(state.colorBlending)

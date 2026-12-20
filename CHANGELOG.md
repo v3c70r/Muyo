@@ -18,6 +18,36 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **Generic vertex input and a configurable dynamic-state list (#405, M13b).** `PSODesc::vertexInputMode`
+  selects `VertexInputMode::BUILTIN` (the existing `GENERIC`/`UI` layouts), `CUSTOM` (a caller-supplied
+  `VertexInputLayout` of `VkVertexInputBindingDescription` bindings and `VkVertexInputAttributeDescription`
+  attributes with their own strides, offsets, formats, locations, bindings and input rates), or `NONE` (the
+  explicit no-vertex-input mode: zero bindings and zero attributes). `VertexInputLayout` now holds binding and
+  attribute vectors, so one type describes both the built-in and arbitrary layouts; `BuildPSODescVulkanState`
+  validates the declaration by name (duplicate bindings/locations, attributes referencing undeclared
+  bindings, zero stride, stride/offset limits, invalid input rate, undefined format, offsets outside their
+  binding's stride, binding/attribute counts above the device limits), and the graph additionally requires one
+  `VERTEX_BUFFER` use per binding and checks every attribute format for
+  `VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT`. Mesh pipelines remain no-vertex-input: they reject a custom layout and
+  mesh-forbidden dynamic states, accept `NONE` as an explicit contract, and keep the default `BUILTIN` ignored.
+  `PSODesc::dynamicStates` is the configurable list of states the pipeline leaves dynamic (default and
+  required `VIEWPORT`/`SCISSOR`); a new `DynamicState` enum maps each state to `VkDynamicState` and records
+  ownership - `VIEWPORT`, `SCISSOR`, `DEPTH_BIAS`, `BLEND_CONSTANTS` and `VERTEX_INPUT` are set by the graph at
+  `BeginRendering`, while `LINE_WIDTH`, `CULL_MODE`, `FRONT_FACE`, `PRIMITIVE_TOPOLOGY` and the `STENCIL_*`
+  states are set by the node callback. The M13a `dynamicDepthBias`/`dynamicBlendConstants` flags remain aliases
+  that add their states to the effective list. `PSODescVulkanState` owns the canonical dynamic-state vector,
+  `CreatePipelineFromPSODesc` passes it instead of a local `{VIEWPORT, SCISSOR}`, and `MakePipelineKey` keys the
+  effective list, every vertex-input field and every declared dynamic value. `VK_EXT_vertex_input_dynamic_state`
+  is an optional extension tier (`FeatureTier::VertexInputDynamicState`, `IsVertexInputDynamicStateSupported()`
+  / `IsVertexInputDynamicStateEnabled()`, `VkExt::vkCmdSetVertexInputEXT`,
+  `PSODescFeatureSupport::vertexInputDynamicState`), requested and verified at device creation and rejected by
+  name when not enabled; `CompiledRenderGraphNode` carries the dynamic vertex-input layout the graph sets.
+  Device-free coverage is in `src/tests/PSODescTest.cpp` and `src/tests/RenderGraphVertexInputDescTests.cpp`;
+  RADV RDNA2 device cases in `src/tests/RenderGraphVertexInputTests.cpp` render a two-binding custom layout, the
+  built-in UI layout, a graph-set dynamic vertex input, a callback-overridden dynamic vertex input and a
+  callback-owned dynamic cull mode, plus feature-disabled and malformed-declaration rejections. The RenderGraph
+  and RenderDevice guides, `docs/Consumers.md`, the failure indexes and the API references are updated. Depth
+  bounds, sample mask and sample locations remain M13c (#405).
 - **Complete blend state, logic operations and dynamic depth bias (#405, M13a).** `PSODesc` now carries the
   whole core blend state: every `VkBlendFactor` (`BlendFactor`, including the dual-source `SRC1_*` factors),
   every core `VkBlendOp` (`ADD`, `SUBTRACT`, `REVERSE_SUBTRACT`, `MIN`, `MAX`), all sixteen `VkLogicOp`
@@ -40,7 +70,7 @@ commit that deprecated it (#87).
   cases in `src/tests/RenderGraphBlendTests.cpp` render independent per-attachment blend state with blend
   constants, a logic operation and static/dynamic/callback-overridden depth bias with a clamp. The RenderGraph
   guide, `docs/RenderDevice.md`, the `docs/Consumers.md` guarantee row and the API references are updated.
-  Generic vertex input and the configurable dynamic-state list remain M13b; depth bounds, sample mask and
+  The generic vertex input and configurable dynamic-state list landed in M13b; depth bounds, sample mask and
   sample locations remain M13c (#405).
 - **MSAA images, resolve pairing and alpha-to-coverage (#144, M7).** `ImageResourceDesc::sampleCount`
   (default `VK_SAMPLE_COUNT_1_BIT`) reaches `VkImageCreateInfo::samples`, `IGraphImage::GetImageSampleCount()`,
@@ -380,6 +410,24 @@ commit that deprecated it (#87).
 
 ### Changed
 
+- **Breaking: `VertexInputLayout` is binding/attribute vectors, generic vertex input and the dynamic-state list
+  are declared on `PSODesc`, and vertex pipelines must declare one `VERTEX_BUFFER` use per binding (#405,
+  M13b).** `VertexInputLayout::binding` (the single built-in binding) became `VertexInputLayout::bindings` (a
+  vector), and `PSODescVulkanState::vertexInputLayout` holds that vector-based type; code that read `.binding`
+  directly must move. `PSODesc` gains `vertexInputMode`, `vertexInput` and `dynamicStates`; `PSODescFeatureSupport`
+  gains `vertexInputDynamicState` and the four vertex-input limits. A graphics node with shaders must now
+  declare exactly as many `VERTEX_BUFFER` resource uses as its pipeline has vertex input bindings (one per
+  binding; zero for `VertexInputMode::NONE` or a mesh pipeline): a node that bound a vertex buffer without
+  declaring the role, or a default-`GENERIC` node that declared no vertex buffer at all, must add the use or set
+  `VertexInputMode::NONE`. A `VERTEX_BUFFER` count mismatch, a malformed custom layout, an attribute format the
+  device does not support as a vertex-buffer format, and mesh-forbidden dynamic states are named `Build()`
+  errors. `DynamicState::VERTEX_INPUT` requires `VK_EXT_vertex_input_dynamic_state` to be requested at device
+  creation, so a declaration that needs it is rejected by name on a device that did not enable it.
+  `VERTEX_INPUT` is graph-owned (`BeginRendering` calls `vkCmdSetVertexInputEXT`); a direct caller of
+  `CreatePipelineFromPSODesc` must issue that call itself. First-party consumers:
+  `muyo-renderer` graphics nodes with default `GENERIC`/`UI` layouts must declare one `VERTEX_BUFFER` use per
+  binding (or set `VertexInputMode::NONE`), and nodes using dynamic vertex input must request the extension;
+  `muyo-llm` is compute-only. `docs/Consumers.md` gains the matching guarantee rows.
 - **Breaking: `RasterState::depthBiasConstant` is a `float`, and blend/logic-op declarations can now require
   features or be rejected (#405, M13a).** `PSODesc::rasterState.depthBiasConstant` changed from `int32_t` (cast
   to float on conversion) to `float`; integer literals and values still convert on assignment, but code that

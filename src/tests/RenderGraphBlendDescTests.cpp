@@ -123,9 +123,9 @@ TEST_CASE("Blend: the pipeline key covers every new PSODesc field", "[Blend][PSO
 TEST_CASE("Blend: a dynamic state's declared values stay in the pipeline key", "[Blend][PSODesc][DeviceFree]")
 {
     // The graph sets dynamic depth bias and blend constants at BeginRendering from the declaration, and a
-    // node callback may override them. The key is still declaration-based: changing a declared value
-    // creates a different pipeline rather than silently reusing the old one (M13b's configurable dynamic
-    // list is where per-state keying can stop recording a value the pipeline ignores).
+    // node callback may override them. The key remains declaration-based after M13b's configurable dynamic
+    // list too: changing a declared value creates a different pipeline rather than silently reusing the old
+    // one.
     const PSODesc dynamicBias = []()
     {
         PSODesc d = Baseline();
