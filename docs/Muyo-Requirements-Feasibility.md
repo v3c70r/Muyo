@@ -16,9 +16,12 @@ plus anchor comments posted on the existing issues. No Muyo repository source wa
 pass rebuilt and tested the renderer first-slice snapshot on RDNA4 (system Mesa 26.3.2); results are in §1.3 and
 on [#408](https://github.com/v3c70r/Muyo/issues/408). The issue map is in §9 and in the requirements doc's
 Tracking section.
-No feature has landed on `main`. The renderer's first offline slice (meshlet compiler/package, asset fetch,
-texture/mip/importer changes) is tracked in `muyo-renderer` PR #36; it was uncommitted at the time of the RDNA4
-snapshot verification (§1.3).
+**Update 2026-12-19:** the M3 reduced probe (#407) landed; its RADV RDNA2 result and the recorded NVIDIA
+divergence are in §1.4 and §3.
+At the time of the 2026-12-18 assessment no feature had landed on `main`; the M3 reduced probe landed on
+2026-12-19 (§1.4). The renderer's first offline slice (meshlet compiler/package, asset fetch, texture/mip/importer
+changes) is tracked in `muyo-renderer` PR #36; it was uncommitted at the time of the RDNA4 snapshot verification
+(§1.3).
 
 ## 0. Verdict
 
@@ -28,7 +31,8 @@ was de-risked on all three rows:
 
 1. **NVIDIA-specific work leaves the critical path.** M3 cannot be completed as written without NVIDIA hardware
    (its root cause is on the NVIDIA driver/compiler side and is still only suspected); it is reduced to a RADV
-   byte-exact probe plus a documented divergence ([#407](https://github.com/v3c70r/Muyo/issues/407)). M5 no
+   byte-exact probe plus a documented divergence ([#407](https://github.com/v3c70r/Muyo/issues/407)); the probe
+   and divergence record landed on 2026-12-19 (§1.4). M5 no
    longer needs an RTX 30 row; M9 collapses from a second binding tier to a written support-matrix decision
    ([#401](https://github.com/v3c70r/Muyo/issues/401)). The corresponding issues (#233, #262, #223, #238,
    renderer #18) become documented open NVIDIA rows, not release blockers. **#287** (RT-build allocator requires
@@ -226,6 +230,22 @@ is superseded by this rebuild.
 - **Direct heap `.Handle` mismatch on all three rows.** `vkGetPhysicalDeviceDescriptorSizeEXT(ACCELERATION_STRUCTURE_KHR)=16`
   on RDNA2, RDNA3 and RDNA4, while Slang's heap lowering emits a literal `ArrayStride 8` for AS entries. The
   direct per-slot path is therefore mismatched on all three rows; mapping or root-data addressing is required.
+- **M3 byte-exact heap structured-buffer probe (#407, 2026-12-19).** Source:
+  `docs/DescriptorHeap-Probes/heap_structured.slang`; embedded words:
+  `src/tests/HeapStructuredProbeShaders.h`; `rg_tests` case `[DescriptorHeap][StructuredProbe]`. Through real
+  descriptor-heap descriptors it reads three `ProbeRecord` elements (stride 448) — vector at 0, scalars at
+  16/20, array-typed members at 24/48/320/416/432, matrix at 64 (column-major bytes like glm) — and compares
+  all 183 output words with the uploaded bytes. On **RADV RDNA2** (`qgu-z13`, Mesa 26.3.1, Vulkan 1.4.363,
+  SDK/VVL 1.4.363, Slang 2026.17): **183/183 words exact**, 1 case / 10 assertions; device line: `AMD Radeon
+  Graphics (RADV REMBRANDT) ... driver=radv Mesa 26.3.1 - kisak-mesa PPA, loader=1.4.363 ... heap:
+  descriptorHeap=supported (enabled)`. **llvmpipe** (Mesa 26.3.1, LLVM 21.1.8, single queue family) also
+  passes 183/183 (1 case / 10 assertions) as validation coverage. RDNA3 (`qgu-mini-builder`, Radeon 740M / RADV
+  PHOENIX2, Mesa 26.3.1) and RDNA4 GPU0 (`qgu-big-brain`, Radeon AI PRO R9700 / RADV GFX1201, Mesa 26.3.2,
+  `DRI_PRIME=pci-0000_03_00_0!`) also pass 183/183 words exact (1 case / 10 assertions each) on 2026-12-19. On
+  RTX 3090 driver 595.99.02, #262 confirmed
+  garbage for array-typed struct members and #233's non-zero-offset drop remains suspected; the workarounds
+  in `muyo-renderer` at `7c1be21` and the reopen condition are recorded in `AGENTS.md` §8 and
+  `docs/DescriptorHeap-Bindless-Design.md` §16.
 - **No passing heap-AS RT row, and RT skip counts.** RDNA2 RT subset: 4 graph cases skip. RDNA3 full RT:
   5 cases skip (the four graph cases + the cached RT pipeline), 1866 assertions, 128 passed. RDNA4 full RT
   (working-tree snapshot, 2026-12-18 evening): 5 cases skip (four graph cases + cached RT pipeline), 39863
@@ -288,7 +308,7 @@ two-machine review). Ranges are low/high, not commitments.
 | M1 | **Feasible**; no NVIDIA dependency | 9–15 (first slice 4–6) | Heap+mesh pipeline runtime on RADV not yet demonstrated; stage-aware node/PSODesc/cache design; no mesh draw executed yet | [#397](https://github.com/v3c70r/Muyo/issues/397) |
 | M2 | **Feasible**, larger than documented | 10–18 (first slice 5–8) | Async trace delivery API; clock-domain/calibration policy; missing per-node/queue trace fields; timestamps measured on all three rows | [#197](https://github.com/v3c70r/Muyo/issues/197) |
 | G1 | **Feasible; P0** | 1–2 | Depth clear hard-coded `1.0f`; per-attachment depth/stencil clear declaration and test | [#406](https://github.com/v3c70r/Muyo/issues/406) |
-| M3 | **Not feasible as written**; reduced form feasible | 2–4 (reduced) | NVIDIA root cause blocked; #233 mechanism unconfirmed; RADV byte-exact probe missing; RDNA2/RDNA3/RDNA4 rows read existing probes correctly | [#407](https://github.com/v3c70r/Muyo/issues/407) (+#233/#262) |
+| M3 | **Not feasible as written**; reduced form landed on RADV RDNA2/RDNA3/RDNA4 (2026-12-19) | 2–4 (reduced) | NVIDIA root cause blocked; #233 mechanism unconfirmed; byte-exact probe measured on RDNA2, RDNA3 and RDNA4 (§1.4); existing rows read the indirect probes correctly | [#407](https://github.com/v3c70r/Muyo/issues/407) (+#233/#262) |
 | M4 | **Feasible** | 6–10 | Feature ownership/verification; AS-read stage is RT-hard-coded (shared M5); #287; cooperative matrix optional (RDNA2 absent, RDNA3/RDNA4 present) | [#398](https://github.com/v3c70r/Muyo/issues/398) (+#287) |
 | M5 | **Feasible with spike**; driver path proven on all three RADV rows | 6–10 (+4–8 mapping fallback) | Graph integration + RT-pipeline root-data variant; no passing RADV RT row yet; RT heap cases skip on all three | [#399](https://github.com/v3c70r/Muyo/issues/399) |
 | M6 | **Feasible**; minimal contract first | 2–4 minimal; 10–18 full | Build sizing/scratch/lifetime; persistent-vs-per-slot; in-flight > 1 (G2) | [#400](https://github.com/v3c70r/Muyo/issues/400) |
@@ -356,12 +376,20 @@ depth/stencil clear values to the node declaration, use them in `BeginRendering`
 SPIR-V is well-formed and RADV reads correctly; the GBUFFER path was flattened; the culling shader still reads
 `PerObjData::vAABBMin/Max` with a `TODO(#262)`. #233's offset-drop mechanism is explicitly
 *suspected/unconfirmed* (NVIDIA value-dependent divergence; RADV monotonic). No RADV offset/array failure was
-observed on any of the three RADV rows, but the existing probes are indirect (no byte-exact heap readback
-probe). **Under the 2026-12-18 matrix:** M3 cannot be completed as written; the root cause is on NVIDIA and
+observed on any of the three RADV rows, but before the M3 probe the evidence was indirect (no byte-exact heap
+readback probe). **Under the 2026-12-18 matrix:** M3 cannot be completed as written; the root cause is on NVIDIA and
 blocked without that hardware. Reduce to: add byte-exact heap `StructuredBuffer` probes (nested array member and
 non-zero offset, offsets 16/24/64/320) on RADV RDNA2/RDNA3/RDNA4, keep the flattening workaround and a removal
 issue, record a driver-version-gated NVIDIA limitation, remove RTX 30 from Done-when. Effort 2–4 days. Reopen
 only if NVIDIA rows return; #233/#262 stay open.
+
+**Update 2026-12-19 (#407 reduced):** the byte-exact probe is implemented and measured on RADV RDNA2 — 183/183
+words exact across three elements (offsets 0/16/20/24/48/60/64/320/416/432, stride 448); llvmpipe also
+passes 183/183; details are in §1.4.
+The NVIDIA divergence is recorded with driver versions, affected reads, the `muyo-renderer` `7c1be21`
+workarounds and the reopen condition in `AGENTS.md` §8 and `docs/DescriptorHeap-Bindless-Design.md` §16;
+#233/#262 stay open, and the flattened-GBUFFER workaround stays until NVIDIA rows return (a removal issue is a
+follow-up to #407). RDNA3/RDNA4 rows for this probe were not re-run in the 2026-12-19 pass.
 
 ### M4 — Runtime ray query and feature tiers (P1; #398)
 

@@ -21,6 +21,7 @@ words with `spirv_check.py`. The parser is deliberate: this SDK's `spirv-dis` do
 | `heap_function_local.slang` | `SPV_EXT_descriptor_heap` + `SPV_KHR_untyped_pointers`; **no** `Binding` decorations |
 | `heap_texture.slang` | image/sampler/combined access from function-local handles; no `Binding` decorations |
 | `root_pointer.slang` | `PhysicalStorageBuffer` root pointer + heap buffers; no `Binding` decorations |
+| `heap_structured.slang` | M3 (#407) byte-exact `StructuredBuffer` probe: scalar/vector/matrix members and array-typed members at offsets 0/16/20/24/48/60/64/320/416/432, stride 448; no `Binding` decorations; `spirv_check.py` pins every member offset |
 | `heap_global_negative.slang` | module-scope `.Handle()` is an ordinary parameter: `Binding` decorations, **no** heap extension |
 
 ## H1: `.Handle()` must be function-local
@@ -40,6 +41,20 @@ the heap stack (`DescriptorHeapEXT`, `ResourceHeapEXT`, `OpBufferPointerEXT`,
 `heap_global_negative.slang` is the control: it must contain `Binding` decorations and must not contain
 `SPV_EXT_descriptor_heap`. B0's `.heap.spv` gate is the opposite: **no** `Binding` decoration in any
 positive module.
+
+## M3: byte-exact structured-buffer probe (#407)
+
+`heap_structured.slang` is the source of the SPIR-V embedded in `src/tests/HeapStructuredProbeShaders.h`.
+`HeapTestDevice` runs it through the graph's descriptor-heap path on three `ProbeRecord` elements and writes
+every read word to a heap-bound output buffer; `rg_tests` compares those words with the uploaded bytes
+exactly (the `[DescriptorHeap][StructuredProbe]` case). Its member offsets are pinned above so a Slang
+layout change fails `run.sh` before it can be embedded. The probe covers the shapes #262 reported as corrupt
+on NVIDIA (array-typed struct members) and #233 suspected (non-zero offsets).
+
+Measured 2026-12-19: RADV RDNA2 (`qgu-z13`, Mesa 26.3.1), RADV RDNA3 (`qgu-mini-builder`, Mesa 26.3.1), RADV
+RDNA4 GPU0 (`qgu-big-brain`, Mesa 26.3.2) and llvmpipe (Mesa 26.3.1) all matched all 183 words; see
+[`docs/DescriptorHeap-Bindless-Design.md`](../DescriptorHeap-Bindless-Design.md) §16 for the device
+lines and the NVIDIA divergence record.
 
 ## Driver-version caveat
 

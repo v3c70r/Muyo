@@ -10,10 +10,13 @@ import struct
 import sys
 
 OP_EXTENSION = 10
+OP_NAME = 5
 OP_DECORATE = 71
+OP_MEMBER_DECORATE = 72
 OP_DECORATE_ID = 332
 DECORATION_BINDING = 33
 DECORATION_DESCRIPTOR_SET = 34
+DECORATION_OFFSET = 35
 DECORATION_ARRAY_STRIDE_ID_EXT = 5124
 OP_BUFFER_POINTER_EXT = 5119
 OP_CONSTANT_SIZE_OF_EXT = 5129
@@ -38,6 +41,8 @@ def parse(path):
     decorations = set()
     binding_decorations = 0
     descriptor_set_decorations = 0
+    names = {}
+    member_offsets = {}
 
     index = 5
     while index < len(words):
@@ -50,15 +55,28 @@ def parse(path):
         opcodes.add(opcode)
         if opcode == OP_EXTENSION and operands:
             extensions.append(decode_string(operands))
+        elif opcode == OP_NAME and len(operands) >= 2:
+            names[operands[0]] = decode_string(operands[1:])
         elif opcode in (OP_DECORATE, OP_DECORATE_ID) and len(operands) >= 2:
             decorations.add(operands[1])
             if opcode == OP_DECORATE and operands[1] == DECORATION_BINDING:
                 binding_decorations += 1
             elif opcode == OP_DECORATE and operands[1] == DECORATION_DESCRIPTOR_SET:
                 descriptor_set_decorations += 1
+        elif (opcode == OP_MEMBER_DECORATE and len(operands) >= 4
+              and operands[2] == DECORATION_OFFSET):
+            member_offsets[(operands[0], operands[1])] = operands[3]
         index += word_count
 
-    return extensions, opcodes, decorations, binding_decorations, descriptor_set_decorations
+    return extensions, opcodes, decorations, binding_decorations, descriptor_set_decorations, names, member_offsets
+
+
+def member_offset(type_name, member, names, member_offsets):
+    """Return the stored offset for a named struct's member, or None when it is absent."""
+    for type_id, name in names.items():
+        if name == type_name:
+            return member_offsets.get((type_id, member))
+    return None
 
 
 def main():
@@ -70,9 +88,16 @@ def main():
     parser.add_argument("--forbid-binding", action="store_true")
     parser.add_argument("--require-opcode", action="append", type=int, default=[])
     parser.add_argument("--require-decoration", action="append", type=int, default=[])
+    parser.add_argument(
+        "--require-member-offset",
+        action="append",
+        default=[],
+        metavar="TYPE:MEMBER:OFFSET",
+        help="require a named struct's member to have the given byte offset",
+    )
     args = parser.parse_args()
 
-    extensions, opcodes, decorations, bindings, descriptor_sets = parse(args.module)
+    extensions, opcodes, decorations, bindings, descriptor_sets, names, member_offsets = parse(args.module)
     failures = []
     for extension in args.require_extension:
         if extension not in extensions:
@@ -90,6 +115,17 @@ def main():
     for decoration in args.require_decoration:
         if decoration not in decorations:
             failures.append(f"missing decoration {decoration}")
+    for spec in args.require_member_offset:
+        parts = spec.split(":")
+        if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
+            failures.append(f"bad --require-member-offset value {spec!r}; expected TYPE:MEMBER:OFFSET")
+            continue
+        type_name, member, expected = parts[0], int(parts[1]), int(parts[2])
+        actual = member_offset(type_name, member, names, member_offsets)
+        if actual is None:
+            failures.append(f"no Offset decoration for {type_name} member {member}")
+        elif actual != expected:
+            failures.append(f"{type_name} member {member} has offset {actual}, expected {expected}")
 
     print(
         f"{args.module}: extensions={','.join(extensions) or '-'} "

@@ -12,8 +12,10 @@
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -22,12 +24,15 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Debug.h"
 #include "DescriptorHeapService.h"
+#include "HeapStructuredProbeShaders.h"
 #include "LibraryTestDevice.h"
 #include "RenderGraph/RenderGraphBuilder.h"
 #include "RenderGraph/RenderGraphNodeResource.h"
@@ -108,6 +113,153 @@ BufferResourceDesc PersistentStorageBuffer(uint64_t count = 1, uint64_t stride =
                               .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                               .memoryProperties = GraphMemoryUsage::CpuToGpu,
                               .lifetime = ResourceLifetime::Persistent};
+}
+
+// The M3 (#407) byte-exact structured-buffer probe. The layout mirrors the Slang `ProbeRecord` in
+// docs/DescriptorHeap-Probes/heap_structured.slang and the offsets the renderer's heap structs use:
+// scalar/vector/matrix members at 0 and 16/20/64, array-typed struct members at 24/48/320/416/432,
+// and element stride 448. The shader reads three elements and writes every read word; the test
+// compares those words with the uploaded bytes at the same offsets.
+constexpr uint32_t kStructuredProbeRecordCount = 3;
+constexpr uint32_t kStructuredProbeRecordStride = 448;
+constexpr uint32_t kStructuredProbeWordsPerRecord = 61;
+
+struct StructuredProbeRecord
+{
+    float vBaseColor[4];       // offset 0
+    float fRoughness;          // offset 16
+    float fMetalness;          // offset 20
+    uint32_t uvIndices[6];     // offset 24
+    float vEmissive[3];        // offset 48
+    uint32_t pad0;             // offset 60
+    float mTransform[16];      // offset 64, column-major like glm; element (row, column) at 64 + column*16 + row*4
+    uint8_t padToPlanes[192];  // offset 128..320, sentinel bytes never read
+    float vPlanes[6][4];       // offset 320
+    float vAABBMin[3];         // offset 416
+    uint32_t padAABB0;         // offset 428
+    float vAABBMax[3];         // offset 432
+    uint32_t padAABB1;         // offset 444
+};
+
+static_assert(sizeof(StructuredProbeRecord) == kStructuredProbeRecordStride);
+static_assert(offsetof(StructuredProbeRecord, vBaseColor) == 0);
+static_assert(offsetof(StructuredProbeRecord, fRoughness) == 16);
+static_assert(offsetof(StructuredProbeRecord, fMetalness) == 20);
+static_assert(offsetof(StructuredProbeRecord, uvIndices) == 24);
+static_assert(offsetof(StructuredProbeRecord, vEmissive) == 48);
+static_assert(offsetof(StructuredProbeRecord, pad0) == 60);
+static_assert(offsetof(StructuredProbeRecord, mTransform) == 64);
+static_assert(offsetof(StructuredProbeRecord, padToPlanes) == 128);
+static_assert(offsetof(StructuredProbeRecord, vPlanes) == 320);
+static_assert(offsetof(StructuredProbeRecord, vAABBMin) == 416);
+static_assert(offsetof(StructuredProbeRecord, padAABB0) == 428);
+static_assert(offsetof(StructuredProbeRecord, vAABBMax) == 432);
+static_assert(offsetof(StructuredProbeRecord, padAABB1) == 444);
+
+/// The node's push layout must match the Slang `Push` block: two 32-bit heap indices.
+struct StructuredProbePush
+{
+    uint32_t inputIndex;
+    uint32_t outputIndex;
+};
+
+/// One output word: the byte offset of the field in the uploaded record and a readable name.
+struct StructuredProbeWord
+{
+    uint32_t offset;
+    std::string name;
+};
+
+std::vector<StructuredProbeWord> MakeStructuredProbeWordTable()
+{
+    std::vector<StructuredProbeWord> words;
+    words.reserve(kStructuredProbeWordsPerRecord);
+    const auto add = [&words](uint32_t offset, std::string name)
+    { words.push_back(StructuredProbeWord{.offset = offset, .name = std::move(name)}); };
+    for (uint32_t i = 0; i < 4; ++i) add(i * 4, "vBaseColor[" + std::to_string(i) + "]");
+    add(16, "fRoughness");
+    add(20, "fMetalness");
+    for (uint32_t i = 0; i < 6; ++i) add(24 + i * 4, "uvIndices[" + std::to_string(i) + "]");
+    for (uint32_t i = 0; i < 3; ++i) add(48 + i * 4, "vEmissive[" + std::to_string(i) + "]");
+    for (uint32_t row = 0; row < 4; ++row)
+    {
+        for (uint32_t column = 0; column < 4; ++column)
+        {
+            // The uploaded matrix is column-major (glm-style), so (row, column) lives at
+            // 64 + column*16 + row*4. Slang's RowMajor/MatrixStride 16 load makes mTransform[row] return
+            // that row, which is what the shader writes in this order.
+            add(64 + column * 16 + row * 4, "mTransform[" + std::to_string(row) + "][" + std::to_string(column) + "]");
+        }
+    }
+    for (uint32_t plane = 0; plane < 6; ++plane)
+    {
+        for (uint32_t component = 0; component < 4; ++component)
+        {
+            add(320 + plane * 16 + component * 4,
+                "vPlanes[" + std::to_string(plane) + "][" + std::to_string(component) + "]");
+        }
+    }
+    for (uint32_t i = 0; i < 3; ++i) add(416 + i * 4, "vAABBMin[" + std::to_string(i) + "]");
+    for (uint32_t i = 0; i < 3; ++i) add(432 + i * 4, "vAABBMax[" + std::to_string(i) + "]");
+    return words;
+}
+
+void FillStructuredProbeRecord(StructuredProbeRecord& record, uint32_t recordIndex)
+{
+    // Every unread padding byte gets a sentinel that is distinct from the fields, so a read at the
+    // wrong offset cannot accidentally match the expected value.
+    std::memset(&record, 0xA0 + static_cast<int>(recordIndex), sizeof(record));
+    const float fRecord = static_cast<float>(recordIndex + 1);
+    for (uint32_t i = 0; i < 4; ++i) record.vBaseColor[i] = 100.0F * fRecord + static_cast<float>(i) + 0.125F;
+    record.fRoughness = 10.0F * fRecord + 0.25F;
+    record.fMetalness = 20.0F * fRecord + 0.5F;
+    for (uint32_t i = 0; i < 6; ++i)
+    {
+        record.uvIndices[i] = 0x1000U * (recordIndex + 1) + 0x100U * i + 0x11U;
+    }
+    for (uint32_t i = 0; i < 3; ++i) record.vEmissive[i] = 30.0F * fRecord + static_cast<float>(i) + 0.75F;
+    record.pad0 = 0xDEAD0000U + recordIndex;
+    for (uint32_t row = 0; row < 4; ++row)
+    {
+        for (uint32_t column = 0; column < 4; ++column)
+        {
+            record.mTransform[column * 4 + row] =
+                1000.0F * fRecord + 100.0F * static_cast<float>(row) + 10.0F * static_cast<float>(column) + 0.5F;
+        }
+    }
+    for (uint32_t plane = 0; plane < 6; ++plane)
+    {
+        for (uint32_t component = 0; component < 4; ++component)
+        {
+            record.vPlanes[plane][component] =
+                2000.0F * fRecord + 100.0F * static_cast<float>(plane) + 10.0F * static_cast<float>(component) + 0.25F;
+        }
+    }
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        record.vAABBMin[i] = -100.0F * fRecord - static_cast<float>(i) - 0.5F;
+        record.vAABBMax[i] = 100.0F * fRecord + static_cast<float>(i) + 0.5F;
+    }
+    record.padAABB0 = 0xBEEF0000U + recordIndex;
+    record.padAABB1 = 0xBEEF1000U + recordIndex;
+}
+
+std::vector<uint32_t> ExpectedStructuredProbeWords(const std::vector<uint8_t>& bytes,
+                                                   const std::vector<StructuredProbeWord>& words)
+{
+    std::vector<uint32_t> expected;
+    expected.reserve(words.size() * kStructuredProbeRecordCount);
+    for (uint32_t record = 0; record < kStructuredProbeRecordCount; ++record)
+    {
+        const size_t nRecordBase = static_cast<size_t>(record) * kStructuredProbeRecordStride;
+        for (const StructuredProbeWord& word : words)
+        {
+            uint32_t value = 0;
+            std::memcpy(&value, bytes.data() + nRecordBase + word.offset, sizeof(value));
+            expected.push_back(value);
+        }
+    }
+    return expected;
 }
 }  // namespace
 
@@ -680,4 +832,108 @@ TEST_CASE("Descriptor heap: the ring ledger resolves an imported use's current k
     // old declared-kind ledger counted two uses against ringSlots=1 and failed here.
     builder.ImportResource("Repointed", pImage.get());
     CHECK_NOTHROW(builder.Build());
+}
+
+TEST_CASE("Descriptor heap: a structured-buffer heap read is byte-exact for nested arrays and non-zero offsets",
+          "[DescriptorHeap][StructuredProbe]")
+{
+    // #407 (M3 reduced): the existing RADV heap evidence was indirect (visible counts, pixels). This case
+    // reads a struct with scalar/vector/matrix members and array-typed members at several non-zero
+    // offsets through real descriptor-heap descriptors, across three elements (index > 0), and compares
+    // every read word with the uploaded bytes. It is the shape #262/#233 reported on NVIDIA and the
+    // shapes the renderer's PBRMaterial/PerViewData/PerObjData reads use.
+    HeapTestDevice fixture;
+    fixture.RequireHeap();
+    LogTestDevice(fixture.device);
+
+    std::array<StructuredProbeRecord, kStructuredProbeRecordCount> records{};
+    for (uint32_t i = 0; i < kStructuredProbeRecordCount; ++i) FillStructuredProbeRecord(records[i], i);
+    const auto* pRecordBytes = reinterpret_cast<const uint8_t*>(records.data());
+    const std::vector<uint8_t> uploaded(pRecordBytes, pRecordBytes + sizeof(records));
+    const std::vector<StructuredProbeWord> wordTable = MakeStructuredProbeWordTable();
+    REQUIRE(wordTable.size() == kStructuredProbeWordsPerRecord);
+    const std::vector<uint32_t> expected = ExpectedStructuredProbeWords(uploaded, wordTable);
+    REQUIRE(expected.size() == static_cast<size_t>(kStructuredProbeRecordCount) * kStructuredProbeWordsPerRecord);
+    const size_t nOutputBytes = expected.size() * sizeof(uint32_t);
+
+    VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
+    DescriptorHeapService heap;
+    heap.Initialize(&fixture.device);
+    MemoryShaderSource shaderSource("heapStructuredProbe", WordsOf(Muyo::TestShaders::HeapStructuredProbeWords));
+
+    std::unique_ptr<IGraphBuffer> pInput = graphAllocator.CreateBuffer(
+        uploaded.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        GraphMemoryUsage::CpuToGpu, "StructuredProbeInput", GraphBufferPool::Default);
+    std::unique_ptr<IGraphBuffer> pOutput = graphAllocator.CreateBuffer(
+        nOutputBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        GraphMemoryUsage::CpuToGpu, "StructuredProbeOutput", GraphBufferPool::Default);
+    REQUIRE(pInput != nullptr);
+    REQUIRE(pOutput != nullptr);
+    pInput->SetData(uploaded.data(), uploaded.size());
+    const std::vector<uint32_t> untouched(expected.size(), 0xFFFFFFFFU);
+    pOutput->SetData(untouched.data(), nOutputBytes);
+
+    RenderGraphBuilder builder(RenderGraphServices{.device = &fixture.device,
+                                                   .resourceAllocator = &graphAllocator,
+                                                   .descriptorHeap = &heap,
+                                                   .shaderSource = &shaderSource});
+    builder.ImportResource("StructuredProbeInput", pInput.get());
+    builder.ImportResource("StructuredProbeOutput", pOutput.get());
+    builder.AddNode(
+        RenderGraphNodeCreateInfo{.nodeName = "StructuredProbeRead",
+                                  .queueType = QueueType::COMPUTE,
+                                  .resourceUses = {{.handle = ResourceHandle("StructuredProbeInput"),
+                                                    .io = ResourceIOType::READ,
+                                                    .usage = ResourceUsage::STORAGE_BUFFER,
+                                                    .kind = ResourceKind::BUFFER},
+                                                   {.handle = ResourceHandle("StructuredProbeOutput"),
+                                                    .io = ResourceIOType::WRITE,
+                                                    .usage = ResourceUsage::STORAGE_BUFFER,
+                                                    .kind = ResourceKind::BUFFER}},
+                                  .shaderNames = {"heapStructuredProbe"},
+                                  .execute = [](RenderGraphNodeContext& context)
+                                  {
+                                      const std::optional<uint32_t> inputIndex =
+                                          context.GetHeapIndex("StructuredProbeInput", ResourceUsage::STORAGE_BUFFER);
+                                      const std::optional<uint32_t> outputIndex =
+                                          context.GetHeapIndex("StructuredProbeOutput", ResourceUsage::STORAGE_BUFFER);
+                                      REQUIRE(inputIndex.has_value());
+                                      REQUIRE(outputIndex.has_value());
+                                      const StructuredProbePush push{*inputIndex, *outputIndex};
+                                      context.PushData(0, std::as_bytes(std::span{&push, 1}));
+                                      vkCmdDispatch(context.commandBuffer, kStructuredProbeRecordCount, 1, 1);
+                                  }});
+    builder.Build();
+    builder.Execute();
+    builder.WaitIdle();
+
+    const auto* pMapped = static_cast<const uint8_t*>(pOutput->Map());
+    REQUIRE(pMapped != nullptr);
+    std::vector<uint32_t> actual(expected.size());
+    std::memcpy(actual.data(), pMapped, nOutputBytes);
+    pOutput->Unmap();
+
+    size_t nMismatches = 0;
+    std::string diagnostics;
+    for (size_t i = 0; i < expected.size(); ++i)
+    {
+        if (actual[i] == expected[i]) continue;
+        ++nMismatches;
+        if (nMismatches > 8) continue;
+        const size_t nRecord = i / kStructuredProbeWordsPerRecord;
+        const size_t nWord = i % kStructuredProbeWordsPerRecord;
+        std::ostringstream line;
+        line << "\n  word " << i << " (record " << nRecord << " " << wordTable[nWord].name << ", byte offset "
+             << (nRecord * kStructuredProbeRecordStride + wordTable[nWord].offset) << "): expected 0x" << std::hex
+             << expected[i] << ", actual 0x" << actual[i] << std::dec;
+        diagnostics += line.str();
+    }
+    INFO(diagnostics);
+    CHECK(nMismatches == 0);
+    if (nMismatches == 0)
+    {
+        std::cerr << "[heap structured probe] 3 records x 61 words matched the uploaded bytes exactly "
+                     "(record stride 448; offsets 0/16/20/24/48/60/64/320/416/432)"
+                  << std::endl;
+    }
 }

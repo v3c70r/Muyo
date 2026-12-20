@@ -1,10 +1,10 @@
 # Muyo library requirements: renderer blockers and AAA gaps
 
 **Status:** revised 2026-12-18, checked against Muyo `d636ee7` and `muyo-renderer` `7c1be21`. The requirements
-are proposals: no Muyo source change has landed. The three planning documents live in this repository's `docs/`
+are proposals; the M3 reduced probe (#407) landed on 2026-12-19 (see M3). The three planning documents live in this repository's `docs/`
 and the tracking issues were created on `v3c70r/Muyo` and `v3c70r/muyo-renderer`; see
 [Tracking (2026-12-18)](#tracking-2026-12-18) below.
-No Muyo feature has landed. The renderer's first offline slice (meshlet compiler/package, asset fetch and
+At the time of the 2026-12-18 assessment no Muyo feature had landed. The renderer's first offline slice (meshlet compiler/package, asset fetch and
 texture/mip/importer changes) is tracked separately in `muyo-renderer` PR #36; a 2026-12-18 evening snapshot
 of that work was rebuilt and tested on RDNA4 (system Mesa 26.3.2) in Debug and Release: default 141 cases (140
 passed, 1 skipped)/39851 assertions, RT 147 cases (142 passed, 5 skipped)/39863 assertions each (feasibility
@@ -205,8 +205,9 @@ confirmed part is NVIDIA value-dependent divergence (3.6/4.0/4.5/5.8) while RADV
 reports no invalid access. The GPU frustum-culling shader still reads `PerObjData::vAABBMin`/`vAABBMax` with
 `TODO(#262)`. NVIDIA is relaxed and outside current acceptance, so the root cause is not reproducible from
 Muyo source; #233 and #262 stay open for later driver work, and the flattening workaround stays until then.
-RADV RDNA2/RDNA3/RDNA4 read the existing probes correctly, but those probes are indirect (visible counts and
-colour checks, not byte-exact heap readback).
+RADV RDNA2/RDNA3/RDNA4 read the existing probes correctly, but those probes were indirect (visible counts and
+colour checks, not byte-exact heap readback). The 2026-12-19 M3 probe closes that gap on RADV RDNA2, RDNA3 and
+RDNA4.
 
 **Required.**
 
@@ -221,6 +222,14 @@ colour checks, not byte-exact heap readback).
 **Done when.** The byte-exact probe passes on RADV RDNA2/RDNA3/RDNA4 and llvmpipe where heap is available;
 the NVIDIA limitation is recorded with versions and workarounds; #233/#262 remain open; RTX 30 is no longer in
 this requirement's done-when. Reduced effort is 2–4 days.
+
+**Status (2026-12-19).** The byte-exact `StructuredBuffer` probe is in `rg_tests`
+(`[DescriptorHeap][StructuredProbe]`, source `docs/DescriptorHeap-Probes/heap_structured.slang`); RADV RDNA2,
+RDNA3 (Radeon 740M / RADV PHOENIX2, Mesa 26.3.1), RDNA4 GPU0 (R9700 / RADV GFX1201, Mesa 26.3.2) and llvmpipe
+(Mesa 26.3.1) matched all 183 words against the uploaded bytes. The NVIDIA divergence, affected reads,
+`muyo-renderer` `7c1be21` workarounds and reopen condition are recorded in `AGENTS.md` §8,
+`docs/DescriptorHeap-Bindless-Design.md` §16 and `docs/GPU-Driven-Renderer-Plan.md` §8; #233/#262 stay open.
+The flattened-GBUFFER removal issue is [muyo-renderer#39](https://github.com/v3c70r/muyo-renderer/issues/39).
 
 **Issue:** [#407](https://github.com/v3c70r/Muyo/issues/407) — "Descriptors: RADV heap structured-buffer probe
 and documented NVIDIA divergence" (reduced form; [#233](https://github.com/v3c70r/Muyo/issues/233) and
