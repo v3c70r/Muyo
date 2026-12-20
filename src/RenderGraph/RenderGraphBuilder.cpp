@@ -1463,14 +1463,50 @@ std::string MakePipelineKey(QueueType queueType, const std::vector<std::uint64_t
     AppendPipelineKey(key, static_cast<uint32_t>(shaderHashes.size()));
     for (const std::uint64_t hash : shaderHashes) AppendPipelineKey(key, hash);
 
-    // A mesh pipeline has no vertex input stage, so these two fields are neither applied nor keyed;
-    // keeping them in the key would make two declarations that create the same pipeline miss each other.
+    // A mesh pipeline has no vertex input stage, so its vertex-input, input-assembly and vertexType fields
+    // are neither applied nor keyed; keeping them in the key would make two declarations that create the
+    // same pipeline miss each other. A vertex pipeline keys every vertex-input declaration field, including
+    // the caller-supplied bindings and attributes and the explicit no-vertex-input mode.
     if (!IsMeshPipeline(shaderStages))
     {
+        AppendPipelineKey(key, static_cast<uint32_t>(pso.vertexInputMode));
         AppendPipelineKey(key, static_cast<uint32_t>(pso.vertexType));
+        AppendPipelineKey(key, static_cast<uint32_t>(pso.vertexInput.bindings.size()));
+        for (const VkVertexInputBindingDescription& binding : pso.vertexInput.bindings)
+        {
+            AppendPipelineKey(key, binding.binding);
+            AppendPipelineKey(key, binding.stride);
+            AppendPipelineKey(key, static_cast<uint32_t>(binding.inputRate));
+        }
+        AppendPipelineKey(key, static_cast<uint32_t>(pso.vertexInput.attributes.size()));
+        for (const VkVertexInputAttributeDescription& attribute : pso.vertexInput.attributes)
+        {
+            AppendPipelineKey(key, attribute.location);
+            AppendPipelineKey(key, attribute.binding);
+            AppendPipelineKey(key, static_cast<uint32_t>(attribute.format));
+            AppendPipelineKey(key, attribute.offset);
+        }
         AppendPipelineKey(key, static_cast<uint32_t>(pso.inputAssembly.topology));
         AppendPipelineKey(key, static_cast<uint8_t>(pso.inputAssembly.primitiveRestart));
     }
+    // The effective dynamic-state list, canonicalised so declaration order does not matter: the declared
+    // entries plus the M13a flags, deduplicated and sorted by enum value. The declared values of each dynamic
+    // field (depth bias, blend constants, vertex input) are keyed below/above as well.
+    std::vector<uint32_t> dynamicStates;
+    dynamicStates.reserve(pso.dynamicStates.size() + 2);
+    for (const DynamicState dynamicState : pso.dynamicStates)
+    {
+        dynamicStates.push_back(static_cast<uint32_t>(dynamicState));
+    }
+    if (pso.rasterState.dynamicDepthBias) dynamicStates.push_back(static_cast<uint32_t>(DynamicState::DEPTH_BIAS));
+    if (pso.blendState.dynamicBlendConstants)
+    {
+        dynamicStates.push_back(static_cast<uint32_t>(DynamicState::BLEND_CONSTANTS));
+    }
+    std::sort(dynamicStates.begin(), dynamicStates.end());
+    dynamicStates.erase(std::unique(dynamicStates.begin(), dynamicStates.end()), dynamicStates.end());
+    AppendPipelineKey(key, static_cast<uint32_t>(dynamicStates.size()));
+    for (const uint32_t dynamicState : dynamicStates) AppendPipelineKey(key, dynamicState);
     AppendPipelineKey(key, static_cast<uint32_t>(pso.rasterState.fillMode));
     AppendPipelineKey(key, static_cast<uint32_t>(pso.rasterState.cullMode));
     AppendPipelineKey(key, static_cast<uint32_t>(pso.rasterState.frontFace));
@@ -1479,7 +1515,6 @@ std::string MakePipelineKey(QueueType queueType, const std::vector<std::uint64_t
     AppendPipelineKey(key, pso.rasterState.depthBiasConstant);
     AppendPipelineKey(key, pso.rasterState.depthBiasClamp);
     AppendPipelineKey(key, pso.rasterState.depthBiasSlope);
-    AppendPipelineKey(key, static_cast<uint8_t>(pso.rasterState.dynamicDepthBias));
     AppendPipelineKey(key, static_cast<uint8_t>(pso.depthStencilState.depthTestEnable));
     AppendPipelineKey(key, static_cast<uint8_t>(pso.depthStencilState.depthWriteEnable));
     AppendPipelineKey(key, static_cast<uint32_t>(pso.depthStencilState.depthCompare));
@@ -1514,7 +1549,6 @@ std::string MakePipelineKey(QueueType queueType, const std::vector<std::uint64_t
     for (const float blendConstant : pso.blendState.blendConstants) AppendPipelineKey(key, blendConstant);
     AppendPipelineKey(key, static_cast<uint8_t>(pso.blendState.logicOpEnable));
     AppendPipelineKey(key, static_cast<uint32_t>(pso.blendState.logicOp));
-    AppendPipelineKey(key, static_cast<uint8_t>(pso.blendState.dynamicBlendConstants));
     AppendPipelineKey(key, pso.multisampleState.sampleCount);
     AppendPipelineKey(key, static_cast<uint8_t>(pso.multisampleState.sampleShadingEnable));
     AppendPipelineKey(key, pso.multisampleState.minSampleShading);
@@ -2283,6 +2317,8 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
         // attachment count, as an out-of-bounds read. The attachment-count contract and optional-feature
         // prerequisites apply to graphics nodes that have shaders: a shaderless graphics node builds no
         // pipeline, so its PSODesc is a no-op and reaches neither check.
+        VkPhysicalDeviceProperties deviceProperties{};
+        vkGetPhysicalDeviceProperties(m_services.device->GetPhysicalDevice(), &deviceProperties);
         const PSODescFeatureSupport psodFeatureSupport{
             .depthClamp = m_services.device->IsDepthClampEnabled(),
             .fillModeNonSolid = m_services.device->IsFillModeNonSolidEnabled(),
@@ -2293,6 +2329,11 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
             .depthBiasClamp = m_services.device->IsDepthBiasClampEnabled(),
             .meshShader = m_services.device->IsMeshShaderEnabled(),
             .taskShader = m_services.device->IsTaskShaderEnabled(),
+            .vertexInputDynamicState = m_services.device->IsVertexInputDynamicStateEnabled(),
+            .maxVertexInputBindings = deviceProperties.limits.maxVertexInputBindings,
+            .maxVertexInputAttributes = deviceProperties.limits.maxVertexInputAttributes,
+            .maxVertexInputBindingStride = deviceProperties.limits.maxVertexInputBindingStride,
+            .maxVertexInputAttributeOffset = deviceProperties.limits.maxVertexInputAttributeOffset,
         };
         if (rgn.queueType == QueueType::GRAPHICS)
         {
@@ -2304,6 +2345,60 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
             }
             PSODescVulkanState validatedState{};
             BuildPSODescVulkanState(rgn.psoDesc, rgn.name, validatedState, psodFeatureSupport, graphicsShaderStages);
+            // Carry the graph-owned dynamic states from the validated declaration to record time. The
+            // pipeline enables the canonical list; BeginRendering sets the declared values for the
+            // graph-owned entries, and the node callback owns the rest.
+            result.dynamicDepthBias = HasDynamicState(validatedState.dynamicStates, VK_DYNAMIC_STATE_DEPTH_BIAS);
+            result.dynamicBlendConstants =
+                HasDynamicState(validatedState.dynamicStates, VK_DYNAMIC_STATE_BLEND_CONSTANTS);
+            result.dynamicVertexInput =
+                HasDynamicState(validatedState.dynamicStates, VK_DYNAMIC_STATE_VERTEX_INPUT_EXT);
+            if (result.dynamicVertexInput)
+            {
+                if (VkExt::vkCmdSetVertexInputEXT == nullptr)
+                {
+                    throw std::runtime_error(
+                        "Node '" + rgn.name +
+                        "' lists DynamicState::VERTEX_INPUT, but vkCmdSetVertexInputEXT was not resolved; the "
+                        "device must enable VK_EXT_vertex_input_dynamic_state for a dynamic vertex input state.");
+                }
+                result.vertexInputBindings = validatedState.vertexInputLayout.bindings;
+                result.vertexInputAttributes = validatedState.vertexInputLayout.attributes;
+            }
+
+            // The node's VERTEX_BUFFER roles are its declaration of the vertex buffers it draws from; the
+            // pipeline's binding count is what the vertex shader expects. One role per binding keeps the
+            // barriers and the pipeline declaration consistent, and a mismatch is a named Build error.
+            const auto nVertexBufferUses = static_cast<std::size_t>(
+                std::count_if(result.resourceUses.begin(), result.resourceUses.end(), [](const ResolvedResourceUse& use)
+                              { return use.usage == ResourceUsage::VERTEX_BUFFER; }));
+            const std::size_t nVertexBindings = validatedState.vertexInputLayout.bindings.size();
+            if (nVertexBufferUses != nVertexBindings)
+            {
+                throw std::runtime_error(
+                    "Node '" + rgn.name + "' declares " + std::to_string(nVertexBufferUses) +
+                    " VERTEX_BUFFER use(s), but its vertex input has " + std::to_string(nVertexBindings) +
+                    " binding(s); declare one VERTEX_BUFFER use per binding (VertexInputMode::NONE and a mesh "
+                    "pipeline declare none).");
+            }
+
+            // The pipeline is only valid when each attribute format is a vertex-buffer format on this device;
+            // the conversion validates the declaration, and this is the device-dependent half.
+            for (const VkVertexInputAttributeDescription& attribute : validatedState.vertexInputLayout.attributes)
+            {
+                VkFormatProperties formatProperties{};
+                vkGetPhysicalDeviceFormatProperties(m_services.device->GetPhysicalDevice(), attribute.format,
+                                                    &formatProperties);
+                if ((formatProperties.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) == 0)
+                {
+                    throw std::runtime_error(
+                        "Node '" + rgn.name + "' declares vertex attribute location " +
+                        std::to_string(attribute.location) + " with format value " +
+                        std::to_string(static_cast<uint32_t>(attribute.format)) +
+                        ", for which this device does not report VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT; choose a "
+                        "vertex-buffer format (VUID-VkVertexInputAttributeDescription-format-00623).");
+                }
+            }
         }
 
         ShaderReflection mergedReflection = MergeShaderReflections(shaderReflections);
@@ -5179,9 +5274,10 @@ bool RenderGraphBuilder::Impl::BeginRendering(VkCommandBuffer cmdBuf, const Comp
     vkCmdSetViewport(cmdBuf, 0, 1, &viewport);
     vkCmdSetScissor(cmdBuf, 0, 1, &scissor);
 
-    // Dynamic depth bias and blend constants belong to the node declaration: the graph sets the declared
-    // values here, before the node's work, and a node callback may override them with the matching
-    // vkCmdSet* call before its draws. Pipelines that did not enable the dynamic state ignore these calls.
+    // Dynamic depth bias, blend constants and vertex input belong to the node declaration: the graph sets
+    // the declared values here, before the node's work, and a node callback may override them with the
+    // matching vkCmdSet* call before its draws. Pipelines that did not enable the dynamic state ignore
+    // these calls. Callback-owned dynamic states (cull mode, line width...) are set by the node callback.
     if (rgn.dynamicDepthBias)
     {
         vkCmdSetDepthBias(cmdBuf, rgn.depthBiasConstant, rgn.depthBiasClamp, rgn.depthBiasSlope);
@@ -5189,6 +5285,45 @@ bool RenderGraphBuilder::Impl::BeginRendering(VkCommandBuffer cmdBuf, const Comp
     if (rgn.dynamicBlendConstants)
     {
         vkCmdSetBlendConstants(cmdBuf, rgn.blendConstants.data());
+    }
+    if (rgn.dynamicVertexInput)
+    {
+        if (VkExt::vkCmdSetVertexInputEXT == nullptr)
+        {
+            throw std::runtime_error(
+                "Node '" + rgn.name +
+                "' lists DynamicState::VERTEX_INPUT, but vkCmdSetVertexInputEXT was not resolved; the device "
+                "must enable VK_EXT_vertex_input_dynamic_state for a dynamic vertex input state.");
+        }
+        std::vector<VkVertexInputBindingDescription2EXT> vkBindings;
+        vkBindings.reserve(rgn.vertexInputBindings.size());
+        for (const VkVertexInputBindingDescription& binding : rgn.vertexInputBindings)
+        {
+            VkVertexInputBindingDescription2EXT vkBinding{};
+            vkBinding.sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT;
+            vkBinding.binding = binding.binding;
+            vkBinding.stride = binding.stride;
+            vkBinding.inputRate = binding.inputRate;
+            // No vertex-attribute divisor extension is enabled, so every binding uses divisor 1: 1 for
+            // VERTEX rate, and the default per-instance divisor for INSTANCE rate.
+            vkBinding.divisor = 1;
+            vkBindings.push_back(vkBinding);
+        }
+        std::vector<VkVertexInputAttributeDescription2EXT> vkAttributes;
+        vkAttributes.reserve(rgn.vertexInputAttributes.size());
+        for (const VkVertexInputAttributeDescription& attribute : rgn.vertexInputAttributes)
+        {
+            VkVertexInputAttributeDescription2EXT vkAttribute{};
+            vkAttribute.sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT;
+            vkAttribute.location = attribute.location;
+            vkAttribute.binding = attribute.binding;
+            vkAttribute.format = attribute.format;
+            vkAttribute.offset = attribute.offset;
+            vkAttributes.push_back(vkAttribute);
+        }
+        VkExt::vkCmdSetVertexInputEXT(
+            cmdBuf, static_cast<uint32_t>(vkBindings.size()), vkBindings.empty() ? nullptr : vkBindings.data(),
+            static_cast<uint32_t>(vkAttributes.size()), vkAttributes.empty() ? nullptr : vkAttributes.data());
     }
 
     return true;

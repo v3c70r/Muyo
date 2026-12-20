@@ -49,8 +49,15 @@ following while the library and its consumers evolve:
   and `BlendState::dynamicBlendConstants` hand ownership of those two states to the graph at `BeginRendering` (a
   node callback may override them before its draws). The device enables and reports `independentBlend`, `logicOp`,
   `dualSrcBlend` and `depthBiasClamp`, and the graph rejects a declaration that needs a disabled feature by name.
-  Generic vertex input and the configurable dynamic-state list remain M13b; depth bounds, sample mask and sample
-  locations remain M13c (#405).
+- **Generic vertex input and a configurable dynamic-state list (M13b, #405).** `PSODesc::vertexInputMode` selects
+  the built-in `GENERIC`/`UI` layout, a caller-supplied `VertexInputLayout` of bindings and attributes (`CUSTOM`),
+  or the explicit no-vertex-input mode (`NONE`); mesh pipelines still have no vertex input and reject a custom
+  layout. `PSODesc::dynamicStates` is the declared list of states the pipeline leaves dynamic, with the graph
+  setting `VIEWPORT`, `SCISSOR`, `DEPTH_BIAS`, `BLEND_CONSTANTS` and `VERTEX_INPUT` at `BeginRendering` and the
+  node callback owning the rest; `DynamicState::VERTEX_INPUT` requires `VK_EXT_vertex_input_dynamic_state`. The
+  vertex-input declaration is validated by name, the key covers every vertex-input and dynamic-state field, and
+  the graph checks the `VERTEX_BUFFER` use count and attribute formats against the device. Depth bounds, sample
+  mask and sample locations remain M13c (#405).
 - **CPU nodes are producers.** They run host-side before any GPU segment is submitted, so they may
   only feed data into the graph; a GPU-to-CPU dependency is rejected. A CPU node creates no pipeline, so it
   must not declare shaders, and neither may a `COPY` node.
@@ -792,26 +799,124 @@ to no optional features; `CreatePipelineFromPSODesc` and the graph call it, so a
 cannot silently stop reaching the pipeline. The graph fills the support set from the device's
 `IsDepthClampEnabled()`, `IsFillModeNonSolidEnabled()`, `IsSampleRateShadingEnabled()`,
 `IsIndependentBlendEnabled()`, `IsLogicOpEnabled()`, `IsDualSrcBlendEnabled()`,
-`IsDepthBiasClampEnabled()`, `IsMeshShaderEnabled()` and `IsTaskShaderEnabled()` queries. Alpha-to-coverage needs no feature query:
+`IsDepthBiasClampEnabled()`, `IsMeshShaderEnabled()`, `IsTaskShaderEnabled()` and
+`IsVertexInputDynamicStateEnabled()` queries, together with the physical device's vertex-input limits
+(`maxVertexInputBindings`, `maxVertexInputAttributes`, `maxVertexInputBindingStride` and
+`maxVertexInputAttributeOffset`). Alpha-to-coverage needs no feature query:
 Vulkan 1.0 has no `alphaToCoverage` member in `VkPhysicalDeviceFeatures` (it carries `alphaToOne`;
 `alphaToCoverageEnable` is a plain `VkPipelineMultisampleStateCreateInfo` field), so
 `PSODesc::multisampleState.alphaToCoverageEnable` is applied unconditionally and keyed. The state owns the
 arrays its create infos point into and is non-copyable and non-movable, so a create info cannot be copied
 away from that storage.
 
-**Dynamic-state ownership.** Viewport and scissor are always dynamic, and the graph sets them at
-`BeginRendering`. Depth bias and blend constants can be made dynamic per declaration:
-`rasterState.dynamicDepthBias` adds `VK_DYNAMIC_STATE_DEPTH_BIAS` to the pipeline and
-`blendState.dynamicBlendConstants` adds `VK_DYNAMIC_STATE_BLEND_CONSTANTS`. For either, the graph sets the
-declared value at `BeginRendering` (`vkCmdSetDepthBias` / `vkCmdSetBlendConstants`), so a node that does
-nothing in its callback already draws with its declaration; a node callback may override the value with the
-matching `vkCmdSet*` call before its draws. The bias *enable* (`rasterState.depthBias`) stays static in the
-pipeline. With the flag off the value is static in the pipeline and no `vkCmdSet*` is needed; a direct caller
-of `CreatePipelineFromPSODesc` that sets one of the flags owns the matching `vkCmdSet*` call before drawing,
-because enabling the dynamic state makes Vulkan ignore the static field
-(`VUID-vkCmdDraw-None-07834` / `VUID-vkCmdDraw-None-07835`). The pipeline key records the declared value even
-when the state is dynamic, so changing one declared value still creates a new pipeline; a callback override
-does not change the key.
+**Dynamic-state ownership.** `PSODesc::dynamicStates` is the declaration of which pipeline states the pipeline
+leaves dynamic. It defaults to `DynamicState::VIEWPORT` and `DynamicState::SCISSOR`, and both are required:
+the graph has no static viewport/scissor state and sets them at `BeginRendering` from the render area. The
+enum's `DynamicState` documentation records which states the graph owns and which the node callback owns:
+
+- **Graph-owned** (`VIEWPORT`, `SCISSOR`, `DEPTH_BIAS`, `BLEND_CONSTANTS`, `VERTEX_INPUT`): the graph sets the
+  declared value at `BeginRendering` (`vkCmdSetViewport`/`vkCmdSetScissor`, `vkCmdSetDepthBias`,
+  `vkCmdSetBlendConstants` or `vkCmdSetVertexInputEXT`), so a node that does nothing in its callback already
+  draws with its declaration. A node callback may override the value with the matching `vkCmdSet*` call before
+  its draws.
+- **Callback-owned** (`LINE_WIDTH`, `STENCIL_COMPARE_MASK`, `STENCIL_WRITE_MASK`, `STENCIL_REFERENCE`,
+  `CULL_MODE`, `FRONT_FACE`, `PRIMITIVE_TOPOLOGY`): the pipeline enables the state; the graph does not call the
+  matching `vkCmdSet*`, and the node callback must do so before its first draw. Declaring one of these without
+  setting it is a `vkCmdDraw` validation error.
+
+The M13a `rasterState.dynamicDepthBias` and `blendState.dynamicBlendConstants` flags remain as aliases that add
+`DEPTH_BIAS` and `BLEND_CONSTANTS` to the effective list; listing those states explicitly, or setting the flag,
+produces the same pipeline. The effective list is deduplicated and ordered by `DynamicState` (declaration order
+does not matter), and a duplicate declaration is rejected. `DynamicState::VERTEX_INPUT` requires the device's
+`vertexInputDynamicState` feature (`VK_EXT_vertex_input_dynamic_state`) and is rejected on a mesh pipeline; a
+mesh pipeline also rejects `PRIMITIVE_TOPOLOGY` (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07065` and
+`-07067`). The pipeline key records the effective list *and* the declared value of every dynamic field, so
+changing a declaration misses the cache even when the value is set at `BeginRendering`; a callback override does
+not change the key. A direct caller of `CreatePipelineFromPSODesc` owns the matching `vkCmdSet*` calls for
+every graph-owned dynamic state it declares, because enabling the dynamic state makes Vulkan ignore the static
+field (`VUID-vkCmdDraw-None-07834` / `VUID-vkCmdDraw-None-07835`).
+
+### Vertex input
+
+`PSODesc::vertexInputMode` selects how a vertex + fragment pipeline declares its vertex input:
+
+- `VertexInputMode::BUILTIN` (the default) uses `PSODesc::vertexType`: `VertexType::GENERIC` (position, normal
+  and tangent at stride 40) or `VertexType::UI` (ImGui's `ImDrawVert` at stride 20). `ToVertexLayout` maps those
+  two built-in layouts and throws for any other value.
+- `VertexInputMode::CUSTOM` uses the caller-supplied `PSODesc::vertexInput` (`VertexInputLayout`): a vector of
+  `VkVertexInputBindingDescription` bindings and a vector of `VkVertexInputAttributeDescription` attributes, with
+  their own strides, offsets, formats, locations, bindings and vertex/instance input rates. Every field is keyed,
+  so two different custom layouts never share a pipeline.
+- `VertexInputMode::NONE` is the explicit no-vertex-input mode for a vertex pipeline whose vertex shader reads
+  no attributes (a procedural/fullscreen draw). It produces a zero-binding, zero-attribute vertex input state.
+
+`BuildPSODescVulkanState` validates the resolved layout before pipeline creation and rejects a malformed
+declaration by name: a `CUSTOM` mode with no bindings or no attributes; a `BUILTIN`/`NONE` declaration that
+leaves `vertexInput` filled; a binding count or index above `maxVertexInputBindings`, an attribute count or
+location above `maxVertexInputAttributes`, a stride above `maxVertexInputBindingStride`, or an offset above
+`maxVertexInputAttributeOffset`; a zero stride; an input rate other than `VERTEX` or `INSTANCE`; duplicate
+binding numbers or attribute locations (`VUID-VkPipelineVertexInputStateCreateInfo-pVertexBindingDescriptions-00616`,
+`-pVertexAttributeDescriptions-00617`); an attribute referencing an undeclared binding (`-binding-00615`); an
+offset that is not inside its binding's stride; or `VK_FORMAT_UNDEFINED`. `vertexType` is enum-validated even
+when `CUSTOM` or `NONE` selects another layout. At `Build()` the graph additionally
+requires the number of `VERTEX_BUFFER` resource uses on a graphics node with shaders to equal the pipeline's
+vertex binding count (one use per binding; `NONE` and mesh pipelines declare none), and checks every attribute
+format for `VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT` on the device
+(`VUID-VkVertexInputAttributeDescription-format-00623`). The binding count is the node's declaration of the
+vertex buffers it draws from, so a mismatch is reported before any pipeline is created.
+
+A mesh pipeline has no vertex input stage. Its vertex-input fields are ignored and left out of the cache key;
+`VertexInputMode::CUSTOM` and a non-empty `PSODesc::vertexInput` are rejected by name, while `VertexInputMode::NONE`
+is an explicit way to state the no-vertex-input contract (the default `BUILTIN` is accepted and ignored for
+compatibility). A mesh node also rejects `VERTEX_BUFFER` and `INDEX_BUFFER` roles and the `VERTEX_INPUT` /
+`PRIMITIVE_TOPOLOGY` dynamic states, as described under *Shader stage layouts* and *Dynamic-state ownership*.
+
+<!-- example: vertex_input_dynamic.cpp -->
+```cpp
+#include <vulkan/vulkan.h>
+#include "RenderGraph/RenderGraphBuilder.h"
+
+// A node with a caller-supplied vertex layout and a configurable dynamic-state list. The graph sets the
+// declared vertex input and viewport/scissor at BeginRendering; CULL_MODE is callback-owned, so the node's
+// callback sets it before its draw. A real node declares one VERTEX_BUFFER use per binding.
+Muyo::RenderGraph::RenderGraphNodeCreateInfo CustomVertexInputNode()
+{
+    Muyo::RenderGraph::RenderGraphNodeCreateInfo node;
+    node.nodeName = "CustomVertexInput";
+    node.queueType = Muyo::RenderGraph::QueueType::GRAPHICS;
+    node.shaderNames = {"mesh.vert", "mesh.frag"};
+
+    node.psoDesc.vertexInputMode = Muyo::RenderGraph::VertexInputMode::CUSTOM;
+    node.psoDesc.vertexInput.bindings = {
+        VkVertexInputBindingDescription{.binding = 0, .stride = 16, .inputRate = VK_VERTEX_INPUT_RATE_VERTEX},
+        VkVertexInputBindingDescription{.binding = 1, .stride = 8, .inputRate = VK_VERTEX_INPUT_RATE_INSTANCE},
+    };
+    node.psoDesc.vertexInput.attributes = {
+        VkVertexInputAttributeDescription{.location = 0,
+                                         .binding = 0,
+                                         .format = VK_FORMAT_R32G32B32_SFLOAT,
+                                         .offset = 0},
+        VkVertexInputAttributeDescription{.location = 1,
+                                         .binding = 0,
+                                         .format = VK_FORMAT_R8G8B8A8_UNORM,
+                                         .offset = 12},
+        VkVertexInputAttributeDescription{.location = 2,
+                                         .binding = 1,
+                                         .format = VK_FORMAT_R32G32_SFLOAT,
+                                         .offset = 0},
+    };
+    node.psoDesc.dynamicStates.push_back(Muyo::RenderGraph::DynamicState::CULL_MODE);
+    node.execute = [](Muyo::RenderGraph::RenderGraphNodeContext& context)
+    { vkCmdSetCullMode(context.commandBuffer, VK_CULL_MODE_BACK_BIT); };
+    return node;
+}
+```
+
+The example is declaration-only. `CULL_MODE` is callback-owned, so the callback must set it before drawing;
+`VIEWPORT` and `SCISSOR` are always in the list and are set by the graph. Adding
+`DynamicState::VERTEX_INPUT` to `dynamicStates` instead makes `BeginRendering` call
+`vkCmdSetVertexInputEXT` from the same declaration (requires the extension described under
+[RenderDevice.md](RenderDevice.md), "Feature tiers"), and a callback may override the layout before its draws.
 
 ### Shader stage layouts
 
@@ -824,12 +929,15 @@ named `AddNode()` error. `ValidateNodeShape()` remains the device-free, pre-load
 or three graphics shader names, rejects ray-tracing shader names on graphics and compute nodes, and
 limits a ray-tracing node to `rtShaderNames`.
 
-A mesh pipeline has no vertex input or input assembly. `PSODesc::vertexType` and
-`PSODesc::inputAssembly` are ignored for it (and left out of its cache key); `CreatePipelineFromPSODesc`
-omits both create infos and `PipelineStateBuilder::Build` rejects a mesh pipeline that sets either.
-Dynamic viewport and scissor state are always enabled for a mesh pipeline, and the optional depth-bias and
-blend-constant states are legal for it too; a mesh pipeline enables only the dynamic state its declaration
-asks for.
+A mesh pipeline has no vertex input or input assembly. `PSODesc::vertexType`, `PSODesc::inputAssembly` and
+`PSODesc::vertexInput` are ignored for it (and left out of its cache key); `CreatePipelineFromPSODesc` omits
+both create infos and `PipelineStateBuilder::Build` rejects a mesh pipeline that sets either. `Build()` rejects
+`VertexInputMode::CUSTOM` and a non-empty `PSODesc::vertexInput` on a mesh pipeline by name, accepts
+`VertexInputMode::NONE` as an explicit no-vertex-input declaration, and keeps the default `BUILTIN` accepted
+and ignored for compatibility. Mesh pipelines still require `VIEWPORT` and `SCISSOR` in `dynamicStates`; the
+optional depth-bias and blend-constant states and callback-owned states are legal for them, while `VERTEX_INPUT`
+and `PRIMITIVE_TOPOLOGY` are rejected (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07065`/`-07067`). A
+mesh pipeline enables only the dynamic state its declaration asks for.
 
 Mesh stages require the `VK_EXT_mesh_shader` features. Requesting the extension in
 `VkRenderDevice::CreateDevice` enables `meshShader`; `taskShader` is optional and off by default (pass a
@@ -892,14 +1000,29 @@ These input rules follow from values Vulkan does not accept as-is:
   their stencil operations, compare operation, `compareMask`, `writeMask` and `reference`. The
   stencil operations are validated when converted; a value that is not a `VkStencilOp` enumerator
   throws `std::invalid_argument`.
+- `vertexInputMode` selects `BUILTIN` (the `vertexType` table), `CUSTOM` (the caller-supplied
+  `vertexInput` bindings and attributes) or `NONE` (explicit zero-binding, zero-attribute input). A
+  `CUSTOM` declaration needs at least one binding and one attribute; `BUILTIN` and `NONE` need an empty
+  `vertexInput`. Bindings and attributes must have distinct binding numbers/locations, every attribute must
+  reference a declared binding, strides must be non-zero and within `maxVertexInputBindingStride`, offsets
+  must be within `maxVertexInputAttributeOffset` and below their binding's stride, input rates must be
+  `VERTEX` or `INSTANCE`, and formats must be defined; limits default to the Vulkan minimum limits and the
+  graph fills them from the physical device. `Build()` also requires one `VERTEX_BUFFER` use per binding and
+  checks each attribute format for `VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT`. See *Vertex input*.
+- `dynamicStates` must contain `VIEWPORT` and `SCISSOR`, must not repeat a state, and is canonicalised by
+  `DynamicState` order for the pipeline and the key. `VERTEX_INPUT` requires the device's
+  `vertexInputDynamicState` feature, and a mesh pipeline rejects `VERTEX_INPUT` and `PRIMITIVE_TOPOLOGY`.
+  The M13a `dynamicDepthBias` and `dynamicBlendConstants` flags add `DEPTH_BIAS` and `BLEND_CONSTANTS` to the
+  effective list. See *Dynamic-state ownership*.
 - `rasterState.depthClamp`, `rasterState.fillMode = FillMode::WIREFRAME`,
   `multisampleState.sampleShadingEnable`, `blendState.independentBlendEnable`,
-  `blendState.logicOpEnable`, a `SRC1_*` blend factor and a non-zero `rasterState.depthBiasClamp` require the
-  optional device features `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`,
-  `logicOp`, `dualSrcBlend` and `depthBiasClamp`. `VkRenderDevice::CreateDevice` enables each that the
-  physical device reports and exposes it through its `Is*Enabled()` queries; on a device that did not
-  enable one, `Build()` rejects a graphics node with shaders that declares it, naming the node, field and
-  missing feature.
+  `blendState.logicOpEnable`, a `SRC1_*` blend factor, a non-zero `rasterState.depthBiasClamp` and the
+  `VERTEX_INPUT` dynamic state require the optional device features `depthClamp`, `fillModeNonSolid`,
+  `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend`, `depthBiasClamp` and
+  `vertexInputDynamicState` respectively. `VkRenderDevice::CreateDevice` enables each that the physical device
+  reports (the extension-gated `vertexInputDynamicState` only when `VK_EXT_vertex_input_dynamic_state` is
+  requested) and exposes it through its `Is*Enabled()` queries; on a device that did not enable one, `Build()`
+  rejects a graphics node with shaders that declares it, naming the node, field and missing feature.
 - A mesh stage layout requires `VK_EXT_mesh_shader`'s `meshShader`, and a task stage also requires
   `taskShader`. Requesting the extension enables `meshShader` with `taskShader` off by default. On a
   device that did not enable the required feature, `Build()` (through `CreatePipelineFromPSODesc` and the
@@ -1109,12 +1232,15 @@ colour device case samples the resolved target from the dedicated compute queue 
 the shader SPIR-V content, the attachment formats, the specialization values and the queue type — as a
 byte string, not a hash of a subset. The stage layout is part of the key so a missed stage cannot reuse a
 pipeline built for a different one; a mesh pipeline leaves its unused vertex input and input assembly
-fields out of the key, because it neither applies nor keys them. The blend state (every per-attachment
-factor, operation and write mask, the constants, logic-op enable/op, `independentBlendEnable` and
-`dynamicBlendConstants`) and the depth-bias enable, float constant, clamp, slope and `dynamicDepthBias`
-are all keyed, including a declared value whose state the declaration makes dynamic; an attachment entry at
-or beyond `attachmentCount` is not. Two declarations that differ in anything the driver reads therefore
-get different pipelines; nothing descriptor- or layout-related is in the key,
+fields out of the key, because it neither applies nor keys them. A vertex pipeline keys its vertex-input
+mode, `vertexType`, every caller-supplied binding and attribute field, and the canonical effective
+dynamic-state list (the declared `dynamicStates` plus the M13a `dynamicDepthBias`/`dynamicBlendConstants`
+flags, deduplicated and ordered by `DynamicState`); a mesh pipeline still keys its dynamic-state list. The
+blend state (every per-attachment factor, operation and write mask, the constants, logic-op enable/op and
+`independentBlendEnable`), the depth-bias enable, float constant, clamp and slope, and the declared values of
+every graph-owned dynamic field are all keyed, including a declared value whose state the declaration makes
+dynamic; an attachment entry at or beyond `attachmentCount` is not. Two declarations that differ in anything
+the driver reads therefore get different pipelines; nothing descriptor- or layout-related is in the key,
 because the heap path passes `layout = VK_NULL_HANDLE` and binds no sets. Ray-tracing pipelines are
 cached the same way (#253). What stays per node is their shader binding table: the graph retains it,
 leaves it untouched when the shader group handles are unchanged, and drains an in-flight execution
@@ -1811,7 +1937,9 @@ shader declares an acceleration-structure type (M5, #399). `ImportResource()` va
 structure at the import line, and `Build()` and `Execute()` re-validate every imported AS (present
 handle, backing buffer, backing-buffer usage bits, 256-byte-aligned device address and the identity
 captured at import). `Build()` also checks the stage layout against `PSODescFeatureSupport` while
-converting the pipeline state - including the blend, logic-op and depth-bias declarations M13a added - and
+converting the pipeline state - including the blend, logic-op, depth-bias, vertex-input and dynamic-state
+declarations M13a and M13b added; the vertex-input declaration and its `VERTEX_BUFFER` use count and attribute
+format features are checked here too - and
 validates the graph's MSAA declarations: rendered attachments must share one sample count, a graphics
 pipeline's `sampleCount` must match them, a resolve pairing must be compatible, and the device must support
 every declared/attachment/resolve format/sample-count pair.
@@ -1872,6 +2000,23 @@ every declared/attachment/resolve format/sample-count pair.
 | `` ImportResource('R'): the handle was imported as ... and cannot be re-pointed to ... `` | import kind | An acceleration-structure import must stay kind `ACCELERATION_STRUCTURE`; import a different resource under a new handle rather than re-pointing an AS handle to a buffer or image. |
 | `` Node 'N' writes imported acceleration structure 'R' while in-flight execution in slot S is still using the same structure `` / `` Node 'N' reads ... `` | in-flight AS | Double-buffer the structure with two imports (one per in-flight execution), or construct the builder with `inFlightCount = 1`; do not rebuild or overwrite a structure another in-flight execution still reads or writes. Read-only sharing is allowed. |
 | `` Node 'N' is a mesh pipeline and declares resource 'R' as VERTEX_BUFFER `` / `` INDEX_BUFFER `` | stage layout | A mesh pipeline has no vertex input stage; read geometry through `STORAGE_BUFFER` (or buffer device addresses) and remove the vertex/index buffer use. |
+| `` Node 'N' sets PSODesc::vertexInputMode = CUSTOM on a mesh pipeline `` / `` Node 'N' sets PSODesc::vertexInput bindings/attributes on a mesh pipeline `` | mesh pipeline | A mesh pipeline has no vertex input stage; remove `vertexInput` and either leave the default `VertexInputMode::BUILTIN` (ignored for a mesh pipeline) or set `VertexInputMode::NONE`. |
+| `` Node 'N' lists DynamicState::VERTEX_INPUT ... for a mesh pipeline `` / `` ... DynamicState::PRIMITIVE_TOPOLOGY ... for a mesh pipeline `` | mesh pipeline | Vulkan forbids those dynamic states on a mesh pipeline (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07067`/`-07065`); mesh geometry comes from the mesh stage, so remove the state from `dynamicStates`. |
+| `` Node 'N' declares K VERTEX_BUFFER use(s), but its vertex input has B binding(s) `` | vertex input | Declare one `VERTEX_BUFFER` resource use per vertex input binding so barriers and the pipeline declaration agree; a `VertexInputMode::NONE` or mesh pipeline declares none. |
+| `` Node 'N' declares vertex attribute location L with format value F, for which this device does not report VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT `` | vertex input | Use a format the device supports as a vertex buffer format (`vkGetPhysicalDeviceFormatProperties(...).bufferFeatures`; `VUID-VkVertexInputAttributeDescription-format-00623`). |
+| `` Node 'N' sets PSODesc::vertexInput ... with no vertex bindings `` / `` ... with no vertex attributes `` | vertex input | A `CUSTOM` layout needs at least one binding and one attribute; use `VertexInputMode::NONE` for a pipeline with no vertex input. |
+| `` Node 'N' sets PSODesc::vertexInput but PSODesc::vertexInputMode is BUILTIN `` / `` ... is NONE `` | vertex input | Set `vertexInputMode = CUSTOM` to use a caller-supplied layout, or clear `vertexInput`; `BUILTIN` and `NONE` must leave it empty. |
+| `` Node 'N' declares B vertex binding(s) in PSODesc::vertexInput, above this device's maxVertexInputBindings `` / `` ... A vertex attribute(s) ... above maxVertexInputAttributes `` | vertex input | Keep the layout within the device limits (`VkPhysicalDeviceLimits::maxVertexInputBindings`/`maxVertexInputAttributes`); the defaults when calling `BuildPSODescVulkanState` are the Vulkan minimum limits. |
+| `` Node 'N' sets PSODesc::vertexInput.bindings[I].binding = B, which is not below maxVertexInputBindings `` / `` ... duplicates PSODesc::vertexInput.bindings[J] `` | vertex input | Give every binding a distinct number below `maxVertexInputBindings` (`VUID-VkVertexInputBindingDescription-binding-00618`, `VUID-VkPipelineVertexInputStateCreateInfo-pVertexBindingDescriptions-00616`). |
+| `` Node 'N' sets PSODesc::vertexInput.bindings[I].stride = 0 `` / `` ... above this device's maxVertexInputBindingStride `` / `` ... inputRate = R `` | vertex input | Use a non-zero stride within `maxVertexInputBindingStride` and an input rate of `VK_VERTEX_INPUT_RATE_VERTEX` or `VK_VERTEX_INPUT_RATE_INSTANCE` (`VUID-VkVertexInputBindingDescription-stride-00619`). |
+| `` Node 'N' sets PSODesc::vertexInput.attributes[I].location = L, which is not below maxVertexInputAttributes `` / `` ... duplicates PSODesc::vertexInput.attributes[J] `` | vertex input | Give every attribute a distinct location below `maxVertexInputAttributes` (`VUID-VkVertexInputAttributeDescription-location-00620`, `VUID-VkPipelineVertexInputStateCreateInfo-pVertexAttributeDescriptions-00617`). |
+| `` Node 'N' sets PSODesc::vertexInput.attributes[I].binding = B, but no PSODesc::vertexInput.bindings entry declares that binding `` | vertex input | Bind each attribute to a declared binding (`VUID-VkPipelineVertexInputStateCreateInfo-binding-00615`). |
+| `` Node 'N' sets PSODesc::vertexInput.attributes[I].format = VK_FORMAT_UNDEFINED `` | vertex input | Set a defined vertex attribute format. |
+| `` Node 'N' sets PSODesc::vertexInput.attributes[I].offset = O, above this device's maxVertexInputAttributeOffset `` / `` ... which is not below the stride (S) of binding B `` | vertex input | Keep the offset within `maxVertexInputAttributeOffset` and inside the binding's stride (`VUID-VkVertexInputAttributeDescription-offset-00622`). |
+| `` Node 'N' omits DynamicState::VIEWPORT `` / `` Node 'N' omits DynamicState::SCISSOR `` | dynamic state | Keep `VIEWPORT` and `SCISSOR` in the list: the graph has no static viewport/scissor state and sets both at `BeginRendering`. |
+| `` Node 'N' lists DynamicState::S more than once in PSODesc::dynamicStates `` | dynamic state | List each dynamic state once; the effective list is deduplicated for the pipeline (`VUID-VkPipelineDynamicStateCreateInfo-pDynamicStates-01442`). |
+| `` Node 'N' lists DynamicState::VERTEX_INPUT in PSODesc::dynamicStates, which requires VK_EXT_vertex_input_dynamic_state's vertexInputDynamicState feature `` | device feature | Request `VK_EXT_vertex_input_dynamic_state` when creating the device, or remove `VERTEX_INPUT` from `dynamicStates` and use a static vertex input layout. |
+| `VertexInputMode value K is not one of its enumerators` / `DynamicState value K is not one of its enumerators` | vertex input / dynamic state | Use a declared enumerator value; the graph rejects an out-of-range value before pipeline creation. |
 | `CreatePipelineFromPSODesc expects one shader module per stage` | stage layout | Pass one module per entry in `shaderStages`, or leave `shaderStages` empty for the two-module vertex + fragment call. |
 | `PipelineStateBuilder::setShaderStages expects one shader module per stage` | stage layout | Pair each module with a stage bit; sizes must match. |
 | `PipelineStateBuilder::Build: a pipeline with a mesh shader stage has no vertex input or input assembly` | mesh pipeline | Omit `setVertexInput`/`setVertextInfo` and `setAssembly` for a mesh pipeline. |

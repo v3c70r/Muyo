@@ -45,6 +45,7 @@ struct DeviceHeapCapabilities
     bool bStorageBufferArrayNonUniformIndexing = false;  ///< The Vulkan 1.2 feature GLSL heap arrays need.
     bool bMeshShaderSupported = false;                   ///< `VK_EXT_mesh_shader` with `meshShader` is present.
     bool bTaskShaderSupported = false;                   ///< `VK_EXT_mesh_shader` with `taskShader` is present.
+    bool bVertexInputDynamicStateSupported = false;      ///< `VK_EXT_vertex_input_dynamic_state` with its feature.
     bool bAccelerationStructureSupported = false;        ///< `VK_KHR_acceleration_structure` with its feature.
     bool bRayQuerySupported = false;                     ///< Ray query and its acceleration-structure dependencies.
     bool bRayTracingPipelineSupported = false;           ///< RT pipeline and its acceleration-structure dependencies.
@@ -92,6 +93,15 @@ inline DeviceHeapCapabilities QueryDeviceHeapCapabilities(VkPhysicalDevice physi
         vkGetPhysicalDeviceFeatures2(physicalDevice, &meshQuery);
         capabilities.bMeshShaderSupported = meshFeatures.meshShader == VK_TRUE;
         capabilities.bTaskShaderSupported = meshFeatures.taskShader == VK_TRUE;
+    }
+    if (HasDeviceExtension(extensions, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME))
+    {
+        VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT vertexInputFeatures{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
+        VkPhysicalDeviceFeatures2 vertexInputQuery{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        vertexInputQuery.pNext = &vertexInputFeatures;
+        vkGetPhysicalDeviceFeatures2(physicalDevice, &vertexInputQuery);
+        capabilities.bVertexInputDynamicStateSupported = vertexInputFeatures.vertexInputDynamicState == VK_TRUE;
     }
     // Ray-query, RT-pipeline and acceleration-structure support are queried at runtime in every build
     // configuration; the build flag only decides whether the older fixtures ask for the RT pipeline. A
@@ -282,10 +292,11 @@ inline void LogTestDevice(VkRenderDevice& device)
 /// device verifies.
 struct HeapDeviceFeatureRequest
 {
-    bool bMeshShader = true;           ///< Request `VK_EXT_mesh_shader` when supported.
-    bool bTaskShader = false;          ///< Also request `taskShader` when supported and mesh is requested.
-    bool bRayQuery = false;            ///< Request `VK_KHR_ray_query` (with AS + deferred host operations).
-    bool bRayTracingPipeline = false;  ///< Request `VK_KHR_ray_tracing_pipeline` (with AS + deferred host ops).
+    bool bMeshShader = true;               ///< Request `VK_EXT_mesh_shader` when supported.
+    bool bTaskShader = false;              ///< Also request `taskShader` when supported and mesh is requested.
+    bool bVertexInputDynamicState = true;  ///< Request `VK_EXT_vertex_input_dynamic_state` when supported.
+    bool bRayQuery = false;                ///< Request `VK_KHR_ray_query` (with AS + deferred host operations).
+    bool bRayTracingPipeline = false;      ///< Request `VK_KHR_ray_tracing_pipeline` (with AS + deferred host ops).
 };
 
 /// The feature request the historical two-boolean constructor means: RT pipeline only in an RT build.
@@ -343,6 +354,10 @@ public:
             if (request.bTaskShader && capabilities.bTaskShaderSupported) meshShaderFeatures.taskShader = VK_TRUE;
             deviceFeatures.push_back(&meshShaderFeatures);
         }
+        if (request.bVertexInputDynamicState && capabilities.bVertexInputDynamicStateSupported)
+        {
+            deviceExtensions.push_back(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
+        }
         VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructureFeatures{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
         VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
@@ -399,6 +414,18 @@ public:
         }
         REQUIRE(device.IsDescriptorHeapEnabled());
         REQUIRE(device.IsShaderUntypedPointersEnabled());
+    }
+
+    /// Skip the case loudly unless this device enabled `VK_EXT_vertex_input_dynamic_state`.
+    void RequireVertexInputDynamicState() const
+    {
+        RequireHeap();
+        if (!capabilities.bVertexInputDynamicStateSupported)
+        {
+            SkipHeapCase("VK_EXT_vertex_input_dynamic_state with vertexInputDynamicState is unsupported on " +
+                         std::string(properties.deviceName) + "; the dynamic vertex-input case did not run");
+        }
+        REQUIRE(device.IsVertexInputDynamicStateEnabled());
     }
 
     /// Skip the case loudly unless this device enabled mesh shading, and optionally the task stage.
@@ -469,24 +496,28 @@ private:
             bool bHeapEnabled = false;
             bool bMeshEnabled = false;
             bool bTaskEnabled = false;
+            bool bVertexInputDynamicStateEnabled = false;
             bool bRayQueryEnabled = false;
             bool bRayTracingPipelineEnabled = false;
             bool bAccelerationStructureEnabled = false;
         };
         static LastDeviceLog lastLog;
-        const bool bSameCapabilities = lastLog.bLogged && lastLog.deviceName == properties.deviceName &&
-                                       lastLog.bHeapEnabled == device.IsDescriptorHeapEnabled() &&
-                                       lastLog.bMeshEnabled == device.IsMeshShaderEnabled() &&
-                                       lastLog.bTaskEnabled == device.IsTaskShaderEnabled() &&
-                                       lastLog.bRayQueryEnabled == device.IsRayQueryEnabled() &&
-                                       lastLog.bRayTracingPipelineEnabled == device.IsRayTracingPipelineEnabled() &&
-                                       lastLog.bAccelerationStructureEnabled == device.IsAccelerationStructureEnabled();
+        const bool bSameCapabilities =
+            lastLog.bLogged && lastLog.deviceName == properties.deviceName &&
+            lastLog.bHeapEnabled == device.IsDescriptorHeapEnabled() &&
+            lastLog.bMeshEnabled == device.IsMeshShaderEnabled() &&
+            lastLog.bTaskEnabled == device.IsTaskShaderEnabled() &&
+            lastLog.bVertexInputDynamicStateEnabled == device.IsVertexInputDynamicStateEnabled() &&
+            lastLog.bRayQueryEnabled == device.IsRayQueryEnabled() &&
+            lastLog.bRayTracingPipelineEnabled == device.IsRayTracingPipelineEnabled() &&
+            lastLog.bAccelerationStructureEnabled == device.IsAccelerationStructureEnabled();
         if (bSameCapabilities) return;
         lastLog = LastDeviceLog{.bLogged = true,
                                 .deviceName = properties.deviceName,
                                 .bHeapEnabled = device.IsDescriptorHeapEnabled(),
                                 .bMeshEnabled = device.IsMeshShaderEnabled(),
                                 .bTaskEnabled = device.IsTaskShaderEnabled(),
+                                .bVertexInputDynamicStateEnabled = device.IsVertexInputDynamicStateEnabled(),
                                 .bRayQueryEnabled = device.IsRayQueryEnabled(),
                                 .bRayTracingPipelineEnabled = device.IsRayTracingPipelineEnabled(),
                                 .bAccelerationStructureEnabled = device.IsAccelerationStructureEnabled()};
@@ -510,6 +541,9 @@ private:
                   << " (" << (device.IsMeshShaderEnabled() ? "enabled" : "not enabled")
                   << "), taskShader=" << (capabilities.bTaskShaderSupported ? "supported" : "unsupported") << " ("
                   << (device.IsTaskShaderEnabled() ? "enabled" : "not enabled") << ")";
+        std::cerr << ", vertexInputDynamicState="
+                  << (capabilities.bVertexInputDynamicStateSupported ? "supported" : "unsupported") << " ("
+                  << (device.IsVertexInputDynamicStateEnabled() ? "enabled" : "not enabled") << ")";
         if (device.IsMeshShaderSupported())
         {
             std::cerr << ", maxMeshOutputVertices=" << device.GetMeshShaderProperties().maxMeshOutputVertices

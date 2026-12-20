@@ -176,9 +176,10 @@ TEST_CASE("PSODesc: a value outside an enum throws instead of being undefined be
 TEST_CASE("PSODesc: every vertex type maps to its documented input layout", "[PSODesc]")
 {
     const VertexInputLayout generic = ToVertexLayout(VertexType::GENERIC);
-    CHECK(generic.binding.binding == 0);
-    CHECK(generic.binding.stride == sizeof(GenericVertex));
-    CHECK(generic.binding.inputRate == VK_VERTEX_INPUT_RATE_VERTEX);
+    REQUIRE(generic.bindings.size() == 1);
+    CHECK(generic.bindings[0].binding == 0);
+    CHECK(generic.bindings[0].stride == sizeof(GenericVertex));
+    CHECK(generic.bindings[0].inputRate == VK_VERTEX_INPUT_RATE_VERTEX);
     REQUIRE(generic.attributes.size() == 3);
     CHECK(generic.attributes[0].location == 0);
     CHECK(generic.attributes[0].binding == 0);
@@ -192,9 +193,10 @@ TEST_CASE("PSODesc: every vertex type maps to its documented input layout", "[PS
     CHECK(generic.attributes[2].offset == offsetof(GenericVertex, textureCoord));
 
     const VertexInputLayout ui = ToVertexLayout(VertexType::UI);
-    CHECK(ui.binding.binding == 0);
-    CHECK(ui.binding.stride == sizeof(UiVertex));
-    CHECK(ui.binding.inputRate == VK_VERTEX_INPUT_RATE_VERTEX);
+    REQUIRE(ui.bindings.size() == 1);
+    CHECK(ui.bindings[0].binding == 0);
+    CHECK(ui.bindings[0].stride == sizeof(UiVertex));
+    CHECK(ui.bindings[0].inputRate == VK_VERTEX_INPUT_RATE_VERTEX);
     REQUIRE(ui.attributes.size() == 3);
     CHECK(ui.attributes[0].location == 0);
     CHECK(ui.attributes[0].format == VK_FORMAT_R32G32_SFLOAT);
@@ -208,7 +210,7 @@ TEST_CASE("PSODesc: every vertex type maps to its documented input layout", "[PS
 
     // The two layouts must be different, or the table could be returning one of them for both enumerators and every
     // check above would still pass for whichever it returned first.
-    CHECK(generic.binding.stride != ui.binding.stride);
+    CHECK(generic.bindings[0].stride != ui.bindings[0].stride);
 }
 
 TEST_CASE("PSODesc: a vertex type outside the enum throws rather than building an empty layout", "[PSODesc]")
@@ -276,9 +278,10 @@ TEST_CASE("PSODesc: the default descriptor converts to the documented Vulkan def
     BuildPSODescVulkanState(desc, {}, state);
 
     CHECK(state.vertexInput.vertexBindingDescriptionCount == 1);
-    CHECK(state.vertexInput.pVertexBindingDescriptions == &state.vertexInputLayout.binding);
+    CHECK(state.vertexInput.pVertexBindingDescriptions == state.vertexInputLayout.bindings.data());
     CHECK(state.vertexInput.vertexAttributeDescriptionCount == 3);
     CHECK(state.vertexInput.pVertexAttributeDescriptions == state.vertexInputLayout.attributes.data());
+    CHECK(state.dynamicStates == std::vector<VkDynamicState>{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR});
     CHECK(state.inputAssembly.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
     CHECK(state.inputAssembly.primitiveRestartEnable == VK_FALSE);
     CHECK(state.rasterization.cullMode == VK_CULL_MODE_BACK_BIT);
@@ -720,4 +723,451 @@ TEST_CASE("PSODesc: CreatePipelineFromPSODesc rejects a disabled optional featur
     clamp.rasterState.depthBiasClamp = 0.5F;
     CHECK_THROWS_WITH(CreatePipelineFromPSODesc(clamp, VK_NULL_HANDLE, twoModules, renderingInfo),
                       Catch::Matchers::ContainsSubstring("depthBiasClamp"));
+}
+
+namespace
+{
+/// A valid custom layout with two bindings and three attributes: position (vec2, float), colour
+/// (vec4, half) interleaved in binding 0, and an RGBA8 attribute in binding 1.
+PSODesc CustomVertexInputPSODesc()
+{
+    PSODesc desc{};
+    desc.vertexInputMode = VertexInputMode::CUSTOM;
+    desc.vertexInput.bindings = {
+        VkVertexInputBindingDescription{.binding = 0, .stride = 16, .inputRate = VK_VERTEX_INPUT_RATE_VERTEX},
+        VkVertexInputBindingDescription{.binding = 1, .stride = 4, .inputRate = VK_VERTEX_INPUT_RATE_INSTANCE},
+    };
+    desc.vertexInput.attributes = {
+        VkVertexInputAttributeDescription{.location = 0, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = 0},
+        VkVertexInputAttributeDescription{
+            .location = 1, .binding = 0, .format = VK_FORMAT_R16G16B16A16_SFLOAT, .offset = 8},
+        VkVertexInputAttributeDescription{.location = 2, .binding = 1, .format = VK_FORMAT_R8G8B8A8_UNORM, .offset = 0},
+    };
+    return desc;
+}
+
+constexpr std::array<VkShaderStageFlagBits, 2> kMeshStages{VK_SHADER_STAGE_MESH_BIT_EXT, VK_SHADER_STAGE_FRAGMENT_BIT};
+}  // namespace
+
+TEST_CASE("PSODesc: vertex input modes resolve built-in, custom and no-vertex-input layouts", "[PSODesc]")
+{
+    {
+        // The BUILTIN default still resolves GENERIC (one binding, three attributes) and maps UI's table.
+        PSODesc desc{};
+        PSODescVulkanState state{};
+        BuildPSODescVulkanState(desc, {}, state);
+        CHECK(state.vertexInput.vertexBindingDescriptionCount == 1);
+        CHECK(state.vertexInput.vertexAttributeDescriptionCount == 3);
+        const VertexInputLayout generic = ToVertexLayout(VertexType::GENERIC);
+        REQUIRE(state.vertexInputLayout.bindings.size() == 1);
+        CHECK(state.vertexInputLayout.bindings[0].stride == generic.bindings[0].stride);
+        REQUIRE(state.vertexInputLayout.attributes.size() == 3);
+        CHECK(state.vertexInputLayout.attributes[0].format == generic.attributes[0].format);
+        CHECK(state.vertexInputLayout.attributes[2].offset == generic.attributes[2].offset);
+
+        desc.vertexType = VertexType::UI;
+        BuildPSODescVulkanState(desc, {}, state);
+        const VertexInputLayout ui = ToVertexLayout(VertexType::UI);
+        REQUIRE(state.vertexInputLayout.bindings.size() == 1);
+        CHECK(state.vertexInputLayout.bindings[0].stride == ui.bindings[0].stride);
+        REQUIRE(state.vertexInputLayout.attributes.size() == 3);
+        CHECK(state.vertexInputLayout.attributes[0].format == ui.attributes[0].format);
+        CHECK(state.vertexInputLayout.attributes[2].offset == ui.attributes[2].offset);
+    }
+    {
+        // NONE is an explicit zero-binding, zero-attribute declaration, not a zero-filled create info.
+        PSODesc desc{};
+        desc.vertexInputMode = VertexInputMode::NONE;
+        PSODescVulkanState state{};
+        CHECK_NOTHROW(BuildPSODescVulkanState(desc, "NoneNode", state));
+        CHECK(state.vertexInput.sType == VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
+        CHECK(state.vertexInput.vertexBindingDescriptionCount == 0);
+        CHECK(state.vertexInput.pVertexBindingDescriptions == nullptr);
+        CHECK(state.vertexInput.vertexAttributeDescriptionCount == 0);
+        CHECK(state.vertexInput.pVertexAttributeDescriptions == nullptr);
+        CHECK(state.vertexInputLayout.bindings.empty());
+        CHECK(state.vertexInputLayout.attributes.empty());
+    }
+    {
+        // CUSTOM carries every caller-supplied binding and attribute field to Vulkan.
+        const PSODesc desc = CustomVertexInputPSODesc();
+        PSODescVulkanState state{};
+        CHECK_NOTHROW(BuildPSODescVulkanState(desc, "CustomNode", state));
+        REQUIRE(state.vertexInputLayout.bindings.size() == 2);
+        REQUIRE(state.vertexInputLayout.attributes.size() == 3);
+        CHECK(state.vertexInput.vertexBindingDescriptionCount == 2);
+        CHECK(state.vertexInput.pVertexBindingDescriptions == state.vertexInputLayout.bindings.data());
+        CHECK(state.vertexInput.vertexAttributeDescriptionCount == 3);
+        CHECK(state.vertexInput.pVertexAttributeDescriptions == state.vertexInputLayout.attributes.data());
+        CHECK(state.vertexInputLayout.bindings[0].binding == 0);
+        CHECK(state.vertexInputLayout.bindings[0].stride == 16);
+        CHECK(state.vertexInputLayout.bindings[0].inputRate == VK_VERTEX_INPUT_RATE_VERTEX);
+        CHECK(state.vertexInputLayout.bindings[1].binding == 1);
+        CHECK(state.vertexInputLayout.bindings[1].stride == 4);
+        CHECK(state.vertexInputLayout.bindings[1].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE);
+        CHECK(state.vertexInputLayout.attributes[0].location == 0);
+        CHECK(state.vertexInputLayout.attributes[0].format == VK_FORMAT_R32G32_SFLOAT);
+        CHECK(state.vertexInputLayout.attributes[0].offset == 0);
+        CHECK(state.vertexInputLayout.attributes[1].location == 1);
+        CHECK(state.vertexInputLayout.attributes[1].format == VK_FORMAT_R16G16B16A16_SFLOAT);
+        CHECK(state.vertexInputLayout.attributes[1].offset == 8);
+        CHECK(state.vertexInputLayout.attributes[2].location == 2);
+        CHECK(state.vertexInputLayout.attributes[2].binding == 1);
+        CHECK(state.vertexInputLayout.attributes[2].format == VK_FORMAT_R8G8B8A8_UNORM);
+        CHECK(state.vertexInputLayout.attributes[2].offset == 0);
+    }
+}
+
+TEST_CASE("PSODesc: vertex input validation rejects malformed declarations by name", "[PSODesc]")
+{
+    PSODescVulkanState state{};
+
+    // Invalid enum value and contradictory mode/field combinations.
+    PSODesc badMode{};
+    badMode.vertexInputMode = OutOfRangeEnum<VertexInputMode>(200);
+    CHECK_THROWS_AS(BuildPSODescVulkanState(badMode, "BadMode", state), std::invalid_argument);
+    CHECK_THROWS_WITH(
+        BuildPSODescVulkanState(badMode, "BadMode", state),
+        Catch::Matchers::ContainsSubstring("BadMode") && Catch::Matchers::ContainsSubstring("VertexInputMode"));
+
+    // The built-in type is still enum-validated when CUSTOM or NONE selects another layout.
+    PSODesc customBadType = CustomVertexInputPSODesc();
+    customBadType.vertexType = VertexType::COUNT;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(customBadType, "CustomBadType", state), std::invalid_argument);
+    CHECK_THROWS_WITH(
+        BuildPSODescVulkanState(customBadType, "CustomBadType", state),
+        Catch::Matchers::ContainsSubstring("CustomBadType") && Catch::Matchers::ContainsSubstring("VertexType"));
+
+    PSODesc noneBadType{};
+    noneBadType.vertexInputMode = VertexInputMode::NONE;
+    noneBadType.vertexType = VertexType::COUNT;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(noneBadType, "NoneBadType", state), std::invalid_argument);
+
+    PSODesc builtinWithData = CustomVertexInputPSODesc();
+    builtinWithData.vertexInputMode = VertexInputMode::BUILTIN;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(builtinWithData, "BuiltinData", state), std::runtime_error);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(builtinWithData, "BuiltinData", state),
+                      Catch::Matchers::ContainsSubstring("BuiltinData") &&
+                          Catch::Matchers::ContainsSubstring("BUILTIN") &&
+                          Catch::Matchers::ContainsSubstring("vertexInputMode = CUSTOM"));
+
+    PSODesc noneWithData = CustomVertexInputPSODesc();
+    noneWithData.vertexInputMode = VertexInputMode::NONE;
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(noneWithData, "NoneData", state),
+                      Catch::Matchers::ContainsSubstring("NoneData") &&
+                          Catch::Matchers::ContainsSubstring("vertexInputMode is NONE"));
+
+    PSODesc emptyCustom{};
+    emptyCustom.vertexInputMode = VertexInputMode::CUSTOM;
+    CHECK_THROWS_WITH(
+        BuildPSODescVulkanState(emptyCustom, "NoBindings", state),
+        Catch::Matchers::ContainsSubstring("NoBindings") && Catch::Matchers::ContainsSubstring("no vertex bindings"));
+
+    emptyCustom.vertexInput.bindings = CustomVertexInputPSODesc().vertexInput.bindings;
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(emptyCustom, "NoAttributes", state),
+                      Catch::Matchers::ContainsSubstring("NoAttributes") &&
+                          Catch::Matchers::ContainsSubstring("no vertex attributes"));
+
+    // Binding rules: count/limit, duplicate binding, zero stride, stride limit and input rate.
+    PSODesc bindingLimit = CustomVertexInputPSODesc();
+    const PSODescFeatureSupport oneBinding{.maxVertexInputBindings = 1};
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(bindingLimit, "BindingLimit", state, oneBinding),
+                      Catch::Matchers::ContainsSubstring("BindingLimit") &&
+                          Catch::Matchers::ContainsSubstring("maxVertexInputBindings"));
+
+    PSODesc duplicateBinding = CustomVertexInputPSODesc();
+    duplicateBinding.vertexInput.bindings[1].binding = 0;
+    duplicateBinding.vertexInput.attributes[2].binding = 0;
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(duplicateBinding, "DupBinding", state),
+                      Catch::Matchers::ContainsSubstring("DupBinding") &&
+                          Catch::Matchers::ContainsSubstring("bindings[1]") &&
+                          Catch::Matchers::ContainsSubstring("00616"));
+
+    PSODesc zeroStride = CustomVertexInputPSODesc();
+    zeroStride.vertexInput.bindings[0].stride = 0;
+    CHECK_THROWS_WITH(
+        BuildPSODescVulkanState(zeroStride, "ZeroStride", state),
+        Catch::Matchers::ContainsSubstring("ZeroStride") && Catch::Matchers::ContainsSubstring("stride = 0"));
+
+    PSODesc strideLimit = CustomVertexInputPSODesc();
+    strideLimit.vertexInput.bindings[0].stride = 4096;
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(strideLimit, "StrideLimit", state,
+                                              PSODescFeatureSupport{.maxVertexInputBindingStride = 2048}),
+                      Catch::Matchers::ContainsSubstring("StrideLimit") &&
+                          Catch::Matchers::ContainsSubstring("maxVertexInputBindingStride"));
+
+    PSODesc badInputRate = CustomVertexInputPSODesc();
+    badInputRate.vertexInput.bindings[0].inputRate = OutOfRangeEnum<VkVertexInputRate>(99);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(badInputRate, "BadRate", state),
+                      Catch::Matchers::ContainsSubstring("BadRate") && Catch::Matchers::ContainsSubstring("inputRate"));
+
+    // Attribute rules: location limit/duplicate, undeclared binding, undefined format, offset limit and
+    // offset outside the declared stride.
+    PSODesc attrLimit = CustomVertexInputPSODesc();
+    attrLimit.vertexInput.attributes[0].location = 16;
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(attrLimit, "AttrLimit", state),
+                      Catch::Matchers::ContainsSubstring("AttrLimit") &&
+                          Catch::Matchers::ContainsSubstring("maxVertexInputAttributes"));
+
+    PSODesc duplicateLocation = CustomVertexInputPSODesc();
+    duplicateLocation.vertexInput.attributes[1].location = 0;
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(duplicateLocation, "DupLocation", state),
+                      Catch::Matchers::ContainsSubstring("DupLocation") &&
+                          Catch::Matchers::ContainsSubstring("attributes[1]") &&
+                          Catch::Matchers::ContainsSubstring("00617"));
+
+    PSODesc undeclaredBinding = CustomVertexInputPSODesc();
+    undeclaredBinding.vertexInput.attributes[0].binding = 7;
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(undeclaredBinding, "UndeclaredBinding", state),
+                      Catch::Matchers::ContainsSubstring("UndeclaredBinding") &&
+                          Catch::Matchers::ContainsSubstring("binding = 7") &&
+                          Catch::Matchers::ContainsSubstring("00615"));
+
+    PSODesc undefinedFormat = CustomVertexInputPSODesc();
+    undefinedFormat.vertexInput.attributes[0].format = VK_FORMAT_UNDEFINED;
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(undefinedFormat, "UndefinedFormat", state),
+                      Catch::Matchers::ContainsSubstring("UndefinedFormat") &&
+                          Catch::Matchers::ContainsSubstring("VK_FORMAT_UNDEFINED"));
+
+    PSODesc offsetLimit = CustomVertexInputPSODesc();
+    offsetLimit.vertexInput.attributes[0].offset = 2048;
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(offsetLimit, "OffsetLimit", state),
+                      Catch::Matchers::ContainsSubstring("OffsetLimit") &&
+                          Catch::Matchers::ContainsSubstring("maxVertexInputAttributeOffset"));
+
+    PSODesc offsetPastStride = CustomVertexInputPSODesc();
+    offsetPastStride.vertexInput.attributes[0].offset = 16;
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(offsetPastStride, "OffsetPastStride", state),
+                      Catch::Matchers::ContainsSubstring("OffsetPastStride") &&
+                          Catch::Matchers::ContainsSubstring("offset = 16") &&
+                          Catch::Matchers::ContainsSubstring("stride (16)"));
+
+    PSODesc attributeCountLimit = CustomVertexInputPSODesc();
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(attributeCountLimit, "AttrCount", state,
+                                              PSODescFeatureSupport{.maxVertexInputAttributes = 2}),
+                      Catch::Matchers::ContainsSubstring("AttrCount") &&
+                          Catch::Matchers::ContainsSubstring("maxVertexInputAttributes"));
+
+    // The valid declaration at the default limits passes, so the rejections above are not a validator that
+    // rejects every custom layout.
+    CHECK_NOTHROW(BuildPSODescVulkanState(CustomVertexInputPSODesc(), "ValidCustom", state));
+    CHECK(state.vertexInputLayout.bindings.size() == 2);
+}
+
+TEST_CASE("PSODesc: dynamic-state list is validated, canonical and folds in the M13a flags", "[PSODesc]")
+{
+    PSODescVulkanState state{};
+
+    // The default list is the graph-owned viewport/scissor pair.
+    PSODesc desc{};
+    CHECK_NOTHROW(BuildPSODescVulkanState(desc, {}, state));
+    CHECK(state.dynamicStates == std::vector<VkDynamicState>{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR});
+
+    // Declaration order does not change the canonical list the pipeline receives.
+    desc.dynamicStates = {DynamicState::SCISSOR, DynamicState::VIEWPORT};
+    CHECK_NOTHROW(BuildPSODescVulkanState(desc, {}, state));
+    CHECK(state.dynamicStates == std::vector<VkDynamicState>{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR});
+
+    // Additional states are applied in enum order and cover both graph-owned and callback-owned states.
+    desc.dynamicStates = {DynamicState::VIEWPORT, DynamicState::SCISSOR, DynamicState::CULL_MODE,
+                          DynamicState::LINE_WIDTH};
+    CHECK_NOTHROW(BuildPSODescVulkanState(desc, {}, state));
+    CHECK(state.dynamicStates == std::vector<VkDynamicState>{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                                             VK_DYNAMIC_STATE_LINE_WIDTH, VK_DYNAMIC_STATE_CULL_MODE});
+
+    // M13a's dynamic flags add their states to the list; listing the same state explicitly is not a duplicate.
+    PSODesc flagged{};
+    flagged.rasterState.dynamicDepthBias = true;
+    flagged.blendState.dynamicBlendConstants = true;
+    CHECK_NOTHROW(BuildPSODescVulkanState(flagged, {}, state));
+    CHECK(state.dynamicStates == std::vector<VkDynamicState>{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                                             VK_DYNAMIC_STATE_DEPTH_BIAS,
+                                                             VK_DYNAMIC_STATE_BLEND_CONSTANTS});
+    flagged.dynamicStates.push_back(DynamicState::DEPTH_BIAS);
+    flagged.dynamicStates.push_back(DynamicState::BLEND_CONSTANTS);
+    CHECK_NOTHROW(BuildPSODescVulkanState(flagged, {}, state));
+    CHECK(state.dynamicStates == std::vector<VkDynamicState>{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                                             VK_DYNAMIC_STATE_DEPTH_BIAS,
+                                                             VK_DYNAMIC_STATE_BLEND_CONSTANTS});
+
+    // Invalid enumerator.
+    PSODesc badState{};
+    badState.dynamicStates.push_back(OutOfRangeEnum<DynamicState>(200));
+    CHECK_THROWS_AS(BuildPSODescVulkanState(badState, "BadState", state), std::invalid_argument);
+    CHECK_THROWS_WITH(
+        BuildPSODescVulkanState(badState, "BadState", state),
+        Catch::Matchers::ContainsSubstring("BadState") && Catch::Matchers::ContainsSubstring("DynamicState"));
+
+    // Duplicate entry in the declaration.
+    PSODesc duplicateState{};
+    duplicateState.dynamicStates = {DynamicState::VIEWPORT, DynamicState::SCISSOR, DynamicState::CULL_MODE,
+                                    DynamicState::CULL_MODE};
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(duplicateState, "DupState", state),
+                      Catch::Matchers::ContainsSubstring("DupState") &&
+                          Catch::Matchers::ContainsSubstring("DynamicState::CULL_MODE") &&
+                          Catch::Matchers::ContainsSubstring("01442"));
+
+    // Viewport and scissor are always dynamic and cannot be omitted.
+    PSODesc missingViewport{};
+    missingViewport.dynamicStates = {DynamicState::SCISSOR};
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(missingViewport, "NoViewport", state),
+                      Catch::Matchers::ContainsSubstring("NoViewport") &&
+                          Catch::Matchers::ContainsSubstring("DynamicState::VIEWPORT"));
+    PSODesc missingScissor{};
+    missingScissor.dynamicStates = {DynamicState::VIEWPORT};
+    CHECK_THROWS_WITH(
+        BuildPSODescVulkanState(missingScissor, "NoScissor", state),
+        Catch::Matchers::ContainsSubstring("NoScissor") && Catch::Matchers::ContainsSubstring("DynamicState::SCISSOR"));
+
+    // Vertex-input dynamic state requires the extension feature and reaches the list when it is enabled.
+    PSODesc dynamicVertexInput{};
+    dynamicVertexInput.dynamicStates.push_back(DynamicState::VERTEX_INPUT);
+    CHECK_THROWS_AS(BuildPSODescVulkanState(dynamicVertexInput, "DynamicVertexNoFeature", state), std::runtime_error);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(dynamicVertexInput, "DynamicVertexNoFeature", state),
+                      Catch::Matchers::ContainsSubstring("DynamicVertexNoFeature") &&
+                          Catch::Matchers::ContainsSubstring("DynamicState::VERTEX_INPUT") &&
+                          Catch::Matchers::ContainsSubstring("vertexInputDynamicState") &&
+                          Catch::Matchers::ContainsSubstring("VK_EXT_vertex_input_dynamic_state"));
+    CHECK_NOTHROW(BuildPSODescVulkanState(dynamicVertexInput, "DynamicVertexFeature", state,
+                                          PSODescFeatureSupport{.vertexInputDynamicState = true}));
+    CHECK(state.dynamicStates == std::vector<VkDynamicState>{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                                             VK_DYNAMIC_STATE_VERTEX_INPUT_EXT});
+}
+
+TEST_CASE("PSODesc: mesh pipelines reject custom vertex input and mesh-forbidden dynamic states", "[PSODesc]")
+{
+    PSODescVulkanState state{};
+    const PSODescFeatureSupport meshOnly{.meshShader = true};
+
+    // The default BUILTIN declaration remains accepted and ignored for a mesh pipeline.
+    PSODesc desc{};
+    CHECK_NOTHROW(BuildPSODescVulkanState(desc, "MeshDefault", state, meshOnly, kMeshStages));
+    CHECK(state.vertexInput.sType == 0);
+    CHECK(state.vertexInputLayout.bindings.empty());
+    CHECK(state.dynamicStates == std::vector<VkDynamicState>{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR});
+
+    // An explicit NONE declaration is accepted as the no-vertex-input mode.
+    PSODesc none{};
+    none.vertexInputMode = VertexInputMode::NONE;
+    CHECK_NOTHROW(BuildPSODescVulkanState(none, "MeshNone", state, meshOnly, kMeshStages));
+
+    // A custom layout is rejected by name.
+    PSODesc custom = CustomVertexInputPSODesc();
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(custom, "MeshCustom", state, meshOnly, kMeshStages),
+                      Catch::Matchers::ContainsSubstring("MeshCustom") &&
+                          Catch::Matchers::ContainsSubstring("CUSTOM") &&
+                          Catch::Matchers::ContainsSubstring("mesh pipeline"));
+
+    // Bindings declared under BUILTIN are rejected too: a mesh pipeline has no vertex input stage.
+    PSODesc data = CustomVertexInputPSODesc();
+    data.vertexInputMode = VertexInputMode::BUILTIN;
+    CHECK_THROWS_WITH(
+        BuildPSODescVulkanState(data, "MeshData", state, meshOnly, kMeshStages),
+        Catch::Matchers::ContainsSubstring("MeshData") && Catch::Matchers::ContainsSubstring("mesh pipeline"));
+
+    // Vulkan forbids PRIMITIVE_TOPOLOGY and VERTEX_INPUT dynamic state on a mesh pipeline (VUIDs 07065/07067).
+    PSODesc topology{};
+    topology.dynamicStates.push_back(DynamicState::PRIMITIVE_TOPOLOGY);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(topology, "MeshTopology", state, meshOnly, kMeshStages),
+                      Catch::Matchers::ContainsSubstring("MeshTopology") &&
+                          Catch::Matchers::ContainsSubstring("PRIMITIVE_TOPOLOGY") &&
+                          Catch::Matchers::ContainsSubstring("07065"));
+
+    PSODesc dynamicInput{};
+    dynamicInput.dynamicStates.push_back(DynamicState::VERTEX_INPUT);
+    const PSODescFeatureSupport meshWithDynamicInput{.meshShader = true, .vertexInputDynamicState = true};
+    CHECK_THROWS_WITH(
+        BuildPSODescVulkanState(dynamicInput, "MeshDynamicInput", state, meshWithDynamicInput, kMeshStages),
+        Catch::Matchers::ContainsSubstring("MeshDynamicInput") && Catch::Matchers::ContainsSubstring("VERTEX_INPUT") &&
+            Catch::Matchers::ContainsSubstring("07067"));
+
+    // The vertex-type enum is still validated for a mesh pipeline.
+    PSODesc badType{};
+    badType.vertexType = VertexType::COUNT;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(badType, "MeshBadType", state, meshOnly, kMeshStages),
+                    std::invalid_argument);
+}
+
+TEST_CASE("PSODesc: vertex-input mode and dynamic-state helpers map and validate their enums", "[PSODesc]")
+{
+    CHECK(std::string(ToVertexInputModeName(VertexInputMode::BUILTIN)) == "BUILTIN");
+    CHECK(std::string(ToVertexInputModeName(VertexInputMode::CUSTOM)) == "CUSTOM");
+    CHECK(std::string(ToVertexInputModeName(VertexInputMode::NONE)) == "NONE");
+    CHECK_THROWS_AS(ToVertexInputModeName(VertexInputMode::COUNT), std::invalid_argument);
+    CHECK_THROWS_AS(ToVertexInputModeName(OutOfRangeEnum<VertexInputMode>(200)), std::invalid_argument);
+
+    CHECK(ToVkDynamicState(DynamicState::VIEWPORT) == VK_DYNAMIC_STATE_VIEWPORT);
+    CHECK(ToVkDynamicState(DynamicState::SCISSOR) == VK_DYNAMIC_STATE_SCISSOR);
+    CHECK(ToVkDynamicState(DynamicState::LINE_WIDTH) == VK_DYNAMIC_STATE_LINE_WIDTH);
+    CHECK(ToVkDynamicState(DynamicState::DEPTH_BIAS) == VK_DYNAMIC_STATE_DEPTH_BIAS);
+    CHECK(ToVkDynamicState(DynamicState::BLEND_CONSTANTS) == VK_DYNAMIC_STATE_BLEND_CONSTANTS);
+    CHECK(ToVkDynamicState(DynamicState::STENCIL_COMPARE_MASK) == VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK);
+    CHECK(ToVkDynamicState(DynamicState::STENCIL_WRITE_MASK) == VK_DYNAMIC_STATE_STENCIL_WRITE_MASK);
+    CHECK(ToVkDynamicState(DynamicState::STENCIL_REFERENCE) == VK_DYNAMIC_STATE_STENCIL_REFERENCE);
+    CHECK(ToVkDynamicState(DynamicState::CULL_MODE) == VK_DYNAMIC_STATE_CULL_MODE);
+    CHECK(ToVkDynamicState(DynamicState::FRONT_FACE) == VK_DYNAMIC_STATE_FRONT_FACE);
+    CHECK(ToVkDynamicState(DynamicState::PRIMITIVE_TOPOLOGY) == VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY);
+    CHECK(ToVkDynamicState(DynamicState::VERTEX_INPUT) == VK_DYNAMIC_STATE_VERTEX_INPUT_EXT);
+    CHECK_THROWS_AS(ToVkDynamicState(DynamicState::COUNT), std::invalid_argument);
+    CHECK_THROWS_WITH(ToVkDynamicState(OutOfRangeEnum<DynamicState>(200)),
+                      Catch::Matchers::ContainsSubstring("DynamicState") && Catch::Matchers::ContainsSubstring("200"));
+    CHECK(std::string(DynamicStateName(DynamicState::DEPTH_BIAS)) == "DEPTH_BIAS");
+    CHECK_THROWS_AS(DynamicStateName(OutOfRangeEnum<DynamicState>(200)), std::invalid_argument);
+
+    CHECK(IsGraphOwnedDynamicState(DynamicState::VIEWPORT));
+    CHECK(IsGraphOwnedDynamicState(DynamicState::SCISSOR));
+    CHECK(IsGraphOwnedDynamicState(DynamicState::DEPTH_BIAS));
+    CHECK(IsGraphOwnedDynamicState(DynamicState::BLEND_CONSTANTS));
+    CHECK(IsGraphOwnedDynamicState(DynamicState::VERTEX_INPUT));
+    CHECK_FALSE(IsGraphOwnedDynamicState(DynamicState::CULL_MODE));
+    CHECK_FALSE(IsGraphOwnedDynamicState(DynamicState::LINE_WIDTH));
+    CHECK_FALSE(IsGraphOwnedDynamicState(DynamicState::STENCIL_REFERENCE));
+
+    const std::array<VkDynamicState, 2> list{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_CULL_MODE};
+    CHECK(HasDynamicState(list, VK_DYNAMIC_STATE_VIEWPORT));
+    CHECK(HasDynamicState(list, VK_DYNAMIC_STATE_CULL_MODE));
+    CHECK_FALSE(HasDynamicState(list, VK_DYNAMIC_STATE_DEPTH_BIAS));
+
+    // The limits a direct caller gets without a device are the Vulkan minimum required limits.
+    const PSODescFeatureSupport defaultLimits{};
+    CHECK(defaultLimits.maxVertexInputBindings == 16);
+    CHECK(defaultLimits.maxVertexInputAttributes == 16);
+    CHECK(defaultLimits.maxVertexInputBindingStride == 2048);
+    CHECK(defaultLimits.maxVertexInputAttributeOffset == 2047);
+}
+
+TEST_CASE("PSODesc: CreatePipelineFromPSODesc rejects malformed vertex input and dynamic states before Vulkan",
+          "[PSODesc]")
+{
+    const std::vector<VkShaderModule> twoModules{VkShaderModule{}, VkShaderModule{}};
+    VkPipelineRenderingCreateInfo renderingInfo{};
+    renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+    renderingInfo.colorAttachmentCount = 0;
+
+    PSODesc badCustom = CustomVertexInputPSODesc();
+    badCustom.vertexInput.attributes[0].location = badCustom.vertexInput.attributes[1].location;
+    CHECK_THROWS_AS(CreatePipelineFromPSODesc(badCustom, VK_NULL_HANDLE, twoModules, renderingInfo),
+                    std::runtime_error);
+    CHECK_THROWS_WITH(
+        CreatePipelineFromPSODesc(badCustom, VK_NULL_HANDLE, twoModules, renderingInfo),
+        Catch::Matchers::ContainsSubstring("attributes[1]") && Catch::Matchers::ContainsSubstring("00617"));
+
+    PSODesc missingViewport{};
+    missingViewport.dynamicStates = {DynamicState::SCISSOR};
+    CHECK_THROWS_WITH(CreatePipelineFromPSODesc(missingViewport, VK_NULL_HANDLE, twoModules, renderingInfo),
+                      Catch::Matchers::ContainsSubstring("DynamicState::VIEWPORT"));
+
+    PSODesc dynamicVertexInput{};
+    dynamicVertexInput.dynamicStates.push_back(DynamicState::VERTEX_INPUT);
+    CHECK_THROWS_WITH(CreatePipelineFromPSODesc(dynamicVertexInput, VK_NULL_HANDLE, twoModules, renderingInfo),
+                      Catch::Matchers::ContainsSubstring("vertexInputDynamicState"));
+
+    const std::array<VkShaderStageFlagBits, 2> meshStages{VK_SHADER_STAGE_MESH_BIT_EXT, VK_SHADER_STAGE_FRAGMENT_BIT};
+    PSODesc meshDynamicInput{};
+    meshDynamicInput.dynamicStates.push_back(DynamicState::VERTEX_INPUT);
+    CHECK_THROWS_WITH(
+        CreatePipelineFromPSODesc(meshDynamicInput, VK_NULL_HANDLE, twoModules, renderingInfo, nullptr, VK_NULL_HANDLE,
+                                  PSODescFeatureSupport{.meshShader = true, .vertexInputDynamicState = true},
+                                  meshStages),
+        Catch::Matchers::ContainsSubstring("VERTEX_INPUT") && Catch::Matchers::ContainsSubstring("07067"));
 }

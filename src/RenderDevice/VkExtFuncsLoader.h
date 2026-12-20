@@ -1,6 +1,7 @@
 /// @file
-/// @brief The `VkExt` entry points for acceleration structures, ray tracing, `VK_EXT_descriptor_heap`
-///        and `VK_EXT_custom_border_color`, and the functions that resolve them (device layer).
+/// @brief The `VkExt` entry points for acceleration structures, ray tracing, mesh shaders,
+///        `VK_EXT_vertex_input_dynamic_state`, `VK_EXT_descriptor_heap` and
+///        `VK_EXT_custom_border_color`, and the functions that resolve them (device layer).
 #pragma once
 
 #include <vulkan/vulkan.h>
@@ -46,6 +47,8 @@ public:
     ///< Resolves `vkCmdDrawMeshTasksIndirectEXT` (`VK_EXT_mesh_shader`).
     static PFN_vkCmdDrawMeshTasksIndirectCountEXT vkCmdDrawMeshTasksIndirectCountEXT;
     ///< Resolves `vkCmdDrawMeshTasksIndirectCountEXT` (`VK_EXT_mesh_shader`).
+    static PFN_vkCmdSetVertexInputEXT vkCmdSetVertexInputEXT;
+    ///< Resolves `vkCmdSetVertexInputEXT` (`VK_EXT_vertex_input_dynamic_state`).
 
     // VK_EXT_descriptor_heap. The physical-device query is instance-level; the rest are device-level.
     static PFN_vkGetPhysicalDeviceDescriptorSizeEXT vkGetPhysicalDeviceDescriptorSizeEXT;

@@ -83,6 +83,7 @@ enum class FeatureTier : uint8_t
     BufferInt64Atomics,                  ///< Vulkan 1.2 `shaderBufferInt64Atomics`.
     SharedInt64Atomics,                  ///< Vulkan 1.2 `shaderSharedInt64Atomics`.
     CooperativeMatrix,                   ///< `VK_KHR_cooperative_matrix` with `cooperativeMatrix`.
+    VertexInputDynamicState,             ///< `VK_EXT_vertex_input_dynamic_state` with `vertexInputDynamicState`.
     COUNT                                ///< Number of tiers; not a valid value.
 };
 
@@ -243,6 +244,24 @@ public:
     /// @return True when the selected physical device reported `depthBiasClamp` at creation and
     ///         `CreateDevice` enabled it; false before `CreateDevice` runs or on a device without it.
     bool IsDepthBiasClampEnabled() const { return m_bDepthBiasClampEnabled; }
+
+    /// Reports whether the selected physical device supports dynamic vertex input state.
+    /// @return True when the physical device exposes `VK_EXT_vertex_input_dynamic_state` and reports
+    ///         `VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT::vertexInputDynamicState`. Queried at
+    ///         device creation whether or not the extension was requested; false before `CreateDevice`.
+    bool IsVertexInputDynamicStateSupported() const
+    {
+        return GetFeatureTierStatus(FeatureTier::VertexInputDynamicState).bSupported;
+    }
+
+    /// Reports whether `VK_EXT_vertex_input_dynamic_state` was requested and enabled on the logical device.
+    /// @return True when the extension was among the extensions `CreateDevice` enabled and
+    ///         `vertexInputDynamicState` was enabled on it; false before `CreateDevice`, on a device without
+    ///         the extension or feature, and on a device created without requesting the extension.
+    bool IsVertexInputDynamicStateEnabled() const
+    {
+        return GetFeatureTierStatus(FeatureTier::VertexInputDynamicState).bEnabled;
+    }
 
     /// Returns the depth/stencil resolve capabilities queried from the physical device at `CreateDevice`.
     /// @return The queried `VkPhysicalDeviceDepthStencilResolveProperties`, or a zeroed struct before
@@ -424,6 +443,14 @@ public:
     /// with `meshShader = VK_FALSE` does not disable it. Other mesh fields are not supported and are
     /// rejected by name.
     ///
+    /// Requesting `VK_EXT_vertex_input_dynamic_state` verifies its `vertexInputDynamicState` feature,
+    /// enables it and loads `vkCmdSetVertexInputEXT`; `IsVertexInputDynamicStateSupported()` and
+    /// `IsVertexInputDynamicStateEnabled()` report the tier, and the graph rejects a `PSODesc` that lists
+    /// `DynamicState::VERTEX_INPUT` on a device that did not enable it (M13b, #405). A caller-supplied
+    /// `VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT` is a capability request, like the mesh one: it
+    /// needs the extension requested, is replaced by the device's struct, and leaving its field false does
+    /// not disable the feature the extension request enables.
+    ///
     /// Ray query, the ray-tracing pipeline and acceleration structures are three runtime tiers with their
     /// own extensions and features: `VK_KHR_ray_query` (`rayQuery`), `VK_KHR_ray_tracing_pipeline`
     /// (`rayTracingPipeline`) and `VK_KHR_acceleration_structure` (`accelerationStructure`). Requesting one
@@ -460,9 +487,9 @@ public:
     ///        `GetPresentQueue()` stays `VK_NULL_HANDLE`; a headless client does not need a surface.
     /// @param vpFeatures Optional feature structs appended to the chain the device assembles. The chain
     ///        is owned by the caller and must outlive the call; the device owns the core 1.1/1.2/1.3, heap,
-    ///        cooperative-matrix, untyped-pointer, mesh-shader, ray-query, ray-tracing-pipeline and
-    ///        acceleration-structure structs it appends. Those request structs are read, verified and
-    ///        replaced by the device's own structs.
+    ///        cooperative-matrix, untyped-pointer, mesh-shader, vertex-input-dynamic-state, ray-query,
+    ///        ray-tracing-pipeline and acceleration-structure structs it appends. Those request structs are
+    ///        read, verified and replaced by the device's own structs.
     ///
     /// A calibrated-timestamps extension is resolved and its calibrateable time domains are queried only
     /// when `extensions` names `VK_KHR_calibrated_timestamps` or `VK_EXT_calibrated_timestamps`; nothing is
@@ -471,10 +498,10 @@ public:
     ///         descriptor-heap extensions are requested without each other, an extension dependency is
     ///         missing (`VK_KHR_acceleration_structure` needs `VK_KHR_deferred_host_operations`; ray query
     ///         and the RT pipeline need both), a request feature struct is supplied without its extension,
-    ///         a requested mesh, task, ray-query, RT-pipeline or acceleration-structure feature is not
-    ///         reported by the device, a requested caller field is reported `VK_FALSE`, a mesh field this
-    ///         device does not enable is set, or the caller's feature chain contains a null entry, a
-    ///         repeated `sType` or a struct the device owns.
+    ///         a requested mesh, task, vertex-input-dynamic-state, ray-query, RT-pipeline or
+    ///         acceleration-structure feature is not reported by the device, a requested caller field is
+    ///         reported `VK_FALSE`, a mesh field this device does not enable is set, or the caller's feature
+    ///         chain contains a null entry, a repeated `sType` or a struct the device owns.
     /// @note Aborts via `VK_ASSERT` if `vkCreateDevice` itself returns an error.
     virtual void CreateDevice(const std::vector<const char*>& extensions, const std::vector<const char*>& layers,
                               const VkSurfaceKHR* pSurface = nullptr, const std::vector<void*>& vpFeatures = {});
@@ -854,6 +881,10 @@ private:  // Members
     /// Device-owned mesh feature struct, appended when `VK_EXT_mesh_shader` is requested.
     VkPhysicalDeviceMeshShaderFeaturesEXT m_meshShaderFeatures{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    /// Device-owned vertex-input dynamic-state feature struct, appended when
+    /// `VK_EXT_vertex_input_dynamic_state` is requested.
+    VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT m_vertexInputDynamicStateFeatures{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
     /// Device-owned acceleration-structure feature struct, appended when
     /// `VK_KHR_acceleration_structure` is requested.
     VkPhysicalDeviceAccelerationStructureFeaturesKHR m_accelerationStructureFeatures{

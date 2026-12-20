@@ -1,10 +1,12 @@
 # Muyo library requirements: renderer blockers and AAA gaps
 
-**Status:** revised 2026-12-20, checked against Muyo `origin/rg-msaa-resolves` (`c14a9ba`: `5c32a7f` + M8
-`743f767` + M7) plus the 2026-12-19 batch-2 stack (M12b/M4/M5/M6/M9), with `muyo-renderer` `7c1be21`. The
+**Status:** revised 2026-12-20, checked against Muyo `origin/rg-blend-dynamic-state` (`2512f26`: `c14a9ba` +
+M13a, itself `5c32a7f` + M8 `743f767` + M7) plus the 2026-12-19 batch-2 stack (M12b/M4/M5/M6/M9), with
+`muyo-renderer` `7c1be21`. The
 requirements are proposals; G1 (#406), M12a/M12b (#404), M1 (#397), M2 timing (#197), the M3 reduced probe
-(#407), M4 (#398), M5 (#399), the M6 phase-3 minimum (#400), M7 (#144), M8 (#80), M9 (#401) and M13a (#405)
-have landed in the 2026-12-19/20 stacks (see the sections and M9). The three planning documents live in this
+(#407), M4 (#398), M5 (#399), the M6 phase-3 minimum (#400), M7 (#144), M8 (#80), M9 (#401), M13a (#405) and
+M13b (#405, on `rg-vertex-input`) have landed in the 2026-12-19/20 stacks (see the sections and M9). The three
+planning documents live in this
 repository's `docs/`
 and the tracking issues were created on `v3c70r/Muyo` and `v3c70r/muyo-renderer`; see
 [Tracking (2026-12-18)](#tracking-2026-12-18) below.
@@ -55,7 +57,7 @@ Priorities:
 | M11 | P2 | Transfer-capable upload/readback queue and topology | Streaming and upload overlap | [#403](https://github.com/v3c70r/Muyo/issues/403) (new) |
 | M12a | P1 | Image barrier and view correctness fix (baseline subresource handling) | KTX2/mip textures in the first delivery | [#404](https://github.com/v3c70r/Muyo/issues/404) (new; debt: fix early) |
 | M12b | P2 | Optional per-use subresource ranges, views and hazard tracking | Mip/layer streaming, partial transitions | [#404](https://github.com/v3c70r/Muyo/issues/404) (new) |
-| M13 | P2 | Complete dynamic pipeline state and generic vertex input (M13a landed 2026-12-20; M13b/M13c remain) | Pipeline generality and PSO count | [#405](https://github.com/v3c70r/Muyo/issues/405) (new) |
+| M13 | P2 | Complete dynamic pipeline state and generic vertex input (M13a/M13b landed 2026-12-20; M13c remains) | Pipeline generality and PSO count | [#405](https://github.com/v3c70r/Muyo/issues/405) (new) |
 
 ## Additional gaps found in the audit (G1–G3)
 
@@ -741,6 +743,37 @@ static/dynamic/callback-overridden depth bias with a positive and a negative cla
 `CHANGELOG.md`. M13b (generic vertex input and configurable dynamic-state list) and M13c (depth bounds, sample
 mask, sample locations) remain; RDNA3/RDNA4 rows are handled at the stack head.
 
+**Landed (2026-12-20, M13b).** `PSODesc::vertexInputMode` now selects the built-in `GENERIC`/`UI` layout
+(`VertexInputMode::BUILTIN`), a caller-supplied `VertexInputLayout` of binding and attribute descriptions
+(`CUSTOM`), or an explicit no-vertex-input mode (`NONE`); `VertexInputLayout` holds `bindings` and `attributes`
+vectors so the same type serves built-in and arbitrary layouts. `BuildPSODescVulkanState` validates every
+vertex-input field by name (binding/location duplicates and limits, stride/offset/input-rate/format rules,
+attributes referencing undeclared bindings, count/device limits) and fills state from the caller layout; the
+graph additionally requires one `VERTEX_BUFFER` use per binding and checks each attribute format for
+`VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT`. Mesh pipelines remain no-vertex-input: `CUSTOM`, a non-empty
+`vertexInput` and the mesh-forbidden `VERTEX_INPUT`/`PRIMITIVE_TOPOLOGY` dynamic states are rejected by name,
+while `NONE` is accepted as an explicit contract and the default `BUILTIN` stays accepted and ignored.
+`PSODesc::dynamicStates` is the configurable list of pipeline states left dynamic (default and required
+`VIEWPORT`/`SCISSOR`); `DynamicState` maps every entry to `VkDynamicState` and marks `VIEWPORT`, `SCISSOR`,
+`DEPTH_BIAS`, `BLEND_CONSTANTS` and `VERTEX_INPUT` as graph-set at `BeginRendering` and `LINE_WIDTH`,
+`CULL_MODE`, `FRONT_FACE`, `PRIMITIVE_TOPOLOGY` and the `STENCIL_*` states as callback-owned. The M13a
+`dynamicDepthBias`/`dynamicBlendConstants` flags remain aliases that add their states. `PSODescVulkanState`
+owns the canonical list, `CreatePipelineFromPSODesc` passes it, the pipeline key covers the effective list and
+every vertex-input/dynamic-value field, and `CompiledRenderGraphNode` carries the dynamic vertex-input layout
+`BeginRendering` sets. `VK_EXT_vertex_input_dynamic_state` is an optional extension tier
+(`FeatureTier::VertexInputDynamicState`, `IsVertexInputDynamicStateSupported()` / `Enabled()`,
+`VkExt::vkCmdSetVertexInputEXT`, `PSODescFeatureSupport::vertexInputDynamicState`), requested and verified with a
+named rejection when unavailable or disabled. Tests: `PSODescTest.cpp` (conversion, every malformed declaration,
+dynamic-state list and mesh rejections, helpers), `RenderGraphVertexInputDescTests.cpp` (pipeline-key coverage
+for every vertex-input/dynamic-state field, canonical list and flag equivalence), `DeviceFeatureTierTests.cpp`
+and `DeviceFeatureTierPolicyTests.cpp` (tier queries/names), and RADV RDNA2 device cases in
+`RenderGraphVertexInputTests.cpp` (two-binding custom layout, built-in UI layout, graph-set dynamic vertex
+input, callback-overridden dynamic vertex input, callback-owned `CULL_MODE`, feature-disabled and
+malformed-declaration Build errors). Documentation: `docs/RenderGraph.md` (pipeline state, vertex input,
+dynamic-state ownership, vertex-input/dynamic example, failure index), `docs/RenderDevice.md` (feature table,
+queries, device lines, failure index), `docs/Consumers.md` guarantee rows, API references and `CHANGELOG.md`.
+M13c (depth bounds, sample mask, sample locations) remains; RDNA3/RDNA4 rows are handled at the stack head.
+
 ## Not Muyo requirements for this renderer
 
 These are deliberately outside the list so Muyo's backlog is not asked to absorb them:
@@ -783,9 +816,9 @@ capability-tier model in M4 rather than as a new hard device feature.
    driver level for compute ray query on all three RADV rows; the RT-pipeline `TraceRay` variant and graph
    integration remain. Fix #287 alongside M4. M5 is the decision-heavy item; M4 is the API shape that keeps
    the feature optional at runtime.
-5. **M7, M8 and M13a** have landed for materials/AA (M8 with M4; M7 for MSAA/resolves, phase 2/5; M13a for
-   blend and dynamic depth bias when compositing starts); **M13b/M13c** complete pipeline state (generic
-   vertex input/dynamic list; depth bounds/sample mask/locations).
+5. **M7, M8, M13a and M13b** have landed for materials/AA (M8 with M4; M7 for MSAA/resolves, phase 2/5; M13a
+   for blend and dynamic depth bias when compositing starts; M13b for generic vertex input and the configurable
+   dynamic-state list); **M13c** completes pipeline state (depth bounds/sample mask/locations).
 6. **M11, M12b, M10a and M10b** can wait for the AAA-scale track or measurement justification; state the
    single-thread boundary for M10b now if it is deferred. M11 is the prerequisite for streaming, M12b for
    partial mip streaming, M10b only for CPU scale.
@@ -816,7 +849,7 @@ the results on [#408](https://github.com/v3c70r/Muyo/issues/408); local repo sou
 | M10 — parallel recording / thread-safe state | [#402](https://github.com/v3c70r/Muyo/issues/402) |
 | M11 — transfer-capable upload queue/topology | [#403](https://github.com/v3c70r/Muyo/issues/403) |
 | M12 — subresource ranges / barrier correctness | [#404](https://github.com/v3c70r/Muyo/issues/404) (M12a fix early; P1) |
-| M13 — dynamic pipeline state / generic vertex input | [#405](https://github.com/v3c70r/Muyo/issues/405) (M13a landed 2026-12-20; M13b/M13c remain) |
+| M13 — dynamic pipeline state / generic vertex input | [#405](https://github.com/v3c70r/Muyo/issues/405) (M13a/M13b landed 2026-12-20; M13c remains) |
 | G1 — per-attachment depth clear for reversed-Z | [#406](https://github.com/v3c70r/Muyo/issues/406) |
 | RT hardening (old A7 checklist) | [#19](https://github.com/v3c70r/Muyo/issues/19) (comment: not the M4/M5 tracker; keep open) |
 | Hardware rows / RDNA4 setup | [#408](https://github.com/v3c70r/Muyo/issues/408) |

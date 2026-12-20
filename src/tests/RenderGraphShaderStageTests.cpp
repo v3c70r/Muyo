@@ -261,7 +261,8 @@ TEST_CASE("PSODesc: a mesh pipeline has no vertex input or input assembly and ch
     CHECK(meshState.vertexInput.vertexBindingDescriptionCount == 0);
     CHECK(meshState.vertexInput.pVertexBindingDescriptions == nullptr);
     CHECK(meshState.inputAssembly.sType == 0);
-    CHECK(meshState.vertexInputLayout.binding.stride == 0);
+    CHECK(meshState.vertexInputLayout.bindings.empty());
+    CHECK(meshState.vertexInputLayout.attributes.empty());
     CHECK(meshState.rasterization.sType == VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO);
     CHECK(meshState.multisample.sType == VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
     CHECK(meshState.colorBlending.sType == VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
