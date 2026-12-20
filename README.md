@@ -28,6 +28,11 @@ runtime queries and `FEATURE_RAY_TRACING` only tells the pre-M4 test fixtures wh
 pipeline; ray query, the RT pipeline, optional arithmetic tiers and the allocator's RT pools are runtime
 choices in both configurations.
 
+Device support is stated up front: the descriptor-heap-only graph runs on Linux/RADV (Mesa 26.1+) on
+RDNA2/RDNA3/RDNA4; Windows RDNA2 is pending AMD Windows driver capability, AMDVLK is excluded by the
+heap floor, NVIDIA is relaxed and non-heap/llvmpipe is correctness/validation only. See the supported
+device matrix in [`docs/RenderDevice.md`](docs/RenderDevice.md), "Supported devices".
+
 ## Consuming the library
 
 - **Submodule + `add_subdirectory`** — the way `muyo-renderer` and `muyo-llm` consume it.

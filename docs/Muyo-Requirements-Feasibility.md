@@ -1,7 +1,8 @@
 # Muyo requirements feasibility under the RADV RDNA2–RDNA4 matrix
 
 **Status:** decision implemented, 2026-12-18; RDNA4 system-stack rebuild and test verification added
-2026-12-18 evening. Checked against Muyo `d636ee7` (this repository) and `muyo-renderer` `7c1be21`.
+2026-12-18 evening; M9 matrix and heap-floor closure added 2026-12-19. Checked against Muyo `325700f`
+(with M9, this repository) and `muyo-renderer` `7c1be21`.
 **Inputs:** [Muyo-Requirements.md](Muyo-Requirements.md) and
 [GPU-Driven-Renderer-Plan.md](GPU-Driven-Renderer-Plan.md) (companion documents in this repository).
 **Scope (decided 2026-12-18):** Linux/RADV on RDNA2, RDNA3 and RDNA4; RDNA4 GPU0 is the preferred performance
@@ -18,6 +19,11 @@ on [#408](https://github.com/v3c70r/Muyo/issues/408). The issue map is in §9 an
 Tracking section.
 **Update 2026-12-19:** the M3 reduced probe (#407) landed; its RADV RDNA2 result and the recorded NVIDIA
 divergence are in §1.4 and §3.
+M9 (#401) also landed: the supported-device matrix and D1 answer are in `docs/RenderDevice.md` ("Supported
+devices") and `docs/DescriptorHeap-Bindless-Design.md`, the heap-less `Build()` rejection test is in
+`src/tests/RenderGraphStandaloneTests.cpp`, and the current-stack RDNA2 and AMDVLK runs are recorded in §3 M9
+and the plan §8. The 2026-12-18 RDNA3/RDNA4 measured rows remain the #408 records; current-stack re-runs there
+stay in #408.
 At the time of the 2026-12-18 assessment no feature had landed on `main`; the M3 reduced probe landed on
 2026-12-19 (§1.4). The renderer's first offline slice (meshlet compiler/package, asset fetch, texture/mip/importer
 changes) is tracked in `muyo-renderer` PR #36; it was uncommitted at the time of the RDNA4 snapshot verification
@@ -34,7 +40,7 @@ was de-risked on all three rows:
    byte-exact probe plus a documented divergence ([#407](https://github.com/v3c70r/Muyo/issues/407)); the probe
    and divergence record landed on 2026-12-19 (§1.4). M5 no
    longer needs an RTX 30 row; M9 collapses from a second binding tier to a written support-matrix decision
-   ([#401](https://github.com/v3c70r/Muyo/issues/401)). The corresponding issues (#233, #262, #223, #238,
+   ([#401](https://github.com/v3c70r/Muyo/issues/401)), now landed. The corresponding issues (#233, #262, #223, #238,
    renderer #18) become documented open NVIDIA rows, not release blockers. **#287** (RT-build allocator requires
    RT on the device) is **not** NVIDIA-specific and must still be fixed.
 2. **M5's hard blocker has a proven path on all three RADV rows.** RADV reports a 16-byte acceleration-structure
@@ -87,7 +93,7 @@ only. No Windows, NVIDIA, RDNA3.5 or AMDVLK evidence is claimed.
 | GPU | AMD Rembrandt Radeon 680M (RDNA2 iGPU, `1002:1681`), 5.30 GiB device-local (~4.86 GiB budget), 2.65 GiB host heap |
 | Driver / API | RADV, Mesa 26.3.1 (kisak PPA), Vulkan 1.4.363; 232 device extensions; 16 cores / 14 GiB RAM |
 | Toolchain | pinned SDK `/home/qgu/Tools/VulkanSDK/1.4.363.0` (`slangc` 2026.17, `spirv-val`), loader 1.4.363, VVL 1.4.363 |
-| Enumeration | set `DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1=1`; otherwise the AMD implicit layer selects AMDVLK (no heap). AMDVLK local `rg_tests`: 27 passed / 24 skipped |
+| Enumeration | set `DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1=1`; otherwise the AMD implicit layer selects AMDVLK (no heap). AMDVLK local `rg_tests` at `325700f` + M9: 74 cases, 41 passed / 33 skipped, 748 assertions, `heap: descriptorHeap=unsupported` (27 passed / 24 skipped at `d636ee7`) |
 | Descriptor heap | `descriptorHeap=true`, `shaderUntypedPointers=true`; sampler/image/buffer/AS sizes **16/64/16/16**; `maxPushDataSize=256`; `maxResourceHeapSize=UINT64_MAX`; reserved ranges 0 |
 | Mesh shaders | `VK_EXT_mesh_shader`, `meshShader`+`taskShader`; limits 256 output vertices / 256 primitives / 32 KiB output; `meshShaderQueries=false` |
 | Ray tracing | `VK_KHR_ray_query` (`rayQuery`), `VK_KHR_ray_tracing_pipeline`, `VK_KHR_acceleration_structure` (rev 13); `minAccelerationStructureScratchOffsetAlignment=256`; `accelerationStructureIndirectBuild=false`, `accelerationStructureHostCommands=false` |
@@ -278,7 +284,8 @@ is superseded by this rebuild.
 - **Windows / NVIDIA / AMDVLK / RDNA3.5.** Windows RDNA2 is untested pending AMD Windows driver capability (heap
   availability on RX 6000 is the open question; not permanently unsupported). NVIDIA is relaxed, outside current
   acceptance; #233/#262/#223/#238 and renderer #18 stay open. AMDVLK lacks the heap and untyped pointers (local
-  `rg_tests` 27 passed / 24 skipped) and is excluded. RDNA3.5 has no hardware or evidence. llvmpipe is
+  `rg_tests` at `325700f` + M9: 74 cases, 41 passed / 33 skipped, 748 assertions, `heap: descriptorHeap=unsupported`;
+  27 passed / 24 skipped at `d636ee7`) and is excluded. RDNA3.5 has no hardware or evidence. llvmpipe is
   correctness/validation only and never hardware evidence.
 
 ## 2. What the 2026-12-18 scope changes
@@ -289,7 +296,7 @@ is superseded by this rebuild.
 | M1, M2, M4, M6, M7, M8, M10, M12, M13 | Unchanged in substance. All three RADV rows expose the required features (measured; D24S8 unsupported; cooperative matrix absent on RDNA2, present on RDNA3/RDNA4; descriptor sizes 16/64/16 vs 16/32/16; AS=16 on all three; mesh limits identical). RDNA3/RDNA4 rows are now measured, not pending. |
 | M3 | Not feasible as written without NVIDIA. Reduced to a byte-exact heap structured-buffer probe on RADV RDNA2/RDNA3/RDNA4 + documented NVIDIA divergence and workaround; 2–4 days. **#407** created; #233/#262 stay open. |
 | M5 | NVIDIA RTX 30 acceptance removed; #223/#238/renderer #18 become open, outside-acceptance rows. Root-data BDA compute ray query is proven at driver level on **all three** RADV rows; RT-pipeline `TraceRay` variant and graph integration remain; no passing heap-AS RT row yet; keep #287. Effort 6–10 days (+4–8 mapping fallback). **#399** created. |
-| M9 | Closes as a written matrix/design decision, not a second binding tier. RADV RDNA2/RDNA3/RDNA4 have the heap; Windows RDNA2 untested pending AMD Windows driver capability (not permanently unsupported); AMDVLK excluded; NVIDIA relaxed; RDNA3.5 no hardware. Revisit only if a supported consumer device lacks the heap. **#401** created. |
+| M9 | **Closed by written matrix + decision (landed 2026-12-19, #401)**, not a second binding tier. RADV RDNA2/RDNA3/RDNA4 have the heap; Windows RDNA2 untested pending AMD Windows driver capability (not permanently unsupported); AMDVLK excluded; NVIDIA relaxed; RDNA3.5 no hardware. Revisit only if a supported consumer device lacks the heap. Matrix in `docs/RenderDevice.md`; heap-less rejection test in `rg_tests`. |
 | M11 | "Dedicated transfer family" acceptance is not achievable on **any** of the three RADV rows (no transfer-only family; family 1 compute+transfer is the non-graphics option). Reword to transfer-capable selection + same-family dependency + cross-execution ownership. **#403** created. |
 | M12 | Evidence corrected again: barriers hard-code mip 0/layer 0; multi-layer views violate VUID 04973; multi-mip attachments violate VUID 12486. Split M12a (fix, 3–5 days; **P1**) and M12b (ranges/views/tracking, 8–14 days); M12a is pulled earlier and is a KTX2/mip first-delivery dependency. **#404** created. |
 | Review/process | RDNA2/RDNA3/RDNA4 rows satisfy the two-machine rule for hardware rows; RDNA3/RDNA4 are remote hosts. RDNA4 GPU1 is busy and must not be used. The RTX 3090 host is no longer required for acceptance; it may still review device-independent changes. |
@@ -314,7 +321,7 @@ two-machine review). Ranges are low/high, not commitments.
 | M6 | **Feasible**; minimal contract first | 2–4 minimal; 10–18 full | Build sizing/scratch/lifetime; persistent-vs-per-slot; in-flight > 1 (G2) | [#400](https://github.com/v3c70r/Muyo/issues/400) |
 | M7 | **Feasible** | 7–12 | Resolve-pairing API; depth roles/modes; D24S8 unsupported on all three; pipeline matching | [#144](https://github.com/v3c70r/Muyo/issues/144) |
 | M8 | **Feasible**; small after M4 | 3–5 with M4 (5–8 standalone) | Device-owned 12/13 feature structs; unsupported-tier testing; cooperative matrix separate (RDNA3/RDNA4 present, RDNA2 absent) | [#80](https://github.com/v3c70r/Muyo/issues/80) |
-| M9 | **Close by decision + matrix** | 3–6 | Windows RDNA2 untested pending AMD driver capability (not permanently unsupported); RDNA3.5 no hardware; external AMD/DXVK claims need citations | [#401](https://github.com/v3c70r/Muyo/issues/401) (+#408) |
+| M9 | **Closed by decision + matrix (landed 2026-12-19)** | 3–6 | Windows RDNA2 untested pending AMD driver capability (not permanently unsupported); RDNA3.5 no hardware; AMD/DXVK claims are now cited in `docs/RenderDevice.md`/plan §11; RDNA3/RDNA4 current-stack re-run pending in #408 | [#401](https://github.com/v3c70r/Muyo/issues/401) (+#408) |
 | M10 | **Feasible; split or defer** | 2–4 contract; 8–14 caches; +15–25 parallel; full 23–40 | Single-threaded caches/pools; TSan is device-free only; no CI TSan | [#402](https://github.com/v3c70r/Muyo/issues/402) |
 | M11 | **Partially feasible; wording wrong** | 10–18 Muyo + 3–5 renderer | No transfer-only family on any of the three RADV rows; family 1 compute+transfer; same-family wait edge; cross-execution ownership | [#403](https://github.com/v3c70r/Muyo/issues/403) |
 | M12 | **Feasible; latent barrier bug; M12a P1** | 11–19 (3–5 M12a fix + 8–14 M12b ranges) | Every image barrier is mip0/layer0 today; multi-layer views and multi-mip attachments fail; M12a before KTX2/mip first delivery | [#404](https://github.com/v3c70r/Muyo/issues/404) |
@@ -473,7 +480,8 @@ present, RDNA2 absent; lazy #72). 3–5 days once M4 tiers exist.
 **Verified:** D1 keeps the heap floor and no fallback; the renderer requests both heap extensions unconditionally
 and fails without them; AMDVLK lacks both; RADV RDNA2, RDNA3 and RDNA4 all have both (measured). **Under the
 2026-12-18 matrix:** D1's reopened-by condition ("a supported consumer device without the extension") is not
-met while Windows RDNA2 is untested. Close M9 as a written **supported-device matrix + decision**: Linux/RADV
+met while Windows RDNA2 is untested. **Closed (2026-12-19) as a written supported-device matrix + decision:**
+Linux/RADV
 with Mesa 26.1+ (RADV descriptor heap merged in 26.1, enabled by default from 26.2; verified on 26.3.1) on
 RDNA2, RDNA3 and RDNA4; Windows RDNA2 untested pending AMD Windows driver capability (not permanently
 unsupported); AMDVLK excluded; NVIDIA relaxed; RDNA3.5 no hardware; non-heap devices named excluded. Add a
@@ -481,6 +489,21 @@ heap-less `Build()` rejection test; record RDNA2/RDNA3/RDNA4 runs. Effort 3–6 
 tier would be 60–120+ days and is not recommended. Revisit only if a supported consumer device lacks the heap.
 Note linux lavapipe CI skips heap cases; a green lavapipe run is not heap evidence. Hardware rows/setup:
 [#408](https://github.com/v3c70r/Muyo/issues/408).
+
+**Landed (2026-12-19).** The matrix, D1 answer, external AMD/DXVK citations and measured rows are in
+[`RenderDevice.md`](RenderDevice.md), "Supported devices"; the graph-side summary and failure-index guidance
+are in [`RenderGraph.md`](RenderGraph.md); the guarantee row is in [`Consumers.md`](Consumers.md); the D1
+answer is in [`DescriptorHeap-Bindless-Design.md`](DescriptorHeap-Bindless-Design.md); and `docs/README.md` /
+`README.md` link the matrix. The heap-less rejection test
+(`RenderGraph standalone: a shader node on a heap-less device is rejected at Build naming the heap`,
+`src/tests/RenderGraphStandaloneTests.cpp`) covers a COPY graph that still runs and a shader node that fails
+at `Build()` naming the node, the descriptor heap and the two required extensions. Current-stack RDNA2 runs
+(Debug and Release): `tests` 1395 assertions / 114 cases; `rg_tests` 74 cases, 72 passed / 2 skipped, 1413
+assertions default and 73 passed / 1 skipped, 1414 assertions RT; two deliberate `vkWaitForFences` VUIDs.
+AMDVLK exclusion re-measured: `rg_tests` 74 cases, 41 passed / 33 skipped, 748 assertions, `heap:
+descriptorHeap=unsupported`. RDNA3/RDNA4 retain the measured #408 rows (device, Mesa, descriptor sizes,
+AS=16) plus the 325700f stack counts (73 cases / 1409 assertions default before M9's added case); a
+current-stack RDNA3/RDNA4 re-run and RDNA3 image-stride re-verification stay in #408.
 
 ### M10 — Parallel recording and thread-safe graph state (P2; #402)
 
@@ -603,7 +626,8 @@ rows. RDNA4 is the performance host, while RDNA2/RDNA3 are correctness rows.
 
 The issues are now filed and the board updated (Muyo #397–#408; renderer #29–#34; #197/#144/#80 extended;
 #144/#287 raised to P1; #197/#144 gained `api-change`; renderer #2 critical path `Yes`). The order below is the
-recommendation recorded in the requirements doc.
+recommendation recorded in the requirements doc; by 2026-12-19 M1, M2, M12a, G1, the reduced M3 probe and M9
+have landed in Muyo.
 
 1. **Record the matrix decision (M9 #401), fix G1 (#406) and apply the documents' corrections** — 3–6 days for
    M9, 1–2 for G1; no code risk. M9 unblocks planning and closes the binding floor before formats freeze.
@@ -752,6 +776,8 @@ applied to these documents on 2026-12-18.
   heap cases skip on all three RADV rows.
 - M11's dedicated-transfer-only acceptance row has no hardware on any RADV row; it is a loudly skipped case.
 - RDNA3.5 has no hardware; whether NVIDIA rows return to acceptance is open.
+- M9 follow-up: RDNA3/RDNA4 current-stack re-runs (the 2026-12-18 #408 rows are at Muyo `d636ee7`) and the
+  RDNA3 image-descriptor stride re-verification stay in [#408](https://github.com/v3c70r/Muyo/issues/408).
 - M6 full graph-owned AS (P2 follow-up) and M10b parallel recording stay deferred unless needed.
 - RDNA4 renderer rebuild reproducibility is now verified for the 2026-12-18 working-tree snapshot; the GUI app
   was not run on RDNA4 (no X11/Wayland display in the SSH session).
@@ -822,6 +848,15 @@ this repository.
   `asprobe-system-26.3.2.txt`, `muyo-*-system-26.3.2.{out,err}`); remote `~/work/renderer-wip/` (snapshot build
   trees), `~/work/logs/`, `~/local/devdeps/root` (user-space `libxkbcommon-dev`). Snapshot: base `7c1be21` +
   uncommitted WIP, diff sha256 `c83fb36bb2c7eafea8829b187dc9ef61473bce0092ad2bcba0a10bb9d17f2e52`.
+- **M9 supported-device matrix and heap-floor closure (2026-12-19, #401):** matrix, D1 answer, external
+  AMD/DXVK citations and measured rows in `docs/RenderDevice.md` ("Supported devices"); graph-side summary in
+  `docs/RenderGraph.md`; guarantee row in `docs/Consumers.md`; D1 answer in
+  `docs/DescriptorHeap-Bindless-Design.md`; heap-less `Build()` rejection test in
+  `src/tests/RenderGraphStandaloneTests.cpp`. Measured locally on the `325700f` + M9 stack (RDNA2
+  `qgu-z13`): Debug and Release `tests` 1395 assertions / 114 cases; `rg_tests` 74 cases, 72 passed / 2
+  skipped, 1413 assertions default and 73 passed / 1 skipped, 1414 assertions RT; two deliberate
+  `vkWaitForFences` VUIDs; AMDVLK 2025.Q2.1 exclusion run `rg_tests` 74 cases (41 passed / 33 skipped), 748
+  assertions, `heap: descriptorHeap=unsupported`. RDNA3/RDNA4 rows remain the 2026-12-18 #408 measurements.
 - **Issue/board record (2026-12-18):** `/tmp/feasibility/issues-created.md`, `/tmp/feasibility/*-final.md`
   (18 issue bodies), `/tmp/feasibility/comments/`, `board-after.json`; 18 new issues + board items, 11 anchor
   comments.
@@ -859,10 +894,11 @@ this repository.
   meshlet compiler [#31](https://github.com/v3c70r/muyo-renderer/issues/31); benchmark [#32](https://github.com/v3c70r/muyo-renderer/issues/32);
   assets [#33](https://github.com/v3c70r/muyo-renderer/issues/33); phase-1 tracker [#34](https://github.com/v3c70r/muyo-renderer/issues/34);
   CI [#4](https://github.com/v3c70r/muyo-renderer/issues/4).
-- **Known limits of this assessment:** all three rows are RADV Linux only — no Windows, NVIDIA, RDNA3.5 or
-  AMDVLK hardware rows; BDA path proven only for compute ray query (not RT-pipeline `TraceRay` or Muyo graph
-  integration); no passing heap-AS RT row; no mesh draw executed on any row; GPU1 busy; all baselines are
-  Debug builds; RDNA4 GUI app not run (no display), though the full renderer test suite and `muyo_assetc` were
+- **Known limits of this assessment:** all three rows are RADV Linux only — no Windows, NVIDIA or RDNA3.5
+  hardware rows; AMDVLK is an exclusion run only; BDA path proven only for compute ray query (not RT-pipeline
+  `TraceRay` or Muyo graph integration); no passing heap-AS RT row; no mesh draw executed on any row; GPU1
+  busy; the renderer snapshot baselines are Debug builds, while M9's Muyo runs cover Debug and Release; RDNA4
+  GUI app not run (no display), though the full renderer test suite and `muyo_assetc` were
   built and verified on RDNA4 from the renderer first-slice snapshot; RDNA4 system-wide SDK/VVL install still needs
   root; effort ranges exclude review latency; the verified first-slice work (meshlet compiler/package, asset
   fetch, texture/mip/importer changes; renderer #29/#30/#31/#33) is tracked in `muyo-renderer` PR #36 and is not

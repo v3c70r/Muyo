@@ -2222,9 +2222,12 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
 
         if (m_services.descriptorHeap == nullptr)
         {
-            throw std::runtime_error("Node '" + rgn.name +
-                                     "' needs the descriptor heap, but RenderGraphServices::descriptorHeap "
-                                     "is null (the graph path is heap-only since B1b).");
+            throw std::runtime_error(
+                "Node '" + rgn.name +
+                "' needs the descriptor heap, but RenderGraphServices::descriptorHeap is null: the graph path "
+                "is heap-only (B1b) and this device was created without VK_EXT_descriptor_heap + "
+                "VK_KHR_shader_untyped_pointers; request both extensions when creating the device (see "
+                "docs/RenderDevice.md, Supported devices).");
         }
         if (rgn.queueType == QueueType::RAY_TRACING && !m_services.device->IsRayTracingPipelineEnabled())
         {

@@ -1,6 +1,6 @@
 # GPU-driven real-time renderer: plan for RADV RDNA2–RDNA4
 
-**Status:** proposal, revised 2026-12-18, against `muyo-renderer` `7c1be21` and Muyo `d636ee7` (this
+**Status:** proposal, revised 2026-12-19, against `muyo-renderer` `7c1be21` and Muyo `325700f` (with M9, this
 repository). No renderer feature in this plan has landed on `muyo-renderer` `main` (`7c1be21`). A first offline
 asset slice — the Sponza fetch manifest/script, the `muyo_assetc` meshlet compiler/package, texture mip generation
 with a reduced-resolution import path, multi-scene import, and per-submesh transparency classification — is being
@@ -16,6 +16,18 @@ plus existing [#2](https://github.com/v3c70r/muyo-renderer/issues/2)/[#18](https
 Muyo `d636ee7`, and the 2026-12-17/2026-12-18 hardware probes on the RDNA2, RDNA3 and RDNA4 hosts.
 **Muyo side:** [Muyo-Requirements.md](Muyo-Requirements.md) lists the library requirements; the evidence and
 feasibility assessment is in [Muyo-Requirements-Feasibility.md](Muyo-Requirements-Feasibility.md).
+
+**Muyo implementation status (2026-12-19, batch 2).** The Muyo-side gaps recorded in the 2026-12-18 assessment
+below are superseded by landed work on Muyo `master`: G1 (#406), M12a/M12b (#404), M1 (#397), M2 timing (#197),
+M3 reduced (#407), M4 (#398), M5 (#399), M6 phase-3 minimum (#400) and M9 (#401). M5 proves the root-data TLAS
+for both compute ray query and RT-pipeline `TraceRay` on RDNA2 (16-byte AS); the RDNA3/RDNA4 headless stack rows
+also pass (`tests` 1714/130, `rg_tests` 99 cases / 2233 assertions), and M12b adds per-use image ranges/views.
+Renderer-side work remains: M5 shader migration and RT
+heap unskipping ([muyo-renderer#40](https://github.com/v3c70r/muyo-renderer/issues/40)), the M6
+`GetBackingBufferUsage` wrapper update ([#41](https://github.com/v3c70r/muyo-renderer/issues/41)), mesh-path
+wiring, and KTX2/mips. Statements below that describe M1/M2/M4/M5/M6/M12/M9 as unlanded record the 2026-12-18
+assessment; current state is in [Muyo-Requirements.md](Muyo-Requirements.md) and
+[RenderDevice.md](RenderDevice.md), "Supported devices".
 
 **Decisions taken on 2026-12-17:** keep the heap-only binding floor and track RDNA2 on RADV/Linux; write a
 visibility buffer first; run the heap acceleration-structure/RT investigation in Muyo in parallel with the
@@ -52,8 +64,8 @@ bundling them into the first cut would make neither correctness nor performance 
   path is the oracle and fallback until the new path reaches parity.
 - **Tracing:** compute-shader `VK_KHR_ray_query`, starting with ray-traced shadows and diffuse GI (DDGI);
   broad path tracing and ReSTIR PT are not on the RDNA2 critical path. The TLAS representation is the root-data
-  device-address path (Muyo M5 #399), proven for compute ray query on all three RADV rows; the RT-pipeline
-  variant remains to prove.
+  device-address path (Muyo M5 #399), proven for compute ray query and RT-pipeline `TraceRay` on RADV RDNA2;
+  the RDNA3/RDNA4 headless stack rows also pass.
 - **Scope of the first delivery:** alpha-masked foliage and a textured core scene are in scope alongside the
   geometry front-end. KTX2/BCn texture loading, a full mip chain and VRAM/lazy-upload handling are first-delivery
   prerequisites, not phase-2 cleanup. Clay rendering is a bring-up milestone, not the final gate.
@@ -74,7 +86,7 @@ KTX2 are **not** in this non-goal list any more: they are first-delivery require
 | Geometry | Four RGBA16F targets plus D32 in [`GBufferPass.cpp`](https://github.com/v3c70r/muyo-renderer/blob/7c1be21/src/app/Passes/GBufferPass.cpp); one `VkDrawIndexedIndirectCommand` per submesh, no culling in the app | The app path is not GPU-driven. A tested GPU frustum-culling compute path **already exists** (`shaders/prepareDrawCmdBuffer.comp.heap.slang`, `DRAW_COMMAND_BUFFER` count, async-compute test in `RenderGraphBuilderTest.cpp:3311–3710`) but is not wired into the app. The building block for culling and indirect count is there. |
 | Bindings | Muyo's graph is **descriptor-heap-only**: Vulkan 1.4 plus `VK_EXT_descriptor_heap` and `VK_KHR_shader_untyped_pointers`; Muyo D1 explicitly keeps **no descriptor-set fallback** ([design](DescriptorHeap-Bindless-Design.md)) | Measured: all three RADV rows have the heap extensions; AMDVLK lacks them; Windows is untested. A device without them cannot run the graph at all. This is a matrix decision (section 9), no longer the largest blocker. |
 | Mesh stages | The device layer knows `VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT` and a caller can request the extension; a graph graphics node is validated as **exactly two modules** and `CreatePipelineFromPSODesc` assumes vertex + fragment; only `vkCmdDrawMeshTasksEXT` is loaded | A mesh + fragment pass needs a Muyo graph change (M1 #397), not only a shader. **Shader compilation and reflection already work**: SDK Slang 2026.17 compiles mesh modules with heap capabilities, and SPIRV-Reflect reports the mesh stage. |
-| Ray tracing | `FEATURE_RAY_TRACING` is off by default; the app requests the RT-pipeline extension when it is on. There is no `VK_KHR_ray_query`. AS descriptor is 16 bytes on all three RADV rows while Slang's `.Handle` is 8, so the graph rejects RT nodes and the renderer RT heap cases skip | The RT pipeline path is not the target (section 5). A **root-data TLAS probe passes** for compute ray query on RDNA2, RDNA3 and RDNA4 (`OpConvertUToAccelerationStructureKHR`, normal and heap-flagged null-layout pipelines, 0 validation errors/warnings). The RT-pipeline `TraceRay` variant is unproven; there is **no passing heap-AS RT row** yet. |
+| Ray tracing | `FEATURE_RAY_TRACING` is off by default; the app requests the RT-pipeline extension when it is on. There is no `VK_KHR_ray_query`. AS descriptor is 16 bytes on all three RADV rows while Slang's `.Handle` is 8, so the graph rejects RT nodes and the renderer RT heap cases skip | **Superseded by M4/M5 (2026-12-19):** `VK_KHR_ray_query` is a runtime tier (M4), and the graph binds a TLAS through root-data BDA instead of a heap AS descriptor (M5). Compute ray query and RT-pipeline `TraceRay` are proven on RADV RDNA2 with a 16-byte AS descriptor (`OpConvertUToAccelerationStructureKHR`, hit/t against a CPU reference), and the RDNA3/RDNA4 headless stack rows pass (`rg_tests` 99 cases / 2233 assertions). The renderer RT heap cases still skip until its `.Handle` shaders are migrated to the address constructor ([muyo-renderer#40](https://github.com/v3c70r/muyo-renderer/issues/40)). |
 | Assets | [`SceneImporter.cpp`](https://github.com/v3c70r/muyo-renderer/blob/7c1be21/src/Scene/SceneImporter.cpp) is ASCII-glTF only, rejects `alphaMode == MASK`, ignores `byteStride`/TANGENT/COLOR_0/doubleSided; textures are RGBA8 single-mip ([`Texture.h`](https://github.com/v3c70r/muyo-renderer/blob/7c1be21/src/RenderResources/Texture.h)) and loaded eagerly | Base Sponza exists only in `~/Downloads` (3.75 M tris, 2.05 M verts, 72 4K images, 27 OPAQUE + 1 BLEND, no MASK). Add-ons, Candles, Knight, Jungle Ruins and a material lab are absent. `72 × 4096² × 4 B ≈ 4.5 GiB` exceeds the RDNA2 host's 4.86 GiB and RDNA3's 4.50 GiB device-local budgets. Alpha foliage cannot be tested until Trees/Ivy are fetched; the textured core scene needs KTX2/mips/lazy upload. |
 | Measurement | No GPU timestamps, pipeline statistics or benchmark mode. Muyo's graph trace has reserved timing fields, not measurements ([`RenderGraphTrace.h`](../src/RenderGraph/RenderGraphTrace.h)) | The timing/counter work (M2 #197) has to be part of the plan, not a later cleanup. |
 
@@ -234,10 +246,14 @@ renderer-local bypasses would leave the graph's barriers and pipeline cache blin
   [DescriptorHeap-Bindless-Design.md](DescriptorHeap-Bindless-Design.md) §16; off the critical path on the
   current matrix, but it covers the data shape the culling pass uses.
 - **M12a** ([#404](https://github.com/v3c70r/Muyo/issues/404)): fix the hard-coded mip 0/layer 0 image barriers
-  and the multi-layer view/multi-mip attachment handling before KTX2/mip textures are sampled.
-- Ray-query support is a later Muyo slice (**M4** [#398](https://github.com/v3c70r/Muyo/issues/398), **M5**
+  and the multi-layer view/multi-mip attachment handling before KTX2/mip textures are sampled. **Landed:**
+  M12a merged in #413; M12b (per-use ranges/views, per-subresource barriers) landed in the batch-2 stack; the
+  documented boundaries are in [#417](https://github.com/v3c70r/Muyo/issues/417).
+- Ray-query support (**M4** [#398](https://github.com/v3c70r/Muyo/issues/398), **M5**
   [#399](https://github.com/v3c70r/Muyo/issues/399), **M6** [#400](https://github.com/v3c70r/Muyo/issues/400)):
-  enable `VK_KHR_ray_query`, compile query shaders, and implement the root-data TLAS representation (section 5).
+  **Landed** in the 2026-12-19 batch-2 stack — runtime tiers and feature-chain verification, root-data BDA for
+  ray query and RT-pipeline `TraceRay`, and the host-owned AS contract; full graph-owned AS remains the P2
+  follow-up in #400.
 - Shader compilation rules for mesh stages already work with the pinned SDK Slang 2026.17, and reflection
   already reports the mesh stage; they are **not** a Muyo change.
 
@@ -280,15 +296,17 @@ renderer-local bypasses would leave the graph's barriers and pipeline cache blin
   `RaytracingAccelerationStructure(uint64)` lowers to `OpConvertUToAccelerationStructureKHR` with no heap AS
   descriptor, and a normal plus a descriptor-heap-flagged null-layout compute pipeline returned the correct
   triangle hit (`CommittedStatus=1`, `t=2.00`, 0 validation errors/warnings) on **RDNA2, RDNA3 and RDNA4**.
-  This is compute ray query only: the **RT-pipeline `TraceRay` variant is unproven**, and the direct `.Handle`
-  heap AS path remains mismatched (AS descriptor 16 bytes vs Slang's 8-byte stride) on all three rows, so
-  **no passing heap-AS RT row exists yet**. The renderer RT heap graph cases skip on all three hosts (the RDNA3
-  full RT build skips 5 RT cases; RDNA2 and RDNA4 RT subsets skip 4); the null-layout RT pipeline itself
-  creates. A renderer-side RT design commits to ray-query compute first and to RT-pipeline `TraceRay` only after
-  the M5 spike proves that variant.
-- The Muyo work is M4 (runtime ray query/tiers), M5 (AS representation: root-data BDA leading, mapping fallback)
-  and M6 (phase-3 minimum: documented host-owned AS contract). NVIDIA rows (#223/#238/renderer #18) stay open
-  but are outside current acceptance; #287 is not NVIDIA-specific and must be fixed.
+  **M5 (#399) has since proven both variants on RADV RDNA2:** compute ray query and RT-pipeline `TraceRay`
+  through root-data BDA (16-byte AS descriptor; `TraceRay` with ray query disabled; hit/t against a CPU
+  reference), with in-flight >1 and async-compute handover cases. The direct `.Handle` heap AS path remains
+  mismatched (AS descriptor 16 bytes vs Slang's 8-byte stride) on all three rows and is not used by the graph.
+  The renderer RT heap graph cases still skip until its shaders migrate to the address constructor
+  ([muyo-renderer#40](https://github.com/v3c70r/muyo-renderer/issues/40)); the RDNA3/RDNA4 top-stack rows are at
+  the stack head/reviewer.
+- The Muyo work — M4 (runtime ray query/tiers), M5 (root-data BDA representation) and M6 (phase-3 minimum
+  host-owned AS contract) — **landed in the 2026-12-19 batch-2 stack**; full graph-owned AS remains the P2
+  follow-up in #400. NVIDIA rows (#223/#238/renderer #18) stay open but are outside current acceptance; #287 is
+  fixed in M4.
 - Alpha-tested leaves cannot be ignored by ray-traced shadows/GI, and the trees/Ivy are now in the first
   delivery. Start with an alpha-aware any-hit ray query for the tree cards, measure the divergence cost on
   RDNA2/RDNA3 and RDNA4, and evaluate an opacity-micromap or proxy path only where the hardware exposes it. Do
@@ -390,7 +408,7 @@ Performance tracking is a first-class subsystem, sized to the fact that the rend
   least three repetitions with a warm-up; discard shader/pipeline compilation frames. On machines without
   locked clocks, record that; RDNA4's core/memory clocks are observed but not locked.
 
-**Measured RADV rows (2026-12-18)**
+**Measured RADV rows (2026-12-18; Muyo rows refreshed 2026-12-19)**
 
 Common to all three RADV rows: RADV, Vulkan 1.4.363, SDK and validation layer 1.4.363; Mesa 26.3.1 on RDNA2
 and RDNA3, Mesa 26.3.2 on RDNA4 (updated 2026-12-18 evening). `VK_EXT_descriptor_heap` + `VK_KHR_shader_untyped_pointers`; `maxPushDataSize=256`,
@@ -412,13 +430,13 @@ pipelines; triangle hit, `t=2.00`, 0 validation errors/warnings); RT-pipeline `T
 
 | Row | Hardware | OS / driver / toolchain | Measured state | Role |
 | --- | --- | --- | --- | --- |
-| **RDNA2** — `qgu-z13` | Radeon 680M (Rembrandt, `1002:1681`, iGPU), 5.30 GiB device-local (~4.86 GiB budget), 232 extensions | RADV, Mesa 26.3.1, Vulkan 1.4.363, SDK/VVL 1.4.363; RADV selected by disabling the AMD implicit layer | Heap 16/64/16/16, AS=16; mesh, RT; coop matrix absent; D24S8 unsupported; no transfer-only family; BDA probe passes. Muyo `tests` 1012/95; `rg_tests` 49+2/657 (default), 50+1/658 (RT); renderer default 127 (126+1)/1855, RT subset 6 (2+4). | Correctness/validation row; reference RADV row; not representative AAA performance |
-| **RDNA3** — `qgu-mini-builder` | Radeon 740M (RADV PHOENIX2, Phoenix2 `1002:15c8`, iGPU, PCI `0000:09:00.0`), 5.25 GiB device-local (~4.50 GiB budget), 249 extensions; 12 cores, 14 GiB RAM | RADV, Mesa 26.3.1, Vulkan 1.4.363, SDK/VVL 1.4.363; no AMDVLK ICD/IPC, no AMD implicit layer | Heap 16/32/16/16, AS=16; mesh, RT; coop matrix 14 sets; D24S8 unsupported; no transfer-only family; BDA probe passes. Muyo `tests` 1012/95; `rg_tests` 49+2/656 (default), 50+1/657 (RT); renderer default 127 (126+1)/1854, RT full 133 (128+5)/1866, RT subset 6 (2+4). | Correctness/validation row; independent review host; not representative AAA performance |
-| **RDNA4** — `qgu-big-brain` | 2× AMD Radeon AI PRO R9700 (RDNA4, `1002:7551`, gfx1201, 32 GiB each); RADV/Mesa 26.3.2 reports `AMD Radeon AI PRO R9700 (RADV GFX1201)`. GPU0 `0000:03:00.0` (ASRock `5413`, `renderD129`/`card2`) used; GPU1 `0000:83:00.0` busy (~34 GB VRAM) and untouched; ASPEED display GPU. 32 cores, 125 GiB RAM, PCIe 5.0 ×16 | **System RADV Mesa 26.3.2** + SDK/loader/VVL 1.4.363 under `~/local/vulkansdk-1.4.363`; X11 + Wayland GLFW build verified (needs `libxkbcommon-dev`, supplied user-space); system loader 1.3.275 is bypassed by the SDK loader env. Root still needed for SDK/VVL system-wide install and `libxkbcommon-dev` | Heap 16/32/16/16, AS=16; mesh, RT; coop matrix 20 sets; D24S8 unsupported; no transfer-only family; BDA probes pass. Muyo `tests` 1012/95; `rg_tests` 49+2/656, 50+1/657. Separate first-slice snapshot rebuilt + full tests in **Debug and Release**: default **141 (140+1)/39851, RT 147 (142+5)/39863** each, 5 RT skips on AS=16; `muyo_assetc` validates all four core packages. Perf sanity: ~611 GB/s copy, ~19.6 TFLOP/s simple FMA. | **Preferred performance host**; correctness/validation row; GPU0 only |
+| **RDNA2** — `qgu-z13` | Radeon 680M (Rembrandt, `1002:1681`, iGPU), 5.30 GiB device-local (~4.86 GiB budget), 232 extensions | RADV, Mesa 26.3.1, Vulkan 1.4.363, SDK/VVL 1.4.363; RADV selected by disabling the AMD implicit layer | Heap 16/64/16/16, AS=16; mesh, RT; coop matrix absent; D24S8 unsupported; no transfer-only family; BDA probe passes. Muyo at `325700f` + M9 (2026-12-19, Debug and Release): `tests` 1395/114; `rg_tests` 74 cases (72+2)/1413 (default), 74 (73+1)/1414 (RT), 2 deliberate VUIDs; Muyo at `d636ee7`: `tests` 1012/95, `rg_tests` 49+2/657, 50+1/658; renderer default 127 (126+1)/1855, RT subset 6 (2+4) at `7c1be21`. | Correctness/validation row; reference RADV row; not representative AAA performance |
+| **RDNA3** — `qgu-mini-builder` | Radeon 740M (RADV PHOENIX2, Phoenix2 `1002:15c8`, iGPU, PCI `0000:09:00.0`), 5.25 GiB device-local (~4.50 GiB budget), 249 extensions; 12 cores, 14 GiB RAM | RADV, Mesa 26.3.1, Vulkan 1.4.363, SDK/VVL 1.4.363; no AMDVLK ICD/IPC, no AMD implicit layer | Heap 16/32/16/16, AS=16; mesh, RT; coop matrix 14 sets; D24S8 unsupported; no transfer-only family; BDA probe passes. Muyo at `d636ee7`: `tests` 1012/95, `rg_tests` 49+2/656 (default), 50+1/657 (RT); at `325700f` the stack reports `tests` 1395/114, `rg_tests` 73 cases/1409 assertions default (pre-M9; M9 adds one case and three assertions, measured on RDNA2; a current-stack re-run stays in #408); renderer default 127 (126+1)/1854, RT full 133 (128+5)/1866, RT subset 6 (2+4). | Correctness/validation row; independent review host; not representative AAA performance |
+| **RDNA4** — `qgu-big-brain` | 2× AMD Radeon AI PRO R9700 (RDNA4, `1002:7551`, gfx1201, 32 GiB each); RADV/Mesa 26.3.2 reports `AMD Radeon AI PRO R9700 (RADV GFX1201)`. GPU0 `0000:03:00.0` (ASRock `5413`, `renderD129`/`card2`) used; GPU1 `0000:83:00.0` busy (~34 GB VRAM) and untouched; ASPEED display GPU. 32 cores, 125 GiB RAM, PCIe 5.0 ×16 | **System RADV Mesa 26.3.2** + SDK/loader/VVL 1.4.363 under `~/local/vulkansdk-1.4.363`; X11 + Wayland GLFW build verified (needs `libxkbcommon-dev`, supplied user-space); system loader 1.3.275 is bypassed by the SDK loader env. Root still needed for SDK/VVL system-wide install and `libxkbcommon-dev` | Heap 16/32/16/16, AS=16; mesh, RT; coop matrix 20 sets; D24S8 unsupported; no transfer-only family; BDA probes pass. Muyo at `d636ee7`: `tests` 1012/95, `rg_tests` 49+2/656, 50+1/657; at `325700f` the stack reports `tests` 1395/114, `rg_tests` 73 cases/1409 assertions default (pre-M9; M9 adds one case; a current-stack re-run stays in #408). Separate first-slice snapshot rebuilt + full tests in **Debug and Release**: default **141 (140+1)/39851, RT 147 (142+5)/39863** each, 5 RT skips on AS=16; `muyo_assetc` validates all four core packages. Perf sanity: ~611 GB/s copy, ~19.6 TFLOP/s simple FMA. | **Preferred performance host**; correctness/validation row; GPU0 only |
 | **RDNA2 Windows / AMD** | RX 6000 | Windows / AMD driver | Untested; pending AMD Windows driver capability (heap availability on RX 6000 is the open question). Not permanently unsupported; no fallback tier approved now. | Pending — not a current gate |
 | **RDNA3.5** | Ryzen AI / Radeon 800M-class | Linux/RADV, Windows/AMD | No hardware or driver evidence. | Not in matrix |
 | **NVIDIA RTX 30/40/50** | RTX 3060 (Windows), RTX 3090 (Linux), later cards | NVIDIA driver 595.99.02 (Vulkan 1.4.329, confirmed); #233 also records 620.70.10 as the then-current 3090 driver, not re-measured for M3; Slang 2026.17 | Relaxed and outside current acceptance. Confirmed on RTX 3090: heap `StructuredBuffer` reads of array-typed struct members return garbage (#262; `materials[0].textureIds[2]` read 65504 instead of 2, `PerObjData::vAABBMin[0]` read 1.0 from the wrong word); non-zero-offset member reads are suspected to drop their offset (#233; unconfirmed mechanism, confirmed part is value-dependent frustum-plane divergence 3.6/4.0/4.5/5.8 vs monotonic RADV). Scalar/vector/matrix members, top-level runtime arrays and element-stride indexing read correctly per #262. Workarounds in muyo-renderer at `7c1be21`: GBUFFER flattened to scalar-only buffers, culling reads `PerViewData` as a `StructuredBuffer<float>` slice and keeps `TODO(#262)` on `PerObjData::vAABBMin/Max`, test scenario 3 far plane relaxed to 4.0. Reopen only if an NVIDIA row returns to the matrix; #233/#262/#223/#238 and renderer #18 stay open. | Out of matrix |
-| **AMDVLK** | Local AMDVLK 2025.Q2.1 | Linux | Lacks `VK_EXT_descriptor_heap` and untyped pointers; excluded by the heap floor; local `rg_tests` 27 passed / 24 skipped. | Excluded |
+| **AMDVLK** | Local AMDVLK 2025.Q2.1 | Linux (Vulkan 1.4.313, LLPC) | Lacks `VK_EXT_descriptor_heap` and untyped pointers; excluded by the heap floor; local `rg_tests` at `325700f` + M9: 74 cases (41 passed / 33 skipped), 748 assertions, `heap: descriptorHeap=unsupported` (27/24 at `d636ee7`). | Excluded |
 | **llvmpipe** | Mesa 26.3.1 | Linux | Correctness/validation only; heap support depends on the Mesa version; never hardware or performance evidence. | Validation only |
 
 **M3 structured-buffer probe (#407, 2026-12-19).** The byte-exact heap probe described in
@@ -427,7 +445,8 @@ pipelines; triangle hit, `t=2.00`, 0 validation errors/warnings); RT-pipeline `T
 Radeon 740M / RADV PHOENIX2, Mesa 26.3.1) and RDNA4 GPU0 (`qgu-big-brain`, Radeon AI PRO R9700 / RADV GFX1201,
 system Mesa 26.3.2): 183/183 words matched the uploaded bytes across three elements, 1 case / 10 assertions;
 llvmpipe (Mesa 26.3.1) passed the same 183/183 as validation coverage. The current Muyo counts in the table
-above are the 2026-12-18 baseline and change with the M3 PR.
+above are the 2026-12-19 measurements and the recorded #408 rows; M9 (#401) refreshed the RDNA2 row locally and
+recorded the current-stack counts for RDNA3/RDNA4, with RDNA3/RDNA4 re-runs remaining in #408.
 
 **RDNA4 system-stack setup, GPU selection and verification (2026-12-18 evening).** System Mesa is now 26.3.2
 (`/usr/share/vulkan/icd.d/radeon_icd.json`); the SDK loader/VVL 1.4.363 remains under
@@ -469,13 +488,14 @@ loader, validation layer and the `[test device]` line.
    pending AMD Windows driver capability** and is not permanently excluded; no fallback tier is approved now.
    This blocks a Windows platform claim, not the first meshlet implementation; revisit if a supported consumer
    device is found to lack the heap.
-2. **Ray tracing has no passing heap-AS hardware row yet.** The root-data TLAS probe passes for compute ray
-   query on RDNA2/RDNA3/RDNA4, which de-risks the representation, but the RT-pipeline `TraceRay` variant is
-   unproven and the direct `.Handle` heap AS path still mismatches (AS=16 vs 8) on all three rows. The renderer
-   RT heap graph cases skip on all three. This blocks the RT-shadow/GI phases, not phase 1. It needs Muyo
-   M5 (#399) with M4 (#398) and M6 (#400), plus real-GPU runs on all three RADV rows.
-3. **The graph cannot create a mesh pipeline yet.** M1 (#397) is a Muyo change and a bounded prerequisite for
-   the first delivery. The gap is understood and filed; it is not an external blocker.
+2. **Ray tracing Muyo side landed; renderer migration and the full hardware matrix remain.** M4 (#398), M5
+   (#399) and the M6 phase-3 minimum (#400) landed in the 2026-12-19 batch-2 stack: root-data BDA is proven for
+   compute ray query and RT-pipeline `TraceRay` on RADV RDNA2 (16-byte AS; RDNA3/RDNA4 rows at the stack
+   head/reviewer). This blocks the RT-shadow/GI phases only through renderer work: migrating the RT heap
+   shaders/RT cases ([muyo-renderer#40](https://github.com/v3c70r/muyo-renderer/issues/40)) and adding
+   `GetBackingBufferUsage` to its AS wrapper ([muyo-renderer#41](https://github.com/v3c70r/muyo-renderer/issues/41)).
+3. **Mesh pipeline Muyo side landed; renderer wiring remains.** M1 (#397) landed in the 2026-12-19 stack; the
+   renderer's mesh/visibility path is still to be implemented (section 4), not an external Muyo blocker.
 4. **Alpha-mask/KTX2 first-delivery scope adds renderer prerequisites.** Base Sponza only is in `~/Downloads`;
    the add-ons/Candles are absent; the importer rejects MASK and ignores strides/TANGENT/COLOR_0/doubleSided;
    there is no KTX2/mip chain and RGBA8 textures alone exceed the iGPU budgets. Fetch manifest (#33), importer
@@ -492,11 +512,12 @@ loader, validation layer and the `[test device]` line.
 ### Decisions
 
 1. **Binding policy and matrix.** Accepted: keep the heap-only floor; Linux/RADV RDNA2, RDNA3 and RDNA4 form
-   the matrix (Mesa 26.1+; verified on 26.3.1); RDNA4 GPU0 is the performance host; RDNA2/RDNA3 are
+   the matrix (Mesa 26.1+; verified on 26.3.1 and 26.3.2); RDNA4 GPU0 is the performance host; RDNA2/RDNA3 are
    correctness/validation rows. Windows RDNA2 is untested pending AMD Windows driver capability, not
    permanently unsupported; AMDVLK is excluded by the heap floor; NVIDIA is relaxed and outside current
-   acceptance; RDNA3.5 has no hardware. No second binding tier is scheduled; M9 (#401) records the matrix and
-   the heap-less Build rejection test, and revisits if a supported consumer device lacks the heap.
+   acceptance; RDNA3.5 has no hardware. No second binding tier is scheduled; M9 (#401) landed the matrix
+   (`docs/RenderDevice.md`, "Supported devices"), the D1 answer and the heap-less Build rejection test on
+   2026-12-19, and revisits if a supported consumer device lacks the heap.
 2. **RT AS representation.** Accepted: root-data TLAS device address + `OpConvertUToAccelerationStructureKHR`
    is the leading candidate, now proven for compute ray query on all three RADV rows; the
    `VkShaderDescriptorSetAndBindingMappingInfoEXT` mapping path is the fallback. The spike/decision is first;
@@ -539,7 +560,7 @@ loader, validation layer and the `[test device]` line.
 
 | Phase | Scope | Gate |
 | --- | --- | --- |
-| **0. Enablement** | M9 matrix decision (#401); G1 depth clear (#406); M1 mesh pipeline (#397); M2 timestamps (#197); request/verify the mesh extension; benchmark mode (#32); scene fetch manifest (#33), importer alpha-mask/GLB/doubleSided/tangent (#29), KTX2/BCn/mips/VRAM (#2/#30), M12a (#404); baseline the legacy path | A trivial mesh+fragment descriptor-heap pipeline renders through the graph with validation clean on RADV RDNA2, RDNA3 and RDNA4 (RDNA4 build/test path verified on 2026-12-18; M1 mesh draw still to prove), and a GPU-written indirect count path is validated. The core scene (base + add-ons) is fetched and imported with alpha-mask and KTX2/mips; a baseline run record exists on RDNA4 GPU0 (performance) and the correctness rows. No RTX gate. |
+| **0. Enablement** | M9 matrix decision (#401; landed 2026-12-19); G1 depth clear (#406); M1 mesh pipeline (#397); M2 timestamps (#197); request/verify the mesh extension; benchmark mode (#32); scene fetch manifest (#33), importer alpha-mask/GLB/doubleSided/tangent (#29), KTX2/BCn/mips/VRAM (#2/#30), M12a (#404); baseline the legacy path | A trivial mesh+fragment descriptor-heap pipeline renders through the graph with validation clean on RADV RDNA2, RDNA3 and RDNA4 (RDNA4 build/test path verified on 2026-12-18; M1 mesh draw still to prove), and a GPU-written indirect count path is validated. The core scene (base + add-ons) is fetched and imported with alpha-mask and KTX2/mips; a baseline run record exists on RDNA4 GPU0 (performance) and the correctness rows. No RTX gate. |
 | **1. GPU-driven geometry (this request)** | Meshlet compiler (#31); instance and meshlet culling; two-phase Hi-Z; indirect mesh-shader visibility pass; debug resolve; IA reference; alpha-mask foliage bucket; textured core scene; tests and first performance matrix | Section 4.5. Geometry correctness against references; no per-object CPU draws; reported culling and mesh-shader gains on the same visibility output; the textured core scene with alpha-masked Trees/Ivy renders on RADV RDNA2/RDNA3/RDNA4 (correctness) and RDNA4 GPU0 (performance); validation clean; no RTX gate. |
 | **2. Visibility-buffer shading core** | Material resolve and compute shading bins; existing PBR port; material lab; retire the legacy GBUFFER/LIGHTING path when parity is reached; M13a (#405), M7 (#144), M8 (#80) as AA/upscaling/compositing needs them | The core scene renders with real materials on the same geometry path; a material-lab baseline exists; per-pass timing is stable on the RADV rows. |
 | **3. Ray-traced lighting and GI** | M4 (#398), M5 (#399), M6 minimum (#400); root-data TLAS; ray-traced shadows; DDGI; motion/denoise prerequisites; alpha-aware foliage queries | RT passes run with validated correctness on RADV RDNA2, RDNA3 and RDNA4; the BDA compute ray query and the RT-pipeline variant are proven (or the variant is recorded as unsupported with a named decision); budgets recorded; alpha-masked trees do not leak through opaque proxies; no NVIDIA gate. |

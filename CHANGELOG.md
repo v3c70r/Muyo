@@ -18,7 +18,27 @@ commit that deprecated it (#87).
 
 ### Added
 
-- **Host-owned acceleration-structure contract and in-flight guard (#400 M6).** Phase-3 minimum for M6:
+- **Supported-device matrix and heap-floor decision (#401, M9).** `docs/RenderDevice.md` gains a
+  "Supported devices" section stating the OS/driver/GPU matrix for the descriptor-heap-only graph:
+  **Linux/RADV Mesa 26.1+ on RDNA2, RDNA3 and RDNA4** is supported (measured on Mesa 26.3.1/26.3.2 with
+  loader/validation 1.4.363; descriptor sizes `sampler/image/buffer/AS` 16/64/16/16 on RDNA2 and
+  16/32/16/16 on RDNA3/RDNA4, AS=16); **Windows RDNA2 is pending AMD Windows driver capability** (not
+  permanently unsupported); **AMDVLK is excluded** by the heap floor; **NVIDIA is relaxed** and outside
+  current acceptance; non-heap/llvmpipe is correctness/validation only. The external AMD 25.30.17.02 and
+  DXVK v3.2 claims are cited. D1 is answered: keep the heap-only floor and no second binding tier; it
+  reopens only if a supported consumer device lacks `VK_EXT_descriptor_heap`, with Windows RDNA2 the
+  candidate to watch. `docs/RenderGraph.md`, `docs/README.md`, `README.md`, `docs/Consumers.md` (a new
+  guarantee row, so this is an `api-change`), `AGENTS.md` §3, `docs/DescriptorHeap-Bindless-Design.md` and
+  the planning documents (`Muyo-Requirements.md`,
+  `GPU-Driven-Renderer-Plan.md`, `Muyo-Requirements-Feasibility.md`) are aligned; current-stack RDNA2 runs
+  (Debug and Release, default and RT) and an AMDVLK exclusion run are recorded, and the RDNA3/RDNA4 author
+  rows of #408 are retained with their `d636ee7` provenance. A new `rg_tests` case (`RenderGraph standalone:
+  a shader node on a heap-less device is rejected at Build naming the heap`) proves a `StandaloneDevice`
+  (no extensions requested) still builds and executes a shaderless COPY graph while a shader node fails at
+  `Build()` naming the node, the descriptor heap and the missing `VK_EXT_descriptor_heap` /
+  `VK_KHR_shader_untyped_pointers` extensions; the error message now names those extensions and the failure
+  index no longer suggests injecting a heap service on a heap-less device.
+ **Host-owned acceleration-structure contract and in-flight guard (#400 M6).** Phase-3 minimum for M6:
   acceleration structures stay host-owned, and `docs/RenderGraph.md` states and tests the import/update
   contract. `IGraphAccelerationStructure` gains `GetBackingBufferUsage()` and
   `RenderGraph::kAccelerationStructureBackingBufferUsage` names the required backing-buffer bits

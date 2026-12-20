@@ -74,6 +74,24 @@ following while the library and its consumers evolve:
   *Ray query and feature tiers*). The descriptor-heap floor stays a separate requirement; M9 owns any
   change to it.
 
+### Supported devices
+
+The descriptor-heap floor above is a supported-device policy, not just a device-creation detail. The
+matrix in [RenderDevice.md](RenderDevice.md), "Supported devices", records which OS/driver/GPU
+combinations are supported: **Linux/RADV Mesa 26.1+ on RDNA2, RDNA3 and RDNA4** (measured on Mesa 26.3.1
+and 26.3.2 with loader and validation layer 1.4.363); **Windows RDNA2 pending AMD Windows driver
+capability** (not permanently unsupported); **AMDVLK excluded** by the heap floor; **NVIDIA relaxed**
+and outside current acceptance; and **non-heap/llvmpipe correctness and validation only**. No
+descriptor-set fallback and no second binding tier are scheduled; D1 reopens only if a supported
+consumer device is found to lack `VK_EXT_descriptor_heap`, with Windows RDNA2 the candidate to watch.
+
+A device created without the two heap extensions is **heap-less** for the graph: the device layer and a
+graph whose nodes declare no shaders (CPU, COPY or shaderless GPU nodes) still work, while a node with a
+shader fails at `Build()` naming the node and the descriptor heap. The device test is
+`RenderGraph standalone: a shader node on a heap-less device is rejected at Build naming the heap`
+(`src/tests/RenderGraphStandaloneTests.cpp`); the standalone CPU and shaderless COPY cases run on the
+same heap-less fixture. The failure is in the failure index below.
+
 ## Core concepts
 
 | Concept | Type | Description |
@@ -1521,7 +1539,7 @@ converting the pipeline state.
 | `` ... is a CPU node and declares WRITE of image 'R' `` | host write | There is no host image write; stage it and copy with `TRANSFER_DEST`. |
 | `` ... declares HOST_WRITE of image 'R' `` | host write | There is no host image write; stage it and copy with `TRANSFER_DEST`. |
 | `` ... declares HOST_WRITE of buffer 'R', but its declared memory usage is not one of the graph's host-visible usages `` | host write | Declare the buffer `GraphMemoryUsage::CpuToGpu` or `GraphMemoryUsage::CpuOnly`. |
-| `` Node 'N' needs the descriptor heap, but RenderGraphServices::descriptorHeap is null `` | heap | Inject a `DescriptorHeapService`; the graph path is heap-only since B1b. |
+| `` Node 'N' needs the descriptor heap, but RenderGraphServices::descriptorHeap is null `` | heap | The device was created without `VK_EXT_descriptor_heap` + `VK_KHR_shader_untyped_pointers`; the builder creates its own heap service only when the device has the heap enabled. Create the device with both extensions, or remove the node's shaders. CPU, COPY and shaderless nodes need no heap ([RenderDevice.md](RenderDevice.md), "Supported devices"). |
 | `` Node 'N' declares descriptor bindings; the graph path is heap-only since B1b `` | heap | Convert the shaders to a `.heap.slang` variant. |
 | `` Node 'N' binds buffer 'R' to the descriptor heap, but it was created without VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT `` | heap buffer | Create an imported buffer with the bit; a graph-owned buffer gets it added at `Build()` (#337). |
 | `... exceeds this device's maxStorageBufferRange of L bytes` / `maxUniformBufferRange of L bytes` | heap range | Split the range or use a device whose limit fits; the graph never clamps or splits (#339). |

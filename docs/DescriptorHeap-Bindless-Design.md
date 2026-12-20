@@ -73,7 +73,7 @@ The only "layout" left is the **host's root data**. The graph treats it as bytes
 
 | # | Decision | Reopened by |
 | --- | --- | --- |
-| D1 | `VK_EXT_descriptor_heap` is a **hard requirement**. The graph does not keep a descriptor-set fallback. | A supported consumer device without the extension. |
+| D1 | `VK_EXT_descriptor_heap` is a **hard requirement**. The graph does not keep a descriptor-set fallback. | A supported consumer device without the extension; Windows RDNA2 is the candidate to watch (M9, #401). |
 | D2 | The language/API floor becomes **Vulkan 1.4**, plus `VK_KHR_shader_untyped_pointers`. | A device or CI runner that cannot meet 1.4. |
 | D3 | Shaders use **direct heap access by default**. Embedded samplers, input attachments and YCbCr/subsampled samplers require the mapping path; they are supported there or rejected with named diagnostics, never left undefined. | A shader toolchain that cannot emit `SPV_EXT_descriptor_heap`. |
 | D4 | **Push data is opaque to the graph.** The host defines the root layout and ABI; the graph records bytes and optionally provides root-memory allocation/lifetime. No graph-level `GraphRoot`, slot table or root-size policy. | A host root layout that the optional root-memory helper cannot serve. |
@@ -88,6 +88,19 @@ The only "layout" left is the **host's root data**. The graph treats it as bytes
 | D13 | **GPU-driven execution is host-owned.** The graph guarantees the binding primitives (heap, push data/root memory, indirect/draw usage) are usable from a host-recorded node; it does not add a DGC, meshlet or work-graph API. | A host feature the binding primitives cannot express. |
 | D14 | **Direct-heap exceptions are explicit.** Input attachments and YCbCr/subsampled/embedded samplers go through mappings or are rejected with a named diagnostic; custom-border samplers carry a registered index. | A driver or format that needs another exception. |
 | D15 | **Acceleration structures are root data, not a heap descriptor (M5, #399).** A TLAS reaches a shader as a 64-bit device address in `PushData` or an `AllocateRoot` slice, converted with `OpConvertUToAccelerationStructureKHR`; the graph acquires no AS heap slot and keeps the AS use for build->read barriers, queue handover and lifetime. Direct `.Handle` remains available only to direct consumers where the implementation's AS descriptor is 8 bytes; the `VkShaderDescriptorSetAndBindingMappingInfoEXT` mapping path is the unimplemented fallback. | A driver that cannot convert a device address to an acceleration structure, or a supported row where the root-data conversion fails. |
+
+**D1 answer (2026-12-19, M9 #401).** Keep the heap-only floor: no descriptor-set fallback and no second
+binding tier is scheduled. The supported-device matrix in [RenderDevice.md](RenderDevice.md#supported-devices)
+records Linux/RADV Mesa 26.1+ on RDNA2, RDNA3 and RDNA4 as the supported rows (measured on Mesa 26.3.1
+and 26.3.2), Windows RDNA2 as **pending AMD Windows driver capability** rather than permanently
+unsupported, AMDVLK as excluded by the heap floor, NVIDIA as relaxed and outside current acceptance, and
+non-heap/llvmpipe as correctness/validation only. The reopened-by condition is therefore **not met**:
+every supported RADV row has `VK_EXT_descriptor_heap` + `VK_KHR_shader_untyped_pointers`; Windows RDNA2
+is untested rather than known to lack them; AMDVLK is excluded rather than supported. Reopen D1 only if
+a supported consumer device is found to lack the extension; Windows RDNA2 is the candidate to watch. A
+second binding tier would be a 60–120+ engineer-day project and is not recommended. The graph-side
+consequence is tested: on a heap-less device a shader node fails at `Build()` naming the descriptor heap,
+while CPU and shaderless COPY nodes still run (`docs/RenderGraph.md`, "Supported devices").
 
 ### Device requirements and the deliberate floor raise
 

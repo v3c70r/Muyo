@@ -29,6 +29,7 @@
 #include "RenderGraph/RenderGraphExecutionPlan.h"
 #include "RenderGraph/RenderGraphExecutor.h"
 #include "RenderGraph/RenderGraphTrace.h"
+#include "TestShaderSources.h"
 #include "VkGraphResourceAllocator.h"
 #include "VkMemoryAllocator.h"
 #include "VkRenderDevice.h"
@@ -147,6 +148,59 @@ TEST_CASE("RenderGraph standalone: a shaderless COPY node compiles and executes"
     builder.WaitIdle();
 
     CHECK(bExecuted);
+}
+
+TEST_CASE("RenderGraph standalone: a shader node on a heap-less device is rejected at Build naming the heap",
+          "[RenderGraph][Standalone][HeapFloor]")
+{
+    // D1/M9 (#401): the graph path is descriptor-heap-only. `StandaloneDevice` requests no device
+    // extensions, so the heap extensions stay disabled even on a physical device that exposes them.
+    // A shaderless COPY node builds a graph with no pipeline and still executes; a node with a shader
+    // compiles a heap-flagged pipeline, so Build rejects it by node name and the missing descriptor heap
+    // instead of failing later in a pipeline or descriptor call.
+    StandaloneDevice standalone;
+    REQUIRE_FALSE(standalone.device.IsDescriptorHeapEnabled());
+    INFO("descriptor heap supported on this device: " << standalone.device.IsDescriptorHeapSupported());
+    VkGraphResourceAllocator graphAllocator(standalone.device, standalone.allocator);
+    const TestShaderSource shaderSource;
+
+    {
+        RenderGraphBuilder copyBuilder(
+            RenderGraphServices{.device = &standalone.device, .resourceAllocator = &graphAllocator});
+        bool bExecuted = false;
+        copyBuilder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "CopyWithoutHeap",
+                                                      .queueType = QueueType::COPY,
+                                                      .execute = [&bExecuted](RenderGraphNodeContext& context)
+                                                      { bExecuted = context.commandBuffer != VK_NULL_HANDLE; }});
+        copyBuilder.Build();
+        copyBuilder.Execute();
+        copyBuilder.WaitIdle();
+        CHECK(bExecuted);
+    }
+
+    {
+        RenderGraphBuilder shaderBuilder(RenderGraphServices{
+            .device = &standalone.device, .resourceAllocator = &graphAllocator, .shaderSource = &shaderSource});
+        shaderBuilder.AddResource("HeapOut", BufferResourceDesc{.count = 1,
+                                                                .stride = sizeof(uint32_t),
+                                                                .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                                                .memoryProperties = GraphMemoryUsage::GpuOnly,
+                                                                .lifetime = ResourceLifetime::Persistent});
+        shaderBuilder.AddNode(RenderGraphNodeCreateInfo{
+            .nodeName = "ShaderNeedsHeap",
+            .queueType = QueueType::COMPUTE,
+            .resourceUses = {{.handle = ResourceHandle("HeapOut"),
+                              .io = ResourceIOType::WRITE,
+                              .usage = ResourceUsage::STORAGE_BUFFER,
+                              .kind = ResourceKind::BUFFER}},
+            .shaderNames = {"plainCompute"},
+            .execute = [](RenderGraphNodeContext& context) { vkCmdDispatch(context.commandBuffer, 1, 1, 1); }});
+        CHECK_THROWS_WITH(shaderBuilder.Build(),
+                          Catch::Matchers::ContainsSubstring("Node 'ShaderNeedsHeap'") &&
+                              Catch::Matchers::ContainsSubstring("needs the descriptor heap") &&
+                              Catch::Matchers::ContainsSubstring("VK_EXT_descriptor_heap") &&
+                              Catch::Matchers::ContainsSubstring("VK_KHR_shader_untyped_pointers"));
+    }
 }
 
 TEST_CASE("RenderGraph standalone: a graph-owned image is an IGraphImage", "[RenderGraph][Standalone]")

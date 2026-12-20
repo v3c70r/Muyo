@@ -10,6 +10,7 @@ support surface (validation opt-in, capture tools, the trace view). This page is
 | --- | --- |
 | Understand the render graph and render a first frame | [RenderGraph.md](RenderGraph.md) |
 | Bring up a device, allocate memory, build a pipeline, use the descriptor heap | [RenderDevice.md](RenderDevice.md) |
+| Know which OS, driver and GPU combinations are supported, and what the heap floor excludes | [RenderDevice.md](RenderDevice.md), "Supported devices" |
 | Turn validation on, capture a frame with RenderDoc, lay out a trace | [DebugSupport.md](DebugSupport.md) for the development-only helper, capture and trace; validation from the installed package is in [RenderDevice.md](RenderDevice.md), "Validation and the debug messenger" |
 | Look up a class or a function: its parameters, its return value, its failure mode | the API references below |
 | Install the package in another project | [RenderGraph.md](RenderGraph.md), "Installed package" |

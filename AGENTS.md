@@ -112,6 +112,8 @@ gh project item-edit --project-id <project-id> --id <item-id> \
   requirements to that list, never enable a feature blindly. B0 enables the heap chain when the
   caller requests both extensions and records an unsupported device as a gap; the graph path requires
   it from B1, and there is no descriptor-set fallback.
+  The supported OS/driver/GPU combinations and the D1 reopen condition are the matrix in
+  [`docs/RenderDevice.md`](docs/RenderDevice.md), "Supported devices".
 - **Never initialize Vulkan structs positionally.** Use field-by-field assignment or C++20
   designated initializers. `{}` and `{VK_STRUCTURE_TYPE_...}` are fine. See
   [`docs/CodingConventions.md`](docs/CodingConventions.md) — the sync2 barrier layouts make a
