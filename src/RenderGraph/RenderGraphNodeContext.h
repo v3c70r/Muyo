@@ -172,15 +172,17 @@ struct RenderGraphNodeContext
     /// slot. The node must declare an `ACCEL_STRUCTURE` READ use of `handle`, so the graph emits the
     /// build-to-read barrier and keeps the structure alive; a builder-created context checks that
     /// declaration. Every context also checks that `handle` resolves to an acceleration structure with a
-    /// non-null handle and backing buffer and a non-zero, 256-byte-aligned device address, so an absent,
-    /// half-initialised or misaligned structure is a named error rather than a silent zero-hit trace.
+    /// non-null handle and backing buffer, backing-buffer usage bits `kAccelerationStructureBackingBufferUsage`,
+    /// and a non-zero, 256-byte-aligned device address, so an absent, half-initialised or misaligned
+    /// structure is a named error rather than a silent zero-hit trace.
     /// @param handle Resource name the node declared as an `ACCEL_STRUCTURE` READ use.
     /// @return The acceleration structure's device address.
     /// @throws std::runtime_error if the context has no resource resolver; the node declared no
     ///         `ACCEL_STRUCTURE` READ use of `handle`; `handle` resolves to nothing or to a resource that is
-    ///         not an acceleration structure; the structure handle or backing buffer is null; the device
-    ///         address is zero; or the address is not a multiple of `kAccelerationStructureAlignment`
-    ///         (256).
+    ///         not an acceleration structure; the structure handle or backing buffer is null; the backing
+    ///         buffer was created without `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR` or
+    ///         `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`; the device address is zero; or the address is
+    ///         not a multiple of `kAccelerationStructureAlignment` (256).
     VkDeviceAddress GetAccelerationStructureAddress(const ResourceHandle& handle) const
     {
         const std::string sPrefix = nodeName.empty()
@@ -216,6 +218,24 @@ struct RenderGraphNodeContext
         if (pAccelerationStructure->GetBackingBuffer() == VK_NULL_HANDLE)
         {
             throw std::runtime_error(sPrefix + "the acceleration structure has no backing buffer");
+        }
+        const VkBufferUsageFlags missingBackingUsage =
+            kAccelerationStructureBackingBufferUsage & ~pAccelerationStructure->GetBackingBufferUsage();
+        if (missingBackingUsage != 0)
+        {
+            std::string sMissing;
+            if ((missingBackingUsage & VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR) != 0)
+            {
+                sMissing = "VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR";
+            }
+            if ((missingBackingUsage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0)
+            {
+                if (!sMissing.empty()) sMissing += " and ";
+                sMissing += "VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT";
+            }
+            throw std::runtime_error(sPrefix + "the acceleration structure's backing buffer was created without " +
+                                     sMissing +
+                                     "; create it with both bits so the structure has storage and a device address");
         }
         const VkDeviceAddress address = pAccelerationStructure->GetDeviceAddress();
         if (address == 0)

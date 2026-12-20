@@ -129,6 +129,65 @@ bool IsHeapBufferUsage(Muyo::RenderGraph::ResourceUsage usage)
            usage == Muyo::RenderGraph::ResourceUsage::DRAW_COMMAND_BUFFER;
 }
 
+/// Validate an imported acceleration structure against the graph's host-owned import contract (#400 M6).
+///
+/// Checks every field the graph can observe: the structure handle, the backing buffer, the backing buffer's
+/// usage flags and the structure's device address. The creation offset and the geometry/instance input buffers
+/// used by a build are host-owned and invisible to the graph; the 256-byte check on the device address is the
+/// graph's observable enforcement of the aligned creation offset, and the backing-buffer bits are checked
+/// where the host reports them through `IGraphAccelerationStructure::GetBackingBufferUsage()`.
+///
+/// Shared by `ImportResource` (at import) and `ValidateNodeAccelerationStructures` (at Build and Execute) so
+/// an invalid structure is rejected with one named error at whichever point it first appears.
+///
+/// @param sPrefix Prefix naming the caller and structure, ending in "but ", ": " or equivalent.
+/// @param accelerationStructure Imported structure to check.
+/// @throws std::runtime_error if the handle or backing buffer is null, either backing-buffer bit is missing,
+///         the device address is zero, or the device address is not a multiple of 256.
+void ValidateAccelerationStructureContract(const std::string& sPrefix,
+                                           const Muyo::RenderGraph::IGraphAccelerationStructure& accelerationStructure)
+{
+    if (accelerationStructure.GetAccelerationStructure() == VK_NULL_HANDLE)
+    {
+        throw std::runtime_error(sPrefix + "its imported VkAccelerationStructureKHR handle is null.");
+    }
+    if (accelerationStructure.GetBackingBuffer() == VK_NULL_HANDLE)
+    {
+        throw std::runtime_error(sPrefix +
+                                 "it has no backing buffer; the graph barriers and hands over that buffer, so the "
+                                 "structure must be created in one.");
+    }
+    const VkBufferUsageFlags missingUsage =
+        Muyo::RenderGraph::kAccelerationStructureBackingBufferUsage & ~accelerationStructure.GetBackingBufferUsage();
+    if (missingUsage != 0)
+    {
+        std::string sMissing;
+        if ((missingUsage & VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR) != 0)
+        {
+            sMissing = "VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR";
+        }
+        if ((missingUsage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0)
+        {
+            if (!sMissing.empty()) sMissing += " and ";
+            sMissing += "VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT";
+        }
+        throw std::runtime_error(sPrefix + "its backing buffer was created without " + sMissing +
+                                 "; create it with both bits so the structure has storage and a device address.");
+    }
+    const VkDeviceAddress address = accelerationStructure.GetDeviceAddress();
+    if (address == 0)
+    {
+        throw std::runtime_error(sPrefix + "its device address is zero; create the structure before Build.");
+    }
+    if ((address % Muyo::RenderGraph::kAccelerationStructureAlignment) != 0)
+    {
+        throw std::runtime_error(sPrefix + "its device address " + std::to_string(address) + " is not a multiple of " +
+                                 std::to_string(Muyo::RenderGraph::kAccelerationStructureAlignment) +
+                                 "; create it from a 256-byte-aligned backing-buffer offset (the allocator's "
+                                 "PoolType::BVH pool meets that bound).");
+    }
+}
+
 bool IsDepthFormat(VkFormat format)
 {
     switch (format)
@@ -592,6 +651,33 @@ struct RenderGraphBuilder::Impl
         bool bRead = false;                         ///< True once `samples` was read from the slot's pools.
     };
 
+    /// One imported acceleration structure an execution reads or writes, as its in-flight guard sees it.
+    ///
+    /// The identity is the structure handle and device address captured when the execution was recorded, not
+    /// the import name: a handle re-imported to a second structure between executions must not be mistaken for
+    /// the first, and two names pointing at one structure must be recognised as the same target.
+    struct AccelerationStructureExecutionUse
+    {
+        ResourceHandle name;                                 ///< Import handle the node declared, for diagnostics.
+        VkAccelerationStructureKHR handle = VK_NULL_HANDLE;  ///< Structure identity at record time.
+        VkDeviceAddress address = 0;                         ///< Structure address at record time.
+        bool bWritten = false;                               ///< True when the node declares ACCEL_STRUCTURE WRITE.
+        std::string nodeName;                                ///< Node that declared the use, for diagnostics.
+    };
+
+    /// The acceleration-structure identity captured when its handle was imported.
+    ///
+    /// An in-place refit keeps every field; a recreated structure changes at least one, so the graph requires a
+    /// re-import before it will use the new identity. Without this snapshot an accessor mutated in place would
+    /// silently change the address the root data carries and the backing buffer the barriers name.
+    struct ImportedAccelerationStructureIdentity
+    {
+        VkAccelerationStructureKHR handle = VK_NULL_HANDLE;  ///< Imported structure handle.
+        VkDeviceAddress address = 0;                         ///< Imported structure device address.
+        VkBuffer backingBuffer = VK_NULL_HANDLE;             ///< Imported backing buffer.
+        VkBufferUsageFlags backingUsage = 0;                 ///< Imported backing-buffer usage flags.
+    };
+
     /// One in-flight slot's complete copy of the graph's transients.
     ///
     /// The plan is shared; the storage is not. Each slot owns its own unbound-then-bound buffers and
@@ -854,6 +940,28 @@ struct RenderGraphBuilder::Impl
     void ValidateNodeAccelerationStructures(const std::string& nodeName,
                                             const std::vector<ResolvedResourceUse>& uses) const;
 
+    /// Collect the acceleration structures one execution reads or writes, in node order (#400).
+    ///
+    /// @param nodes Compiled nodes of the graph, in execution order.
+    /// @return One entry per AS use; the empty vector when the graph declares none.
+    std::vector<AccelerationStructureExecutionUse> CollectAccelerationStructureUses(
+        const std::vector<CompiledRenderGraphNode>& nodes) const;
+    /// Reject a rebuild/refit (or a read that races a rebuild) while another in-flight slot uses the same
+    /// structure (#400).
+    ///
+    /// A structure may be shared read-only across in-flight executions; any overlap involving a write is a
+    /// cross-execution hazard the graph's barriers cannot express, because they are recorded per execution.
+    /// @param currentSlot Slot this execution was assigned; its previous work has already completed.
+    /// @param currentUses Structures this execution will use.
+    /// @throws std::runtime_error if a structure this execution writes, or reads, is in a still-in-flight slot
+    ///         with a write or read that conflicts, naming the node, resource and slot.
+    void ValidateAccelerationStructureInFlightUses(
+        uint32_t currentSlot, const std::vector<AccelerationStructureExecutionUse>& currentUses) const;
+    /// Record the structures an execution submitted into its slot, replacing the slot's previous entry (#400).
+    /// @param slot  Slot assigned to the execution.
+    /// @param uses  Structures it submitted; empty clears the slot.
+    void RecordAccelerationStructureInFlightUses(uint32_t slot, std::vector<AccelerationStructureExecutionUse> uses);
+
     /// @param executionOrder Node order used to derive live ranges and queue-family domains.
     /// @return Every used aliased transient's planning identity, sorted by handle so the key and the
     ///         plan are deterministic.
@@ -1103,6 +1211,15 @@ struct RenderGraphBuilder::Impl
     /// trace may still read (#307). When the handles do change, the write is preceded by a drain.
     std::unordered_map<std::string, std::vector<uint8_t>> m_shaderBindingTableHandles;
     std::unordered_map<ResourceHandle, IGraphResource*> m_importedResources;
+    /// The kind each imported handle was first bound to, so an acceleration-structure import cannot be
+    /// re-pointed to another resource kind (#400). Buffer/image re-pointing stays permitted (#83).
+    std::unordered_map<ResourceHandle, ResourceKind> m_importedResourceKinds;
+    /// Identity of every imported acceleration structure at its last import, so a structure recreated or
+    /// mutated in place without a re-import is rejected by name (#400).
+    std::unordered_map<ResourceHandle, ImportedAccelerationStructureIdentity> m_importedAccelerationStructureIdentities;
+    /// Imported acceleration structures each in-flight slot used, so a later execution cannot rebuild or
+    /// overwrite a structure an in-flight execution of this builder is still using (#400).
+    std::vector<std::vector<AccelerationStructureExecutionUse>> m_inFlightAccelerationStructureUses;
     /// The layout each imported image is in before every execution, when the caller stated one. Seeded
     /// into the per-execution access state so the first-use barrier preserves the imported content
     /// instead of discarding it through `VK_IMAGE_LAYOUT_UNDEFINED`. Absent for `UNDEFINED`.
@@ -1146,6 +1263,7 @@ void RenderGraphBuilder::Impl::Initialise()
     m_minStorageBufferOffsetAlignment = deviceProperties.limits.minStorageBufferOffsetAlignment;
     m_maxUniformBufferRange = deviceProperties.limits.maxUniformBufferRange;
     m_maxStorageBufferRange = deviceProperties.limits.maxStorageBufferRange;
+    m_inFlightAccelerationStructureUses.resize(m_executor.GetInFlightCount());
 }
 
 RenderGraphBuilder::Impl::~Impl()
@@ -1481,14 +1599,60 @@ void RenderGraphBuilder::Impl::AddResource(const ResourceHandle& handle, Resourc
 void RenderGraphBuilder::Impl::ImportResource(const ResourceHandle& handle, IGraphResource* resource,
                                               VkImageLayout currentLayout)
 {
-    if (currentLayout != VK_IMAGE_LAYOUT_UNDEFINED &&
-        (resource == nullptr || resource->GetResourceKind() != ResourceKind::IMAGE))
+    if (resource == nullptr)
+    {
+        throw std::runtime_error("ImportResource('" + handle +
+                                 "'): the resource is null; the graph keeps the pointer and resolves every use "
+                                 "through it, so it must name a live resource object.");
+    }
+    if (currentLayout != VK_IMAGE_LAYOUT_UNDEFINED && resource->GetResourceKind() != ResourceKind::IMAGE)
     {
         throw std::runtime_error("ImportResource('" + handle +
                                  "') states a current layout, but the imported "
                                  "resource is not an image. Layouts only describe images.");
     }
+    const ResourceKind kind = resource->GetResourceKind();
+    const auto previousKind = m_importedResourceKinds.find(handle);
+    if (previousKind != m_importedResourceKinds.end() && previousKind->second != kind &&
+        (previousKind->second == ResourceKind::ACCELERATION_STRUCTURE || kind == ResourceKind::ACCELERATION_STRUCTURE))
+    {
+        const auto kindPhrase = [](ResourceKind value)
+        {
+            switch (value)
+            {
+                case ResourceKind::BUFFER:
+                    return "a buffer";
+                case ResourceKind::IMAGE:
+                    return "an image";
+                case ResourceKind::ACCELERATION_STRUCTURE:
+                    return "an acceleration structure";
+                case ResourceKind::SAMPLER:
+                    return "a sampler";
+            }
+            return "a resource";
+        };
+        throw std::runtime_error("ImportResource('" + handle + "'): the handle was imported as " +
+                                 kindPhrase(previousKind->second) + " and cannot be re-pointed to " + kindPhrase(kind) +
+                                 "; an acceleration-structure import must stay kind ACCELERATION_STRUCTURE so "
+                                 "the graph's AS uses, barriers and in-flight tracking keep addressing the same "
+                                 "structure. Import a different resource under a different handle.");
+    }
+    if (kind == ResourceKind::ACCELERATION_STRUCTURE)
+    {
+        // Validate at the import line as well as at Build/Execute: an acceleration structure is host-owned,
+        // and a half-initialised one is already a contract violation before any node names it (#400 M6).
+        const auto* pAccelerationStructure = static_cast<const IGraphAccelerationStructure*>(resource);
+        ValidateAccelerationStructureContract(
+            "ImportResource('" + handle + "') imported an invalid acceleration structure: ", *pAccelerationStructure);
+        ImportedAccelerationStructureIdentity identity;
+        identity.handle = pAccelerationStructure->GetAccelerationStructure();
+        identity.address = pAccelerationStructure->GetDeviceAddress();
+        identity.backingBuffer = pAccelerationStructure->GetBackingBuffer();
+        identity.backingUsage = pAccelerationStructure->GetBackingBufferUsage();
+        m_importedAccelerationStructureIdentities[handle] = identity;
+    }
     m_importedResources[handle] = resource;
+    m_importedResourceKinds[handle] = kind;
     // Re-importing resets the statement: the default clears a layout a previous import set, which is what
     // a caller re-pointing at a fresh resource means.
     if (currentLayout == VK_IMAGE_LAYOUT_UNDEFINED)
@@ -2946,30 +3110,89 @@ void RenderGraphBuilder::Impl::ValidateNodeAccelerationStructures(const std::str
             throw std::runtime_error(sPrefix + "the resource is not an acceleration structure.");
         }
         const auto* pAccelerationStructure = static_cast<const IGraphAccelerationStructure*>(pResource);
-        if (pAccelerationStructure->GetAccelerationStructure() == VK_NULL_HANDLE)
+        ValidateAccelerationStructureContract(sPrefix, *pAccelerationStructure);
+        const auto imported = m_importedAccelerationStructureIdentities.find(use.handle);
+        if (imported != m_importedAccelerationStructureIdentities.end() &&
+            (imported->second.handle != pAccelerationStructure->GetAccelerationStructure() ||
+             imported->second.address != pAccelerationStructure->GetDeviceAddress() ||
+             imported->second.backingBuffer != pAccelerationStructure->GetBackingBuffer() ||
+             imported->second.backingUsage != pAccelerationStructure->GetBackingBufferUsage()))
         {
-            throw std::runtime_error(sPrefix + "its imported VkAccelerationStructureKHR handle is null.");
-        }
-        if (pAccelerationStructure->GetBackingBuffer() == VK_NULL_HANDLE)
-        {
-            throw std::runtime_error(sPrefix +
-                                     "it has no backing buffer; the graph barriers and hands over "
-                                     "that buffer, so the structure must be created in one.");
-        }
-        const VkDeviceAddress address = pAccelerationStructure->GetDeviceAddress();
-        if (address == 0)
-        {
-            throw std::runtime_error(sPrefix + "its device address is zero; create the structure before Build.");
-        }
-        if ((address % kAccelerationStructureAlignment) != 0)
-        {
-            throw std::runtime_error(sPrefix + "its device address " + std::to_string(address) +
-                                     " is not a multiple of " + std::to_string(kAccelerationStructureAlignment) +
-                                     "; create it from a 256-byte-aligned backing-buffer offset (the allocator's "
-                                     "PoolType::BVH pool meets that bound).");
+            throw std::runtime_error(
+                sPrefix +
+                "it changed since it was imported; an in-place refit keeps the handle, device address and "
+                "backing buffer, while a recreated structure must be re-imported with ImportResource so the "
+                "graph's root data and barriers track the new structure.");
         }
     }
 }
+
+std::vector<RenderGraphBuilder::Impl::AccelerationStructureExecutionUse>
+RenderGraphBuilder::Impl::CollectAccelerationStructureUses(const std::vector<CompiledRenderGraphNode>& nodes) const
+{
+    std::vector<AccelerationStructureExecutionUse> uses;
+    for (const CompiledRenderGraphNode& node : nodes)
+    {
+        for (const ResolvedResourceUse& use : node.resourceUses)
+        {
+            if (use.kind != ResourceKind::ACCELERATION_STRUCTURE && use.usage != ResourceUsage::ACCEL_STRUCTURE)
+            {
+                continue;
+            }
+            if (!IsImportedResource(use.handle)) continue;
+            const IGraphResource* pResource = ResolveResource(use.handle);
+            if (pResource == nullptr || pResource->GetResourceKind() != ResourceKind::ACCELERATION_STRUCTURE)
+            {
+                continue;
+            }
+            const auto* pAccelerationStructure = static_cast<const IGraphAccelerationStructure*>(pResource);
+            AccelerationStructureExecutionUse entry;
+            entry.name = use.handle;
+            entry.handle = pAccelerationStructure->GetAccelerationStructure();
+            entry.address = pAccelerationStructure->GetDeviceAddress();
+            entry.bWritten = use.io == ResourceIOType::WRITE;
+            entry.nodeName = node.name;
+            uses.push_back(std::move(entry));
+        }
+    }
+    return uses;
+}
+
+void RenderGraphBuilder::Impl::ValidateAccelerationStructureInFlightUses(
+    uint32_t currentSlot, const std::vector<AccelerationStructureExecutionUse>& currentUses) const
+{
+    if (currentUses.empty() || currentSlot >= m_inFlightAccelerationStructureUses.size()) return;
+    for (uint32_t slot = 0; slot < m_inFlightAccelerationStructureUses.size(); ++slot)
+    {
+        if (slot == currentSlot || m_executor.IsSlotComplete(slot)) continue;
+        for (const AccelerationStructureExecutionUse& current : currentUses)
+        {
+            for (const AccelerationStructureExecutionUse& prior : m_inFlightAccelerationStructureUses[slot])
+            {
+                if (current.handle != prior.handle || current.address != prior.address) continue;
+                if (!current.bWritten && !prior.bWritten) continue;
+                const char* sCurrentRole = current.bWritten ? "writes" : "reads";
+                const char* sPriorRole = prior.bWritten ? "writes" : "reads";
+                throw std::runtime_error(
+                    "Node '" + current.nodeName + "' " + sCurrentRole + " imported acceleration structure '" +
+                    current.name + "' while in-flight execution in slot " + std::to_string(slot) +
+                    " is still using the same structure (node '" + prior.nodeName + "' " + sPriorRole +
+                    " it). The graph records barriers per execution and does not order one execution against "
+                    "another, so rebuilding or overwriting a structure an in-flight execution uses is a data "
+                    "race. Double-buffer the structure with two imports (one per in-flight execution) or "
+                    "construct the builder with inFlightCount = 1.");
+            }
+        }
+    }
+}
+
+void RenderGraphBuilder::Impl::RecordAccelerationStructureInFlightUses(
+    uint32_t slot, std::vector<AccelerationStructureExecutionUse> uses)
+{
+    if (slot >= m_inFlightAccelerationStructureUses.size()) return;
+    m_inFlightAccelerationStructureUses[slot] = std::move(uses);
+}
+
 /// Check a node's shader/execute shape against its queue type (#132), and reject shader names on the
 /// queue types that create no pipeline (#375).
 ///
@@ -4794,10 +5017,16 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
         // shader can use it (#399).
         ValidateNodeAccelerationStructures(node.name, node.resourceUses);
     }
+    // Capture the structures this execution will read or write before any callback can re-point an import, so
+    // the in-flight check and the slot record describe the structures this execution actually uses (#400).
+    std::vector<AccelerationStructureExecutionUse> accelerationStructureUses = CollectAccelerationStructureUses(nodes);
     // Acquire the slot before any callback runs: a CPU node can allocate a root slice too, and the slice
     // must live in the arena of the execution that will read it. AcquireSlot waits for this slot's
     // previous execution, which is what makes resetting its cursor safe.
     RenderGraphExecutor::ExecutionSlot slot = m_executor.AcquireSlot(plan);
+    // This slot's own previous execution has completed, but other slots may still be in flight. A rebuild or
+    // refit (or a read racing one) of a structure an in-flight execution is using is rejected by name (#400).
+    ValidateAccelerationStructureInFlightUses(slot.index, accelerationStructureUses);
     m_currentRootSlot = slot.index;
     // The execution's transient instances are the ones every callback, barrier and descriptor below must
     // see. Set before the first CPU node: a host-side callback can reach a transient too.
@@ -5074,6 +5303,8 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
     }
 
     // ── Submit through the executor, which owns the handover semaphores and the waiting. ───────
+    // The slot now owns this execution's structures until its timeline completes; replace its previous entry.
+    RecordAccelerationStructureInFlightUses(slot.index, std::move(accelerationStructureUses));
     m_executor.Submit(plan, slot, info, pRecorder);
 
     if (bTiming)

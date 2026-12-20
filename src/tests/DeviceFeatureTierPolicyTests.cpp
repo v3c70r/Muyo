@@ -238,3 +238,35 @@ TEST_CASE("Resource use resolver: unsupported feature tiers reject acceleration-
         ValidateUsageTierPolicy("BuildPass", build, QueueType::CPU, allTiers),
         ContainsSubstring("Node 'BuildPass'") && ContainsSubstring("CPU") && ContainsSubstring("cannot build"));
 }
+
+TEST_CASE("Resource use resolver: an acceleration structure accepts only WRITE (build/refit) and READ (query/trace)",
+          "[RenderGraphBarrier]")
+{
+    // M6 (#400): the host-owned contract puts builds and refits in a node's callback, which the graph represents
+    // as ACCEL_STRUCTURE WRITE, and ray queries/traces as READ. There is no barrier policy for a read-write,
+    // host-write or transfer role on an acceleration structure, so such a declaration is rejected by name rather
+    // than reaching a barrier the graph cannot derive.
+    const ResourceUse readWrite = MakeAccelUse("TLAS", ResourceIOType::READ_WRITE);
+    const ResourceUse hostWrite = MakeAccelUse("TLAS", ResourceIOType::HOST_WRITE);
+    const ResourceUse transferWrite = MakeAccelUse("TLAS", ResourceIOType::TRANSFER_WRITE);
+    for (const ResourceUse& use : {readWrite, hostWrite, transferWrite})
+    {
+        CHECK_THROWS_WITH(ResolveResourceUse(use, QueueType::COMPUTE), ContainsSubstring("Resource 'TLAS'") &&
+                                                                           ContainsSubstring("ACCEL_STRUCTURE") &&
+                                                                           ContainsSubstring("no barrier policy"));
+    }
+
+    // The two supported roles resolve to the build stage for a write and the queue's shader stage for a read.
+    const ResolvedResourceUse build =
+        ResolveResourceUse(MakeAccelUse("TLAS", ResourceIOType::WRITE), QueueType::COMPUTE);
+    CHECK(build.stages == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
+    CHECK(build.access == VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+    const ResolvedResourceUse query =
+        ResolveResourceUse(MakeAccelUse("TLAS", ResourceIOType::READ), QueueType::COMPUTE);
+    CHECK(query.stages == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    CHECK(query.access == VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+    const ResolvedResourceUse trace =
+        ResolveResourceUse(MakeAccelUse("TLAS", ResourceIOType::READ), QueueType::RAY_TRACING);
+    CHECK(trace.stages == VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR);
+    CHECK(trace.access == VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+}

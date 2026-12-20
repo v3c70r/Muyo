@@ -360,6 +360,101 @@ TEST_CASE("RenderGraphBarrier: an acceleration-structure build is ordered agains
     CHECK(afterBuild.dstAccess == VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
 }
 
+TEST_CASE("RenderGraphBarrier: a refit is ordered against an earlier read and a ray query reads the build",
+          "[RenderGraphBarrier]")
+{
+    // M6 (#400): the host-owned contract puts build and refit in a node's callback, so the graph must still order
+    // them as AS writes. A build before a compute ray query is a device-wide memory barrier at the AS build ->
+    // compute shader pair (there is no AS barrier handle); a refit (another WRITE) after a read waits for the
+    // reader at the compute stage. A cross-queue refit handover is a buffer barrier on the backing buffer.
+    const auto kFakeBuffer = FakeBuffer();
+    const ResourceUse build{.handle = ResourceHandle("TLAS"),
+                            .io = ResourceIOType::WRITE,
+                            .usage = ResourceUsage::ACCEL_STRUCTURE,
+                            .kind = ResourceKind::ACCELERATION_STRUCTURE};
+    const ResourceUse queryRead{.handle = ResourceHandle("TLAS"),
+                                .io = ResourceIOType::READ,
+                                .usage = ResourceUsage::ACCEL_STRUCTURE,
+                                .kind = ResourceKind::ACCELERATION_STRUCTURE};
+    const ResolvedResourceUse buildUse = ResolveResourceUse(build, QueueType::COMPUTE);
+    const ResolvedResourceUse queryUse = ResolveResourceUse(queryRead, QueueType::COMPUTE);
+
+    // Build -> compute ray-query read: the in-family barrier is a memory barrier with the AS bits.
+    const BarrierPriorState afterBuild = RecordAccess(BarrierPriorState{}, buildUse);
+    const BarrierMasks queryMasks = DeriveBarrierMasks(afterBuild, queryUse, 0);
+    CHECK(queryMasks.bNeeded);
+    CHECK(queryMasks.srcStage == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
+    CHECK(queryMasks.srcAccess == VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+    CHECK(queryMasks.dstStage == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    CHECK(queryMasks.dstAccess == VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+    const UseBarriers queryBarriers =
+        DeriveUseBarriers(queryUse, queryMasks, VK_NULL_HANDLE, kFakeBuffer, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
+    CHECK(queryBarriers.barriers.buffers.empty());
+    CHECK(queryBarriers.barriers.images.empty());
+    REQUIRE(queryBarriers.memory.has_value());
+    CHECK(queryBarriers.memory->srcStageMask == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
+    CHECK(queryBarriers.memory->srcAccessMask == VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+    CHECK(queryBarriers.memory->dstStageMask == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    CHECK(queryBarriers.memory->dstAccessMask == VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+
+    // Refit (WRITE) after that read: the write waits for the compute read, so the in-place UPDATE build cannot
+    // overwrite the structure while the ray query is still reading it. The source scope also covers the earlier
+    // build the refit overwrites (a WAW), which is the writer history the barrier keeps since that build.
+    const BarrierPriorState afterQuery = RecordAccess(afterBuild, queryUse);
+    const BarrierMasks refitMasks = DeriveBarrierMasks(afterQuery, buildUse, 0);
+    CHECK(refitMasks.bNeeded);
+    CHECK(refitMasks.srcStage ==
+          (VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT));
+    CHECK(refitMasks.srcAccess ==
+          (VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR));
+    CHECK(refitMasks.dstStage == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
+    CHECK(refitMasks.dstAccess == VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+    const UseBarriers refitBarriers =
+        DeriveUseBarriers(buildUse, refitMasks, VK_NULL_HANDLE, kFakeBuffer, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
+    REQUIRE(refitBarriers.memory.has_value());
+    CHECK(refitBarriers.memory->srcStageMask ==
+          (VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT));
+    CHECK(refitBarriers.memory->srcAccessMask ==
+          (VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR));
+    CHECK(refitBarriers.memory->dstStageMask == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
+    CHECK(refitBarriers.memory->dstAccessMask == VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+
+    // The trace stage still reads the build (M4's queue-aware stage), and its barrier shape is unchanged.
+    const ResolvedResourceUse traceUse = ResolveResourceUse(queryRead, QueueType::RAY_TRACING);
+    const BarrierMasks traceMasks = DeriveBarrierMasks(afterBuild, traceUse, 0);
+    CHECK(traceMasks.srcStage == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
+    CHECK(traceMasks.dstStage == VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR);
+    const UseBarriers traceBarriers =
+        DeriveUseBarriers(traceUse, traceMasks, VK_NULL_HANDLE, kFakeBuffer, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
+    REQUIRE(traceBarriers.memory.has_value());
+    CHECK(traceBarriers.memory->srcStageMask == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
+    CHECK(traceBarriers.memory->dstStageMask == VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR);
+
+    // A refit on another queue hands the backing buffer over: the release scope covers the earlier read as well
+    // as the build, and the acquire is a buffer barrier on the backing buffer with the consumer's compute read.
+    QueueTransferBarriers release;
+    AppendReleaseTransfer(release, "TLAS", ResourceKind::ACCELERATION_STRUCTURE, VK_NULL_HANDLE, kFakeBuffer,
+                          VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, afterQuery, 1, 0);
+    REQUIRE(release.buffers.size() == 1);
+    CHECK((release.buffers[0].srcStageMask & VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT) != 0);
+    CHECK((release.buffers[0].srcAccessMask & VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR) != 0);
+    CHECK(release.buffers[0].srcQueueFamilyIndex == 1);
+    CHECK(release.buffers[0].dstQueueFamilyIndex == 0);
+
+    BarrierPriorState pending = afterQuery;
+    pending.pendingAcquireFamily = 1;
+    const BarrierMasks acquireMasks = DeriveBarrierMasks(pending, buildUse, 0);
+    QueueTransferBarriers acquire;
+    AppendAcquireTransfer(acquire, "TLAS", ResourceKind::ACCELERATION_STRUCTURE, VK_NULL_HANDLE, kFakeBuffer,
+                          VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, acquireMasks);
+    REQUIRE(acquire.buffers.size() == 1);
+    CHECK(acquire.buffers[0].buffer == kFakeBuffer);
+    CHECK(acquire.buffers[0].srcQueueFamilyIndex == 1);
+    CHECK(acquire.buffers[0].dstQueueFamilyIndex == 0);
+    CHECK(acquire.buffers[0].dstStageMask == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
+    CHECK(acquire.buffers[0].dstAccessMask == VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+}
+
 TEST_CASE("RenderGraphBarrier: a use the device cannot enable is reported, not silently emptied",
           "[RenderGraphBarrier]")
 {

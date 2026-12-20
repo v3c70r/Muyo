@@ -17,10 +17,23 @@ namespace Muyo::RenderGraph
 ///
 /// The graph passes an acceleration structure to a shader as a root-data device address converted by
 /// `OpConvertUToAccelerationStructureKHR`, and the same address is what a heap acceleration-structure
-/// descriptor carries; both require a 256-byte-aligned structure address. The device allocator's
-/// `PoolType::BVH` pool enforces this bound for the structures it allocates, and the graph validates
-/// every imported structure against it before using the structure (M5, #399).
+/// descriptor carries; both require a 256-byte-aligned structure address. The address must therefore be
+/// created at a 256-byte-aligned `VkAccelerationStructureCreateInfoKHR::offset` from a buffer whose base
+/// address is 256-byte aligned. The device allocator's `PoolType::BVH` pool enforces this bound for the
+/// buffers it allocates, and the graph validates every imported structure's device address against it at
+/// import and before every use (M5, #399; M6, #400).
 inline constexpr VkDeviceAddress kAccelerationStructureAlignment = 256;
+
+/// The backing-buffer usage flags an imported acceleration structure must carry.
+///
+/// A `VkAccelerationStructureCreateInfoKHR` requires its buffer to carry
+/// `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR`, and the graph's root-data path needs the
+/// structure's device address, which requires `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`. The graph checks
+/// both bits on `IGraphAccelerationStructure::GetBackingBufferUsage()` at import and before every use, so a
+/// structure created in a buffer without them is a named error rather than a validation failure at build
+/// time (M6, #400).
+inline constexpr VkBufferUsageFlags kAccelerationStructureBackingBufferUsage =
+    VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
 
 /// Reports whether a format can be a depth or stencil attachment with optimal tiling.
 /// @param physicalDevice Physical device to ask.
@@ -261,8 +274,21 @@ public:
 /// The imported structure must be created from a backing buffer with
 /// `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR` and
 /// `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`, with a 256-byte-aligned offset, so its handle, backing
-/// buffer and device address are all present and aligned. `Build()` and `Execute()` reject an imported
-/// structure that violates this by name, before a barrier or shader can use it.
+/// buffer and device address are all present and aligned. `ImportResource()` validates an acceleration
+/// structure's handle, backing buffer, device address and backing-buffer usage bits by name when it is
+/// imported; `Build()`, `Execute()` and `GetAccelerationStructureAddress()` re-check them, so a structure
+/// re-pointed or mutated after import is still rejected before a barrier or shader can use it.
+///
+/// Acceleration structures are **host-owned** in the phase-3 contract (M6, #400): the graph allocates,
+/// creates, builds, refits and compacts none of them. A host imports each structure it wants the graph to
+/// barrier, hand over or track, records build and refit commands in its node callbacks, and owns the
+/// geometry, instance, scratch and backing buffers. An in-place refit
+/// (`VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR`) keeps the structure and its address; a recreated structure must
+/// be re-imported because the graph keeps the imported object, not a cached address. The graph rejects building or
+/// overwriting a structure that an in-flight execution of the same builder is using, so rebuilds are double-buffered
+/// with two imports or serialized with `inFlightCount = 1`. Re-importing a handle bound to an acceleration structure
+/// with a resource of another kind is rejected. Full graph-owned acceleration structures remain a P2 follow-up
+/// (#400).
 class IGraphAccelerationStructure : public IGraphResource
 {
 public:
@@ -275,6 +301,16 @@ public:
     /// The buffer the structure's memory lives in; the graph barriers and hands over this buffer.
     /// @return The buffer the structure's memory lives in.
     virtual VkBuffer GetBackingBuffer() const = 0;
+    /// The Vulkan usage flags the backing buffer was created with.
+    ///
+    /// The graph checks that the flags include `kAccelerationStructureBackingBufferUsage`
+    /// (`VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR` and
+    /// `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`) when the structure is imported and before every use.
+    /// The host also owns the geometry and instance buffers a build reads
+    /// (`VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR` and
+    /// `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`); the graph never sees those buffers.
+    /// @return The usage flags the structure's backing buffer was created with.
+    virtual VkBufferUsageFlags GetBackingBufferUsage() const = 0;
 };
 
 /// Which allocation pool a buffer belongs to.

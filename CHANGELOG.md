@@ -18,6 +18,29 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **Host-owned acceleration-structure contract and in-flight guard (#400 M6).** Phase-3 minimum for M6:
+  acceleration structures stay host-owned, and `docs/RenderGraph.md` states and tests the import/update
+  contract. `IGraphAccelerationStructure` gains `GetBackingBufferUsage()` and
+  `RenderGraph::kAccelerationStructureBackingBufferUsage` names the required backing-buffer bits
+  (`VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR` |
+  `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`). `ImportResource()` validates an acceleration structure at
+  the import line (non-null resource/handle/backing buffer, backing-buffer bits, non-zero 256-byte-aligned
+  address) and captures its identity; `Build()`, `Execute()` and `GetAccelerationStructureAddress()`
+  re-validate those fields, and `Build()`/`Execute()` reject a structure mutated in place to a new
+  handle/address/backing buffer until it is re-imported. AS imports are kind-stable: re-importing an AS
+  handle with a buffer or image is rejected while buffer/image re-pointing remains allowed (#83).
+  `Execute()` tracks each in-flight slot's imported AS reads/writes by handle and address and rejects a
+  write (or a read racing a write) on a structure another in-flight execution of the same builder is
+  using, naming node, resource and slot; read-only sharing, double-buffered imports and
+  `inFlightCount = 1` are allowed. `AccelerationStructureFixture` gains an in-place `RecordRefit`,
+  `SetInstanceTranslationZ` and `BuildImmediately` and sizes scratch for build and update. Tests cover
+  build->ray-query and `TraceRay` (M5 base), in-place refit keeping the address, recreation requiring
+  re-import (and the documented stale read without it), double-buffered in-flight builds/refits, the
+  in-flight rejection, `inFlightCount = 1` serialisation, read-only sharing, async-compute handover, and
+  the named import/validation errors; device-free cases assert the build->read, refit-after-read and
+  handover barriers and the context's backing-usage check. Full graph-owned AS (resource-description
+  variant, allocator creation, build/refit nodes, scratch/lifetime, BVH pool reachability) remains the P2
+  follow-up in #400.
 - **Root-data acceleration structures and RT-pipeline `TraceRay` (#399 M5).** The AS-representation
   decision is recorded in `docs/DescriptorHeap-Bindless-Design.md` (D15) and `docs/RenderGraph.md`: a
   TLAS reaches a shader as a 64-bit **device address in root data** (`PushData` or an `AllocateRoot`
@@ -252,6 +275,19 @@ commit that deprecated it (#87).
 
 ### Changed
 
+- **Breaking: acceleration structures are validated at import, and `IGraphAccelerationStructure` gains
+  `GetBackingBufferUsage()` (#400 M6).** Adding the pure virtual method makes every external
+  `IGraphAccelerationStructure` implementer add it; the `muyo-renderer` `AccelerationStructure` wrapper
+  must migrate in a renderer PR. `ImportResource()` now rejects a null resource, an acceleration
+  structure with a null handle or backing buffer, missing backing-buffer usage bits, or a zero or
+  misaligned address at the import line instead of deferring to `Build()`/`Execute()`; it also rejects
+  re-importing an acceleration-structure handle with another resource kind, and a structure mutated in
+  place to a different handle, address, backing buffer or usage is rejected until it is re-imported.
+  In-place refits keep all four and need no re-import. `Execute()` rejects rebuilding or overwriting a
+  structure an in-flight execution of the same builder is using, naming node, resource and slot; the
+  alternatives are two imports (double buffering) or `inFlightCount = 1`. The `muyo-renderer` RT heap
+  shaders and four skipped graph cases still migrate in a separate renderer PR (M5); #223/#238/renderer#18
+  stay open NVIDIA rows outside current acceptance.
 - **Breaking: acceleration structures are bound through root data, not descriptor-heap slots (#399 M5).**
   The graph no longer acquires an acceleration-structure descriptor for an `ACCEL_STRUCTURE` use, and
   `RenderGraphNodeContext::GetHeapIndex(handle, ACCEL_STRUCTURE)` now throws a named error pointing at

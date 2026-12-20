@@ -30,6 +30,12 @@ following while the library and its consumers evolve:
   execution. Import it and re-point the handle between executions instead. `Build()` reuses the transient
   arenas when the declaration and the derived plan are unchanged, so a per-frame build does not
   reallocate; a changed declaration waits for every in-flight execution before the old arenas are freed.
+- **Acceleration structures stay host-owned (M6, #400).** The graph imports, barriers, hands over and
+  tracks them, but it does not allocate, build, refit or compact one; a build or refit is a node callback
+  declaring an `ACCEL_STRUCTURE` WRITE. An import is validated at `ImportResource` and re-validated before
+  every use, an in-place refit keeps the imported address, and a structure rebuilt while an in-flight
+  execution of the same builder uses it is rejected by name. See *Host-owned acceleration-structure
+  contract* below; full graph-owned acceleration structures remain a P2 follow-up.
 - **CPU nodes are producers.** They run host-side before any GPU segment is submitted, so they may
   only feed data into the graph; a GPU-to-CPU dependency is rejected. A CPU node creates no pipeline, so it
   must not declare shaders, and neither may a `COPY` node.
@@ -632,6 +638,50 @@ so they must describe the created image; an attachment use further requires one 
 layer, because the graph attaches the view the resource returns (`getView()`). A graph-owned view is
 created by the graph itself, with the `2D`/`2D_ARRAY` type the layer count requires.
 
+An imported **acceleration structure** answers `GetAccelerationStructure()`, `GetDeviceAddress()`,
+`GetBackingBuffer()` and `GetBackingBufferUsage()`. The graph barriers and hands over the backing buffer,
+passes the device address to shaders through root data, and checks the buffer's usage bits and the
+address's 256-byte alignment; the host owns the structure, its geometry/instance/scratch buffers and its
+build commands. *Host-owned acceleration-structure contract* below states the whole contract.
+
+<!-- example: imported_acceleration_structure.cpp -->
+```cpp
+#include <string>
+#include "RenderGraph/RenderGraphResources.h"
+
+// A host-owned acceleration structure; the graph only barriers its backing buffer and reads its address.
+class ImportedAccelerationStructure final : public Muyo::RenderGraph::IGraphAccelerationStructure
+{
+public:
+    ImportedAccelerationStructure(VkAccelerationStructureKHR structure, VkDeviceAddress address, VkBuffer backing,
+                                  VkBufferUsageFlags backingUsage)
+        : m_structure(structure), m_address(address), m_backing(backing), m_backingUsage(backingUsage)
+    {
+    }
+
+    const VkAccelerationStructureKHR& GetAccelerationStructure() const override { return m_structure; }
+    VkDeviceAddress GetDeviceAddress() const override { return m_address; }
+    VkBuffer GetBackingBuffer() const override { return m_backing; }
+    VkBufferUsageFlags GetBackingBufferUsage() const override { return m_backingUsage; }
+    Muyo::RenderGraph::ResourceKind GetResourceKind() const override
+    {
+        return Muyo::RenderGraph::ResourceKind::ACCELERATION_STRUCTURE;
+    }
+    VkObjectType GetVkObjectType() const override { return VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR; }
+    void SetDebugName(const std::string& name) const override
+    {
+        // Name it with vkSetDebugUtilsObjectNameEXT here, when the instance has debug utils.
+        (void)name;
+    }
+
+private:
+    VkAccelerationStructureKHR m_structure;
+    VkDeviceAddress m_address;
+    VkBuffer m_backing;
+    VkBufferUsageFlags m_backingUsage;
+};
+```
+
 `Build()` topologically sorts the nodes, allocates every graph-owned resource, writes the heap
 descriptors, compiles pipelines and plans the barriers. `Execute()` records and submits the frame.
 Nodes with no edges are still scheduled.
@@ -1110,11 +1160,12 @@ The graph keeps every `ACCEL_STRUCTURE` use for its barriers, queue handover and
 acceleration-structure heap slot:
 
 - `GetAccelerationStructureAddress(handle)` resolves the imported structure, requires a declared
-  `ACCEL_STRUCTURE` READ use, and validates that the handle, backing buffer and device address are present
-  and that the address is a multiple of 256 (`kAccelerationStructureAlignment`). The 256-byte alignment is
-  the creation bound `VkAccelerationStructureCreateInfoKHR::offset` and a heap descriptor both require; the
-  device allocator's `PoolType::BVH` pool enforces it for structures it allocates. Create the backing
-  buffer with `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR` and
+  `ACCEL_STRUCTURE` READ use, and validates that the handle and backing buffer are present, that the
+  backing buffer carries `kAccelerationStructureBackingBufferUsage`, and that the device address is
+  non-zero and a multiple of 256 (`kAccelerationStructureAlignment`). The 256-byte alignment is the
+  creation bound `VkAccelerationStructureCreateInfoKHR::offset` and a heap descriptor both require; the
+  device allocator's `PoolType::BVH` pool enforces it for buffers it allocates. Create the backing buffer
+  with `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR` and
   `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`, at a 256-byte-aligned offset.
 - `GetHeapIndex(handle, ACCEL_STRUCTURE)` throws by name: a legacy `.Handle` shader cannot be bound on the
   graph path, and throwing turns that migration gap into a named error rather than an unallocated slot
@@ -1122,11 +1173,171 @@ acceleration-structure heap slot:
 - `AddNode()` requires an `ACCEL_STRUCTURE` READ use on a node whose shader declares an acceleration
   structure (`ShaderReflection::bUsesAccelerationStructure`, filled from
   `OpTypeAccelerationStructureKHR`), and requires the `accelerationStructure` tier; `Build()` and
-  `Execute()` re-validate every AS use so a null handle, missing backing buffer, zero address or
-  misaligned address fails naming the node and resource instead of reaching a barrier or shader.
+  `Execute()` re-validate every AS use so a null handle, missing backing buffer, missing backing-buffer
+  usage bit, zero address, misaligned address or identity changed since import fails naming the node and
+  resource instead of reaching a barrier or shader.
 - AS barrier stages stay queue- and tier-aware as described under *Ray query and feature tiers*; a
   build->read edge is the acceleration-structure build -> compute/ray-tracing shader pair, and a
   cross-queue AS handover is a buffer barrier on `GetBackingBuffer()`.
+
+### Host-owned acceleration-structure contract (M6, #400)
+
+Acceleration structures are **host-owned** in the phase-3 contract. The graph does not allocate, create,
+build, refit, compact or destroy one, and owns none of the geometry, instance or scratch memory a build
+reads. A host creates each structure and its buffers, imports the structure with `ImportResource`,
+records `vkCmdBuildAccelerationStructuresKHR` (including an in-place
+`VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR` refit) in a node callback, and destroys the structure
+only after every execution naming it has completed. The graph supplies the import validation,
+build->read barrier, queue-family handover on the backing buffer, per-execution root data and the
+in-flight rebuild guard described here. Full graph-owned acceleration structures remain a P2 follow-up
+(#400).
+
+#### Import and validation
+
+An imported structure implements `IGraphAccelerationStructure`: it reports the structure handle, its
+device address, the backing buffer and that buffer's usage flags. `ImportResource(handle, &structure)`
+captures those four values and rejects, by name, a structure that violates the contract:
+
+- a null `resource` pointer, or a null `VkAccelerationStructureKHR` handle;
+- a null backing buffer (the graph barriers and hands over that buffer, so a structure must be created in
+  one);
+- a backing buffer without `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR` or
+  `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT` (`kAccelerationStructureBackingBufferUsage`);
+- a zero device address, or an address that is not a multiple of 256
+  (`kAccelerationStructureAlignment`).
+
+The same checks run again at `Build()`, before recording each node at `Execute()`, and inside
+`GetAccelerationStructureAddress()`; `Build()` and `Execute()` also compare the fields with the identity
+captured at import. A structure mutated in place to a different handle, address, backing buffer or
+backing usage is therefore rejected until it is re-imported, while an in-place refit (which keeps all
+four) is accepted. An acceleration-structure import is kind-stable: re-importing that handle with a
+buffer or image is rejected, although buffer/image re-pointing remains allowed (#83). A rejected re-import
+leaves the previous valid import in place.
+
+The graph cannot see the structure's create-info offset or the geometry/instance buffers its build reads;
+those remain the host's obligation:
+
+- Create the backing buffer with `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR` and
+  `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`. Create the structure at a 256-byte-aligned offset from a
+  256-byte-aligned buffer address; the device allocator's `PoolType::BVH` pool aligns allocations to
+  `max(minAccelerationStructureScratchOffsetAlignment, 256)`.
+- Create geometry and instance buffers with
+  `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`.
+  The graph never sees these buffers, and the graph's build->read barrier is not a substitute for the
+  host's own visibility barrier for its host writes to them (the test fixture records one before its
+  build commands).
+
+The `muyo-renderer` `AccelerationStructure` wrapper implements `IGraphAccelerationStructure`; it must add
+`GetBackingBufferUsage()` in a renderer PR before it builds against this version.
+
+#### Build, refit and read roles
+
+- A node that records a build or refit declares the structure as an `ACCEL_STRUCTURE` **WRITE**. The graph
+  resolves that use to `VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR` with
+  `VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR` on any GPU queue, records the node's callback, and
+  orders the previous access to the structure before it. A refit after a build or a read waits for both
+  (the write it overwrites and the reader union), so recording an update build in a later node is safe.
+- A node that queries or traces the structure declares an `ACCEL_STRUCTURE` **READ**. The graph resolves
+  the read stage to the compute shader on a `COMPUTE` ray-query node, the ray-tracing shader stage on a
+  `RAY_TRACING` node, or the graphics shader stages on a `GRAPHICS` node (M4's queue/tier-aware fix), and
+  emits the build->read barrier: an in-family device-wide memory barrier naming the acceleration-structure
+  bits, since `vkCmdPipelineBarrier2` has no acceleration-structure barrier type. The shader receives the
+  structure's device address through root data and converts it with
+  `OpConvertUToAccelerationStructureKHR`.
+- A shader that declares an acceleration-structure type without an `ACCEL_STRUCTURE` READ use is rejected
+  at `AddNode()`, and `GetAccelerationStructureAddress()` requires the declared READ use, so a node cannot
+  read an address the graph did not order or keep alive. There is no graph-managed refit or compaction
+  API: the host chooses build, update or compaction commands and declares the resulting WRITE.
+
+**Refit** uses the same structure, backing buffer and device address:
+`VkAccelerationStructureBuildGeometryInfoKHR::mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR` with
+`srcAccelerationStructure = dstAccelerationStructure = imported handle`. No re-import and no root-data
+refresh are needed; the next execution records an UPDATE build in the node callback and the query reads
+the same address. The graph emits the same WRITE barrier and build->read barrier as for a full build.
+
+**Recreation** is a new structure with a new handle and address (for example, larger geometry). Re-import
+it with `ImportResource`; the per-execution root write then resolves the new address. Two mistakes are
+worth stating because the graph can only catch one:
+
+- Mutating the imported wrapper object to a new handle/address/backing buffer without re-importing is
+  rejected at `Build()` or `Execute()` naming the node and structure, because the import identity changed.
+- Creating a new structure and recording its build while the old import remains is invisible to the
+  graph: the build callback writes the new structure, but the graph still hands the old imported address to
+  the shader, so the trace reads the old structure (a stale result, not an error). Re-importing is the
+  host's half of the contract; the `RenderGraphAccelerationStructureTests.cpp` case proves both the stale
+  read and the re-import refresh.
+
+#### Scratch, geometry and lifetime
+
+The host owns every buffer a build needs:
+
+- **Scratch** must cover the larger of `buildScratchSize` and `updateScratchSize` from
+  `vkGetAccelerationStructureBuildSizesKHR` across the structures it services, aligned to at least
+  `max(minAccelerationStructureScratchOffsetAlignment, kAccelerationStructureAlignment)` (the
+  `PoolType::BVH` pool), and carry `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`. Keep it alive and do not
+  reuse it until the execution that recorded the build or refit has completed (`WaitIdle()`, the
+  execution's fence or its timeline value). With `inFlightCount > 1`, use per-in-flight-slot scratch (or
+  record builds only when the previous execution has completed).
+- **Geometry and instance buffers** stay alive and unchanged until the build/refit execution completes.
+  Their usage bits and host visibility barriers are the host's responsibility, as above.
+- **The structure and its wrapper** must outlive every builder and execution naming them; destroy the
+  structure only after all executions using it have drained.
+
+The shared test fixture `src/tests/AccelerationStructureFixture.h` is the reference host implementation:
+it allocates geometry, instance, scratch (covering build and update sizes from `PoolType::BVH`) and the
+TLAS/backing buffers, asserts 256-byte alignment, and exposes `RecordBuild`, `RecordRefit`,
+`SetInstanceTranslationZ`, `BuildImmediately` and `TlasResource`.
+
+#### Queue handover
+
+A structure that crosses a queue family is handed over as a buffer barrier on `GetBackingBuffer()`: the
+release half carries the producer's stages and access with both family indices, and the acquire half
+carries the consumer's acceleration-structure build or read stage/access with the same indices. Build,
+refit and read stages are queue/tier-aware as described under *Ray query and feature tiers*. The device
+case in `RenderGraphAccelerationStructureTests.cpp` builds a TLAS on the dedicated async compute family
+and ray-queries it on the graphics family; `RenderGraphBarrierTest.cpp` asserts both halves and the
+in-family memory barrier device-free.
+
+#### In-flight rules
+
+The graph's barriers and root data are recorded per execution and do not order one execution against
+another, so **one imported structure must not be written by an execution while another in-flight execution
+of the same builder uses it**. Before recording an execution, `Execute()` compares the acceleration
+structures it will use, identified by the handle and device address captured at record time, against the
+structures still in flight in the other slots. Any overlap that involves a write throws by name, naming
+the node, resource, slot and prior node; the message names the two remedies:
+
+- **Double-buffer** with two imports (two structures), one per in-flight execution. Re-pointing an import
+  between executions is supported (#83), and the identity captured per execution is what lets the same
+  import name describe two different structures in two slots. `RenderGraphAccelerationStructureTests.cpp`
+  builds and refits two imports while the first execution is held in flight.
+- **Use `inFlightCount = 1`**, where `AcquireSlot()` waits for the previous execution before recording, so
+  the same import can be rebuilt or refit every execution; the same test file runs a non-blocking
+  `Execute(RenderGraphExecuteInfo)` pair on one import to prove the serialisation.
+
+Sharing a structure **read-only** across in-flight executions is allowed and tested (each execution still
+gets its own root slice and output). The guard is per builder: two builders importing the same structure
+must coordinate their executions themselves, and structure identity is only what the graph can observe -
+two different structures sharing one backing buffer are not detected as overlapping, so prefer one
+backing buffer per structure when a handover is involved. There is no graph-managed compaction: compaction
+produces a new structure and is a recreation (re-import).
+
+#### Scope boundary: full graph-owned acceleration structures (P2)
+
+This phase-3 contract is the library boundary; the graph does not yet own acceleration structures.
+Declaring one with `AddResource()`, letting `IGraphResourceAllocator` create one (and making
+`GraphBufferPool::BVH` reachable), exposing build/refit as graph nodes, sizing scratch from a declaration,
+and deciding transient versus persistent ownership at `inFlightCount > 1` are the open design items in
+[#400](https://github.com/v3c70r/Muyo/issues/400)'s P2 follow-up. Build sizing cannot be derived from a
+resource description alone (`vkGetAccelerationStructureBuildSizesKHR` needs geometry and primitive
+counts), which is why the first slice keeps the host in charge of geometry and recording.
+
+The coverage is `RenderGraphAccelerationStructureTests.cpp` (build->ray-query and build->`TraceRay`,
+in-place refit, recreation and re-import, double-buffered in-flight builds and refits, the in-flight
+rebuild rejection, `inFlightCount = 1` serialisation, read-only sharing, async-compute handover, and the
+named import/validation errors), `RenderGraphNodeContextTest.cpp` (root-data and backing-usage validation
+device-free), `RenderGraphBarrierTest.cpp` (build->read, refit-after-read and handover barrier shapes
+device-free) and `DeviceFeatureTierPolicyTests.cpp` (queue/tier stage policy).
 
 ## Ray query and feature tiers
 
@@ -1152,7 +1363,10 @@ compute ray-query node that builds and traces a TLAS in both the ray-query-only 
 configurations. `RenderGraphAccelerationStructureTests.cpp` adds the root-data representation cases: a
 compute ray query that reads a root-buffer TLAS, an RT-pipeline `TraceRay` on a 16-byte AS implementation,
 `inFlightCount = 2` with double-buffered TLAS imports, an async-compute build handing the TLAS to a
-graphics-queue ray query, and the named errors above.
+graphics-queue ray query, and the named errors above. The M6 cases in the same file cover in-place refit,
+recreation and re-import, double-buffered in-flight builds and refits, the in-flight rebuild rejection,
+`inFlightCount = 1` serialisation, read-only sharing and the import validation errors; see
+*Host-owned acceleration-structure contract (M6, #400)*.
 
 The device reports which optional tiers are supported and enabled (`GetFeatureTierStatus()`,
 `FeatureTierName()`, `FindFeatureTier()`) and prints them in the `[device]`/`[test device]` lines. The
@@ -1285,9 +1499,11 @@ rejected by name rather than reaching `vkCmdBeginRendering` or emitting an inval
 rejects a mesh or task stage or a shader feature tier the device did not enable before any module is
 created; it also checks an acceleration-structure use against the node queue and the device's
 ray-query/RT-pipeline/acceleration-structure tiers, and requires an `ACCEL_STRUCTURE` READ use when a
-shader declares an acceleration-structure type (M5, #399). `Build()` and `Execute()` re-validate every
-imported AS (present handle, backing buffer and 256-byte-aligned device address). `Build()` also checks
-the stage layout against `PSODescFeatureSupport` while converting the pipeline state.
+shader declares an acceleration-structure type (M5, #399). `ImportResource()` validates an acceleration
+structure at the import line, and `Build()` and `Execute()` re-validate every imported AS (present
+handle, backing buffer, backing-buffer usage bits, 256-byte-aligned device address and the identity
+captured at import). `Build()` also checks the stage layout against `PSODescFeatureSupport` while
+converting the pipeline state.
 
 | Message contains | Cause | Fix |
 | --- | --- | --- |
@@ -1337,8 +1553,11 @@ the stage layout against `PSODescFeatureSupport` while converting the pipeline s
 | `` Node 'N': shader 'S' uses an acceleration structure (OpTypeAccelerationStructureKHR), but the node declares no ACCEL_STRUCTURE READ use `` | AS use | Declare the TLAS as an `ACCEL_STRUCTURE` READ use; without it the graph neither orders the build nor keeps the structure alive. |
 | `` Node 'N': shader 'S' uses an acceleration structure (OpTypeAccelerationStructureKHR), which requires VK_KHR_acceleration_structure with accelerationStructure `` | AS tier | Request `VK_KHR_acceleration_structure` (with `VK_KHR_deferred_host_operations`) at device creation. |
 | `` Node 'N': GetHeapIndex('R', ACCEL_STRUCTURE): acceleration structures are passed through root data ... `` | AS representation | Use `GetAccelerationStructureAddress` and put the address in `PushData` or an `AllocateRoot` slice; a `RaytracingAccelerationStructure.Handle` shader needs migrating (M5, #399). |
-| `` Node 'N' GetAccelerationStructureAddress('R'): the node declares no ACCEL_STRUCTURE READ use ... `` / `` ... does not resolve `` / `` ... is not an acceleration structure `` / `` ... not a multiple of 256 `` | AS root data | Declare the `ACCEL_STRUCTURE` READ use and import an acceleration structure with a non-null handle and backing buffer and a 256-byte-aligned device address; the helper is only valid inside a node that declared the read. |
-| `` Node 'N' uses acceleration structure 'R', but its device address ... is not a multiple of 256 `` / `` handle is null `` / `` no backing buffer `` / `` device address is zero `` / `` does not resolve `` / `` not an acceleration structure `` | imported AS | Import an `IGraphAccelerationStructure` with a non-null handle and backing buffer, created at a 256-byte-aligned offset from a buffer with `ACCELERATION_STRUCTURE_STORAGE` + `SHADER_DEVICE_ADDRESS` usage, and rebuild/re-import after re-pointing it. The device allocator's `PoolType::BVH` pool meets the alignment bound. |
+| `` Node 'N' GetAccelerationStructureAddress('R'): the node declares no ACCEL_STRUCTURE READ use ... `` / `` ... does not resolve `` / `` ... is not an acceleration structure `` / `` ... not a multiple of 256 `` / `` ... backing buffer was created without ... `` | AS root data | Declare the `ACCEL_STRUCTURE` READ use and import an acceleration structure with a non-null handle and backing buffer and a 256-byte-aligned device address, created from a buffer with `ACCELERATION_STRUCTURE_STORAGE` + `SHADER_DEVICE_ADDRESS` usage; the helper is only valid inside a node that declared the read. |
+| `` Node 'N' uses acceleration structure 'R', but its device address ... is not a multiple of 256 `` / `` handle is null `` / `` no backing buffer `` / `` backing buffer was created without ... `` / `` device address is zero `` / `` changed since it was imported `` / `` does not resolve `` / `` not an acceleration structure `` | imported AS | Create the structure from a 256-byte-aligned offset in a buffer with `ACCELERATION_STRUCTURE_STORAGE` + `SHADER_DEVICE_ADDRESS` usage and import it initialized; an in-place refit keeps the handle, address and backing buffer, while a recreated structure must be re-imported with `ImportResource` before `Build()`/`Execute()`. The device allocator's `PoolType::BVH` pool meets the alignment bound. |
+| `` ImportResource('R') imported an invalid acceleration structure: ... `` / `` ImportResource('R'): the resource is null `` | imported AS | Fix the structure's handle, backing buffer, backing-buffer usage bits or 256-byte-aligned address before importing it; an acceleration structure is validated at the import line (M6, #400). |
+| `` ImportResource('R'): the handle was imported as ... and cannot be re-pointed to ... `` | import kind | An acceleration-structure import must stay kind `ACCELERATION_STRUCTURE`; import a different resource under a new handle rather than re-pointing an AS handle to a buffer or image. |
+| `` Node 'N' writes imported acceleration structure 'R' while in-flight execution in slot S is still using the same structure `` / `` Node 'N' reads ... `` | in-flight AS | Double-buffer the structure with two imports (one per in-flight execution), or construct the builder with `inFlightCount = 1`; do not rebuild or overwrite a structure another in-flight execution still reads or writes. Read-only sharing is allowed. |
 | `` Node 'N' is a mesh pipeline and declares resource 'R' as VERTEX_BUFFER `` / `` INDEX_BUFFER `` | stage layout | A mesh pipeline has no vertex input stage; read geometry through `STORAGE_BUFFER` (or buffer device addresses) and remove the vertex/index buffer use. |
 | `CreatePipelineFromPSODesc expects one shader module per stage` | stage layout | Pass one module per entry in `shaderStages`, or leave `shaderStages` empty for the two-module vertex + fragment call. |
 | `PipelineStateBuilder::setShaderStages expects one shader module per stage` | stage layout | Pair each module with a stage bit; sizes must match. |

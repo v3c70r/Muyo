@@ -690,7 +690,7 @@ stays, the `pipelineLayout` argument and `vkCmdPushConstants` call go. That file
 | Input attachment declared under direct heap access | `Build()` | reject with a named diagnostic until the mapping path is implemented |
 | YCbCr / subsampled / embedded sampler declared under direct heap access | `Build()` | reject with a named diagnostic; these require the mapping path |
 | Custom-border sampler without a registered index | `Build()` | reject; the create info must carry `VkSamplerCustomBorderColorIndexCreateInfoEXT` |
-| Acceleration structure absent, null, backing-buffer-less, zero or misaligned (not 256 bytes) | `AddNode()` / `Build()` / `Execute()` / `GetAccelerationStructureAddress` | named error naming the node and resource; the graph binds a TLAS through root data (D15), never an 8-byte packed heap stride; direct `.Handle` consumers still check `CanUseDirectAccelerationStructure()` |
+| Acceleration structure absent, null, backing-buffer-less, missing a backing-buffer usage bit, zero or misaligned (not 256 bytes), changed since import, or rebuilt while an in-flight execution uses it | `ImportResource()` / `Build()` / `Execute()` / `GetAccelerationStructureAddress()` | named error naming the import or node and resource; the graph binds a TLAS through root data (D15), never an 8-byte packed heap stride; the phase-3 contract is host-owned (M6, #400), so an in-place refit keeps the address and a recreated or mutated structure must be re-imported; direct `.Handle` consumers still check `CanUseDirectAccelerationStructure()` |
 | Descriptor heap full past `maxResourceHeapSize` | `Build()` / allocation | name the resource and the size; do not silently drop a descriptor |
 | Sampler has no create info | `Build()` | ask the resource for it; a sampler handle alone cannot be written |
 
@@ -950,6 +950,32 @@ no AS heap slot (`DescriptorHeapService::Config::accelerationSlots` set to 0 in 
   RT heap graph cases when the AS descriptor is 16 bytes, and make the B0 probe trace through the
   root-data path on 16-byte implementations. The B0 probe's direct `.Handle` trace remains only where
   `CanUseDirectAccelerationStructure()` is true.
+
+**M6 host-owned acceleration-structure contract (2026-12-19, #400).** The phase-3 minimum keeps every
+acceleration structure host-owned and makes the import/update contract checkable. `ImportResource`
+validates the structure handle, backing buffer, backing-buffer usage bits
+(`VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR` |
+`VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`) and 256-byte-aligned device address, and captures the
+identity; `Build()`/`Execute()` re-validate it and reject an in-place mutation to a different identity
+until re-import, while an in-place refit keeps the address and needs no re-import. An acceleration-
+structure import stays kind `ACCELERATION_STRUCTURE` on re-import. `Execute()` rejects rebuilding a
+structure another in-flight execution of the same builder is using (identified by handle and address),
+while double-buffered imports, `inFlightCount = 1` and read-only sharing are allowed. The graph owns no
+scratch, geometry or compaction; full graph-owned AS stays the P2 follow-up in #400.
+
+- **RADV RDNA2 (`qgu-z13`, RADV REMBRANDT, Mesa 26.3.1, Vulkan 1.4.363, VVL 1.4.363), 2026-12-19:**
+  `rg_tests "*acceleration structures*"` passes 12 cases / 441 assertions with 0 VUIDs: build->ray-query
+  and build->`TraceRay` (M5 base), in-place TLAS refit at the same address, recreation with and without
+  re-import, double-buffered in-flight build/refit rounds held by a caller timeline, the named in-flight
+  rebuild rejection, `inFlightCount = 1` serialisation, read-only sharing, async-compute handover, and the
+  named import/identity/backing-usage errors. Device-free cases assert the build->read, refit-after-read
+  and handover barriers and the context's backing-usage check. Device line: `AMD Radeon Graphics (RADV
+  REMBRANDT) ... driver=radv Mesa 26.3.1 - kisak-mesa PPA, loader=1.4.363 ... heap:
+  descriptorHeap=supported (enabled), shaderStorageBufferArrayNonUniformIndexing=enabled`; full `rg_tests`
+  98 cases / 2231 assertions, 1 skipped (deliberate), 2 `vkWaitForFences` VUIDs (deliberate).
+- **RADV RDNA3 and RDNA4 rows:** handled by the lead after integration. **Renderer follow-up:** the
+  `muyo-renderer` `AccelerationStructure` wrapper must add `GetBackingBufferUsage()` before it builds
+  against this version (the pure virtual addition is a breaking interface change).
 
 **Quoted VUIDs.** `VkRayTracingPipelineCreateInfoKHR-flags-11311`,
 `vkCmdTraceRaysKHR-None-11308/11309/11376`, and `vkWriteSamplerDescriptorsEXT-pSamplers-11204` /
