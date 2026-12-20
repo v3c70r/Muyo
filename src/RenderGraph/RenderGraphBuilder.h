@@ -91,12 +91,22 @@ struct RenderGraphNodeCreateInfo
     std::vector<std::string> rtShaderNames;
     PSODesc psoDesc = {};   ///< Graphics pipeline state (ignored for compute/RT).
     uint32_t costHint = 1;  ///< Reserved for the future scheduler.
-    /// Optional clear values for the node's attachments, in attachment declaration order.
+    /// Optional clear values for the node's colour and present attachments, in attachment declaration order.
+    /// Depth/stencil attachments use `depthStencilClearValue` instead; this vector does not index them.
     std::vector<VkClearValue> attachmentClearValues;
+    /// Optional clear value for the node's depth/stencil attachment.
+    ///
+    /// Used only when the node's first use of its depth/stencil attachment is a `WRITE`, so the graph
+    /// clears it. When unset, the attachment keeps the graph's default clear `{1.0f, 0}`. A reversed-Z
+    /// node declares `{.depth = 0.0f, .stencil = 0}`; `depth` must be finite and in [0, 1] because the
+    /// graph does not enable `VK_EXT_depth_range_unrestricted`, and `stencil` must be in [0, 255].
+    /// `AddNode()` rejects a declared value on a node without a `DEPTH_STENCIL_ATTACHMENT` use, and a
+    /// non-zero `stencil` on a depth-only format.
+    std::optional<VkClearDepthStencilValue> depthStencilClearValue = std::nullopt;
     RenderGraphNodeCallback execute;  ///< Records the node's work.
 };
 
-/// Check a node declaration's queue and shader shape without building a graph.
+/// Check a node declaration's shape without building a graph.
 ///
 /// `AddNode()` runs this before storing a node, so a declaration error is reported at the call that made
 /// it rather than later at `Build()`. A host can call it directly to validate a declaration before it
@@ -106,7 +116,9 @@ struct RenderGraphNodeCreateInfo
 ///         declares shaders other than exactly a vertex and a fragment stage; a compute node declares
 ///         anything other than one shader; or a `CPU`/`COPY` node declares any `shaderNames` or
 ///         `rtShaderNames` (those queue types create no pipeline, so shader names on them would be
-///         ignored - and before #375 still acquired heap descriptors no pipeline read).
+///         ignored - and before #375 still acquired heap descriptors no pipeline read). It also rejects
+///         a `depthStencilClearValue` without a `DEPTH_STENCIL_ATTACHMENT` use, a depth outside [0, 1],
+///         a stencil above 255, or more than one depth/stencil attachment use.
 void ValidateNodeShape(const RenderGraphNodeCreateInfo& nodeCreateInfo);
 
 /// The host's capture-tool marker for a node scope.

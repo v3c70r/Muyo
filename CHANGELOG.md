@@ -18,6 +18,17 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **Per-attachment depth/stencil clear values for reversed-Z (#406, G1).**
+  `RenderGraphNodeCreateInfo::depthStencilClearValue` declares the clear value used when a node's
+  first use of its depth/stencil attachment is a `WRITE`; when unset the graph keeps its historical
+  `{1.0f, 0}` depth clear. A reversed-Z node declares `.depth = 0.0f` with `CompareOp::GREATER`.
+  `AddNode()` validates the declaration: it requires a `DEPTH_STENCIL_ATTACHMENT` use (and at most one
+  depth/stencil attachment per node), a finite depth in [0, 1], a stencil in [0, 255], and a
+  stencil-capable format for a non-zero stencil. `CompiledRenderGraphNode` carries the declared value to
+  `vkCmdBeginRendering`; a combined depth+stencil attachment is recorded as both the depth and stencil
+  attachment, so both aspects are cleared, and `attachmentClearValues` remains the colour/present list.
+  Device-free node-shape cases and RADV RDNA2 device cases cover the declaration, the errors, the
+  reversed-Z result and a stencil readback; docs and the failure index are updated.
 - **Device-free pipeline-state conversion and state-builder setters.**
   `BuildPSODescVulkanState` fills a `PSODescVulkanState` without a device, so the `PSODesc` to Vulkan
   state mapping is testable and shared by `CreatePipelineFromPSODesc` and graph `Build()`;

@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -28,8 +29,11 @@ struct CompiledRenderGraphNode
     std::string name;
     /// Resolved resource accesses, used to emit barriers between nodes.
     std::vector<ResolvedResourceUse> resourceUses;
-    /// Clear values for the node's attachments, in attachment declaration order.
+    /// Clear values for the node's colour and present attachments, in attachment declaration order.
     std::vector<VkClearValue> attachmentClearValues;
+    /// Declared depth/stencil clear value, when the node set one; unset keeps the graph's default
+    /// `{1.0f, 0}`. Recorded during `Execute` only for a first-write clear of the depth/stencil attachment.
+    std::optional<VkClearDepthStencilValue> depthStencilClearValue;
     /// True when the node opted into the dedicated async compute queue.
     bool async = false;
 

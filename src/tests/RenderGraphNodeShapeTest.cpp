@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <limits>
 #include <string>
 
 #include "RenderGraph/RenderGraphBuilder.h"
@@ -20,6 +21,19 @@ RenderGraphNodeCreateInfo NodeOfType(const std::string& name, QueueType queueTyp
     RenderGraphNodeCreateInfo info;
     info.nodeName = name;
     info.queueType = queueType;
+    return info;
+}
+
+/// A graphics node with one depth/stencil attachment use and an execute callback, so a clear declaration
+/// can be exercised without a device. The resource is never resolved: `ValidateNodeShape` is device-free.
+RenderGraphNodeCreateInfo DepthNode(const std::string& name)
+{
+    RenderGraphNodeCreateInfo info = NodeOfType(name, QueueType::GRAPHICS);
+    info.execute = [](RenderGraphNodeContext&) {};
+    info.resourceUses = {{.handle = ResourceHandle("Depth"),
+                          .io = ResourceIOType::WRITE,
+                          .usage = ResourceUsage::DEPTH_STENCIL_ATTACHMENT,
+                          .kind = ResourceKind::IMAGE}};
     return info;
 }
 }  // namespace
@@ -88,4 +102,57 @@ TEST_CASE("RenderGraph node shape: the existing shader-count and execute rules a
     CHECK_THROWS_WITH(ValidateNodeShape(compute), ContainsSubstring("Compute node 'Compute' declares 2 shader(s)"));
     compute.shaderNames = {"one.comp"};
     CHECK_NOTHROW(ValidateNodeShape(compute));
+}
+
+TEST_CASE("RenderGraph node shape: depth/stencil clear values are validated and defaulted",
+          "[RenderGraph][NodeShape][DeviceFree]")
+{
+    // Unset keeps the historical depth clear (1.0f); a declared reversed-Z clear (0.0f) is accepted.
+    CHECK_NOTHROW(ValidateNodeShape(DepthNode("DefaultDepthClear")));
+
+    RenderGraphNodeCreateInfo reversedZ = DepthNode("ReversedZClear");
+    reversedZ.depthStencilClearValue = VkClearDepthStencilValue{.depth = 0.0F, .stencil = 0};
+    CHECK_NOTHROW(ValidateNodeShape(reversedZ));
+
+    RenderGraphNodeCreateInfo stencilClear = DepthNode("StencilClear");
+    stencilClear.depthStencilClearValue = VkClearDepthStencilValue{.depth = 1.0F, .stencil = 255};
+    CHECK_NOTHROW(ValidateNodeShape(stencilClear));
+
+    // A depth clear with no depth attachment is a declaration error, not a value the graph silently ignores.
+    RenderGraphNodeCreateInfo noDepth = NodeOfType("NoDepth", QueueType::GRAPHICS);
+    noDepth.execute = [](RenderGraphNodeContext&) {};
+    noDepth.depthStencilClearValue = VkClearDepthStencilValue{.depth = 0.0F, .stencil = 0};
+    CHECK_THROWS_WITH(ValidateNodeShape(noDepth), ContainsSubstring("Node 'NoDepth' declares depthStencilClearValue") &&
+                                                      ContainsSubstring("no DEPTH_STENCIL_ATTACHMENT use"));
+
+    // VK_EXT_depth_range_unrestricted is not enabled, so depth stays in [0, 1] and finite.
+    RenderGraphNodeCreateInfo negative = DepthNode("NegativeDepthClear");
+    negative.depthStencilClearValue = VkClearDepthStencilValue{.depth = -0.25F, .stencil = 0};
+    CHECK_THROWS_WITH(ValidateNodeShape(negative),
+                      ContainsSubstring("depthStencilClearValue.depth") && ContainsSubstring("finite and in [0, 1]"));
+
+    RenderGraphNodeCreateInfo aboveOne = DepthNode("AboveOneDepthClear");
+    aboveOne.depthStencilClearValue = VkClearDepthStencilValue{.depth = 1.5F, .stencil = 0};
+    CHECK_THROWS_WITH(ValidateNodeShape(aboveOne), ContainsSubstring("finite and in [0, 1]"));
+
+    RenderGraphNodeCreateInfo nanDepth = DepthNode("NanDepthClear");
+    nanDepth.depthStencilClearValue =
+        VkClearDepthStencilValue{.depth = std::numeric_limits<float>::quiet_NaN(), .stencil = 0};
+    CHECK_THROWS_WITH(ValidateNodeShape(nanDepth), ContainsSubstring("finite and in [0, 1]"));
+
+    // The stencil aspect is at most 8 bits, so 255 is the largest meaningful clear value.
+    RenderGraphNodeCreateInfo stencilAboveMax = DepthNode("StencilAboveMax");
+    stencilAboveMax.depthStencilClearValue = VkClearDepthStencilValue{.depth = 0.0F, .stencil = 256};
+    CHECK_THROWS_WITH(ValidateNodeShape(stencilAboveMax),
+                      ContainsSubstring("depthStencilClearValue.stencil = 256") && ContainsSubstring("above 255"));
+
+    // A dynamic-rendering node has one depth/stencil attachment; a second one would be silently dropped
+    // by the single depth attachment the graph records.
+    RenderGraphNodeCreateInfo twoDepths = DepthNode("TwoDepths");
+    twoDepths.resourceUses.push_back({.handle = ResourceHandle("Depth2"),
+                                      .io = ResourceIOType::WRITE,
+                                      .usage = ResourceUsage::DEPTH_STENCIL_ATTACHMENT,
+                                      .kind = ResourceKind::IMAGE});
+    CHECK_THROWS_WITH(ValidateNodeShape(twoDepths), ContainsSubstring("declares 2 DEPTH_STENCIL_ATTACHMENT uses") &&
+                                                        ContainsSubstring("at most one depth/stencil attachment"));
 }
