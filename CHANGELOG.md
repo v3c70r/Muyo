@@ -18,6 +18,26 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **Root-data acceleration structures and RT-pipeline `TraceRay` (#399 M5).** The AS-representation
+  decision is recorded in `docs/DescriptorHeap-Bindless-Design.md` (D15) and `docs/RenderGraph.md`: a
+  TLAS reaches a shader as a 64-bit **device address in root data** (`PushData` or an `AllocateRoot`
+  slice), converted with `OpConvertUToAccelerationStructureKHR`, for both compute ray queries and
+  RT-pipeline `TraceRay`. It needs only the device floor's `shaderInt64` and `bufferDeviceAddress`,
+  works on implementations whose AS descriptor is not 8 bytes (RADV reports 16), and acquires no AS heap
+  slot. `RenderGraphNodeContext` gains `GetAccelerationStructureAddress()` (resolves and validates an
+  imported structure), `WriteRootAddress()` and the `nodeName`/`hasResourceUse` metadata the builder
+  fills; `RenderGraph::kAccelerationStructureAlignment` names the 256-byte address bound. `AddNode()`,
+  `Build()` and `Execute()` validate every AS use (non-null handle and backing buffer, non-zero
+  256-byte-aligned device address) and require an `ACCEL_STRUCTURE` READ use when a shader declares an
+  acceleration-structure type; `ShaderReflection::bUsesAccelerationStructure` records that type from
+  SPIR-V `OpTypeAccelerationStructureKHR`. The B1b direct-heap AS gate is gone: the graph no longer
+  acquires an AS descriptor, and `GetHeapIndex(..., ACCEL_STRUCTURE)` now throws by name instead of
+  silently binding a mismatched slot. `DescriptorHeapService::CanUseDirectAccelerationStructure()` and
+  `AcquireAccelerationStructure()` remain for direct consumers. New embedded Slang-compiled SPIR-V
+  covers a root-buffer ray-query shader and the raygen/miss/closest-hit `TraceRay` modules; the device
+  tests prove hit and committed distance against a CPU reference, a no-RT-pipeline configuration, RT
+  pipeline with ray query disabled on a 16-byte AS implementation, `inFlightCount = 2` with
+  double-buffered TLAS imports, an async-compute TLAS handover, and the named rejection errors.
 - **Runtime ray query and optional feature tiers (#398 M4, #287).** `VK_KHR_ray_query` with `rayQuery` and
   `VK_KHR_ray_tracing_pipeline` with `rayTracingPipeline` are runtime device tiers separate from each
   other and from the build configuration; `VK_KHR_acceleration_structure` with `accelerationStructure`
@@ -232,6 +252,22 @@ commit that deprecated it (#87).
 
 ### Changed
 
+- **Breaking: acceleration structures are bound through root data, not descriptor-heap slots (#399 M5).**
+  The graph no longer acquires an acceleration-structure descriptor for an `ACCEL_STRUCTURE` use, and
+  `RenderGraphNodeContext::GetHeapIndex(handle, ACCEL_STRUCTURE)` now throws a named error pointing at
+  `GetAccelerationStructureAddress()`; a shader that still uses
+  `RaytracingAccelerationStructure.Handle` cannot be bound on the graph path. `DescriptorHeapService`'s
+  direct AS path (`AcquireAccelerationStructure`, `CanUseDirectAccelerationStructure`) remains for direct
+  consumers only, and `Config::accelerationSlots` no longer counts against a graph's Build preflight. The
+  B1b `Build()` rejection of RT-pipeline nodes when the implementation's AS descriptor was not 8 bytes is
+  removed: RT nodes now run with a root-data TLAS on 16-byte AS implementations (RADV RDNA2 proven). A
+  node whose shader declares `OpTypeAccelerationStructureKHR` must declare an `ACCEL_STRUCTURE` READ use,
+  and an imported structure with a null handle, no backing buffer, or a zero or non-256-byte-aligned
+  device address fails by name at `Build()`/`Execute()`/`GetAccelerationStructureAddress()`. The
+  `muyo-renderer` RT heap shaders and their four skipped graph cases must migrate to the address
+  constructor and `GetAccelerationStructureAddress` in a separate renderer PR; `docs/Consumers.md`
+  records the guarantee. The `VkShaderDescriptorSetAndBindingMappingInfoEXT` mapping path is still not
+  implemented.
 - **Breaking: `IsRayTracingSupported()` is a runtime device query, and `FEATURE_RAY_TRACING` no longer
   changes the library (#398 M4).** The predicate used to be a `constexpr` answer to "was this build
   compiled with `FEATURE_RAY_TRACING`"; it now reports whether the selected physical device supports the

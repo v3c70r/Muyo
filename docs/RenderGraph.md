@@ -39,7 +39,10 @@ following while the library and its consumers evolve:
   resources it uses (`ResourceUse`, with optional buffer and image subresource ranges); the graph writes a
   persistent graph-owned resource's descriptor into the injected `DescriptorHeapService` at `Build()`, and
   acquires an imported or transient descriptor from the executing slot's ring during `Execute()`, exposing
-  the slot through `GetHeapIndex`. Root data and push data are opaque bytes: a node writes them with
+  the slot through `GetHeapIndex`. Acceleration structures are the exception: the graph binds a TLAS through
+  **root data** as a 64-bit device address (`GetAccelerationStructureAddress`), not through a
+  descriptor-heap slot (M5, #399), so an implementation whose acceleration-structure descriptor is not 8
+  bytes is not rejected. Root data and push data are opaque bytes: a node writes them with
   `RenderGraphNodeContext::PushData` (and optionally `AllocateRoot`). Nothing in the graph path calls
   `vkCmdBindDescriptorSets`, `vkCmdPushConstants`, `vkCreateDescriptorSetLayout` or
   `vkCreatePipelineLayout`; `scripts/check_descriptor_path.py` enforces that in CI. The material
@@ -937,7 +940,11 @@ compiled result (keyed on shader content); a `ShaderCache` caches the loaded inp
 ## Descriptor binding
 
 Every node declares the resources it uses; the graph writes their heap descriptors at `Build()` and
-resolves the slot for the current execution. The node puts the slot in its own root data:
+resolves the slot for the current execution. The node puts the slot in its own root data. Acceleration
+structures are the exception (M5, #399): the graph does not acquire a heap slot for an `ACCEL_STRUCTURE`
+use, and `GetHeapIndex` rejects that usage by name. The node reads the structure's device address with
+`GetAccelerationStructureAddress` and puts it in its root data; the shader converts it with
+`OpConvertUToAccelerationStructureKHR`. The address and the root layout are the host's:
 
 <!-- example: node_root_data.cpp -->
 ```cpp
@@ -947,23 +954,31 @@ resolves the slot for the current execution. The node puts the slot in its own r
 #include <span>
 #include "RenderGraph/RenderGraphNodeContext.h"
 
-// A node's execute callback that binds a TLAS: the heap index goes into the node's root data, by hand.
+// A node's execute callback that binds a TLAS through root data: the TLAS device address and the output
+// buffer's heap index go into the node's push data, by hand.
 void BindTlasInRoot(Muyo::RenderGraph::RenderGraphNodeContext& ctx)
 {
-    const std::optional<uint32_t> tlas = ctx.GetHeapIndex("TLAS", Muyo::RenderGraph::ResourceUsage::ACCEL_STRUCTURE);
-    if (!tlas)
+    const VkDeviceAddress tlas = ctx.GetAccelerationStructureAddress("TLAS");
+    const std::optional<uint32_t> output =
+        ctx.GetHeapIndex("Output", Muyo::RenderGraph::ResourceUsage::STORAGE_BUFFER);
+    if (!output)
     {
         return;  // this node did not declare the use; Build() already named the ones it requires
     }
     struct Push
     {
-        uint32_t tlas[2];  // the shader's uint2: the heap index, and zero
+        uint32_t outputIndex;
+        uint32_t padding;
+        VkDeviceAddress tlasAddress;  // the shader converts it with OpConvertUToAccelerationStructureKHR
     };
-    const Push push{*tlas, 0};
+    const Push push{*output, 0, tlas};
     ctx.PushData(0, std::as_bytes(std::span{&push, 1}));  // root-data offset 0
 }
 ```
 
+For more root data than fits in `maxPushDataSize`, allocate a root-buffer slice with `AllocateRoot`, write
+the address with `WriteRootAddress`, call `FlushRoot()`, push the slice's device address, and have the
+shader load it through `bufferDeviceAddress`; `RenderGraphRootSlice::deviceAddress` is the address to push.
 The graph imposes no set or binding convention; the root layout is the host's. The legacy renderer's
 descriptor-set names (`PER_VIEW` / `PER_OBJ` / `MATERIAL`) live in its own
 `shaders/shared/RenderGraph/bindings.h`, not something the library knows about.
@@ -1063,16 +1078,55 @@ queue and generate no cross-queue synchronisation.
 A `QueueType::RAY_TRACING` node is compiled into a ray tracing pipeline with a graph-managed shader
 binding table; `Execute()` issues `vkCmdTraceRaysKHR` over the extent of the node's first
 `STORAGE_IMAGE`. Provide the raygen/miss/closest-hit shaders via `rtShaderNames` and declare the TLAS as
-an `ACCEL_STRUCTURE` use; read its heap index with `GetHeapIndex` in the callback, as for every other heap
-resource. The ray-tracing builder accepts raygen, miss, callable and closest-hit stages and gives each its
-shader group; every other stage, including any-hit and intersection, is rejected by name rather than
-silently left without a shader group.
+an `ACCEL_STRUCTURE` READ use; read its device address with `GetAccelerationStructureAddress` in the
+callback and put it in root data. The raygen shader constructs its acceleration structure from that
+address (`(RaytracingAccelerationStructure)push.tlasAddress` in Slang, lowering to
+`OpConvertUToAccelerationStructureKHR`) and passes it to `TraceRay`; the miss and closest-hit stages need
+no descriptor binding. The ray-tracing builder accepts raygen, miss, callable and closest-hit stages and
+gives each its shader group; every other stage, including any-hit and intersection, is rejected by name
+rather than silently left without a shader group.
 
 The RT pipeline is a **runtime tier**: a `RAY_TRACING` node needs `VK_KHR_ray_tracing_pipeline` with
 `rayTracingPipeline` enabled on the device (`IsRayTracingPipelineEnabled()`), and a ray-tracing shader
 stage or an AS read on such a node is rejected at `AddNode()` naming the missing tier on a device that did
-not enable it. The ray-tracing pipeline's acceleration-structure descriptor path still has the B1b
-8-byte-handle limitation recorded under #223; M5 replaces that representation.
+not enable it. The RT-pipeline `TraceRay` variant reads the TLAS from root data too, so it works on an
+implementation whose acceleration-structure descriptor is 16 bytes (RADV) and does not need ray query
+enabled; `RenderGraphAccelerationStructureTests.cpp` proves both variants against a CPU reference.
+
+## Acceleration structures and root data
+
+The AS representation is a **named decision** (M5, #399): a TLAS reaches a shader as a 64-bit **device
+address in root data** (`PushData` or an `AllocateRoot` slice), converted with
+`OpConvertUToAccelerationStructureKHR`. It needs only the device floor's `shaderInt64` and
+`bufferDeviceAddress`, works for both compute ray queries and RT-pipeline `TraceRay`, and is independent
+of the implementation's acceleration-structure descriptor width: RADV reports 16 bytes while Slang lowers
+`RaytracingAccelerationStructure.Handle` to an 8-byte load, so the direct `.Handle` representation is not
+used by the graph. The `VkShaderDescriptorSetAndBindingMappingInfoEXT` mapping path remains an
+unimplemented fallback; a device that cannot expose the acceleration-structure or ray-query/RT-pipeline
+tier is rejected by `AddNode()` naming the missing tier (M4), and no tier is silently downgraded to a
+zero-hit trace.
+
+The graph keeps every `ACCEL_STRUCTURE` use for its barriers, queue handover and lifetime, and acquires no
+acceleration-structure heap slot:
+
+- `GetAccelerationStructureAddress(handle)` resolves the imported structure, requires a declared
+  `ACCEL_STRUCTURE` READ use, and validates that the handle, backing buffer and device address are present
+  and that the address is a multiple of 256 (`kAccelerationStructureAlignment`). The 256-byte alignment is
+  the creation bound `VkAccelerationStructureCreateInfoKHR::offset` and a heap descriptor both require; the
+  device allocator's `PoolType::BVH` pool enforces it for structures it allocates. Create the backing
+  buffer with `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR` and
+  `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`, at a 256-byte-aligned offset.
+- `GetHeapIndex(handle, ACCEL_STRUCTURE)` throws by name: a legacy `.Handle` shader cannot be bound on the
+  graph path, and throwing turns that migration gap into a named error rather than an unallocated slot
+  that reports zero hits.
+- `AddNode()` requires an `ACCEL_STRUCTURE` READ use on a node whose shader declares an acceleration
+  structure (`ShaderReflection::bUsesAccelerationStructure`, filled from
+  `OpTypeAccelerationStructureKHR`), and requires the `accelerationStructure` tier; `Build()` and
+  `Execute()` re-validate every AS use so a null handle, missing backing buffer, zero address or
+  misaligned address fails naming the node and resource instead of reaching a barrier or shader.
+- AS barrier stages stay queue- and tier-aware as described under *Ray query and feature tiers*; a
+  build->read edge is the acceleration-structure build -> compute/ray-tracing shader pair, and a
+  cross-queue AS handover is a buffer barrier on `GetBackingBuffer()`.
 
 ## Ray query and feature tiers
 
@@ -1095,7 +1149,10 @@ and missing feature; `DeriveBarrierMasks` still filters the stage mask against
 `EnabledPipelineStages()`, so a stage the device did not enable cannot reach a barrier. The policy is
 covered device-free in `DeviceFeatureTierPolicyTests.cpp`, and `RenderGraphRayQueryTests.cpp` runs a
 compute ray-query node that builds and traces a TLAS in both the ray-query-only and RT-pipeline-present
-configurations.
+configurations. `RenderGraphAccelerationStructureTests.cpp` adds the root-data representation cases: a
+compute ray query that reads a root-buffer TLAS, an RT-pipeline `TraceRay` on a 16-byte AS implementation,
+`inFlightCount = 2` with double-buffered TLAS imports, an async-compute build handing the TLAS to a
+graphics-queue ray query, and the named errors above.
 
 The device reports which optional tiers are supported and enabled (`GetFeatureTierStatus()`,
 `FeatureTierName()`, `FindFeatureTier()`) and prints them in the `[device]`/`[test device]` lines. The
@@ -1227,8 +1284,10 @@ rejected by name rather than reaching `vkCmdBeginRendering` or emitting an inval
 `AddNode()` loads the shaders, derives and validates the graphics stage layout from reflection, and
 rejects a mesh or task stage or a shader feature tier the device did not enable before any module is
 created; it also checks an acceleration-structure use against the node queue and the device's
-ray-query/RT-pipeline/acceleration-structure tiers. `Build()` also checks the stage layout against
-`PSODescFeatureSupport` while converting the pipeline state.
+ray-query/RT-pipeline/acceleration-structure tiers, and requires an `ACCEL_STRUCTURE` READ use when a
+shader declares an acceleration-structure type (M5, #399). `Build()` and `Execute()` re-validate every
+imported AS (present handle, backing buffer and 256-byte-aligned device address). `Build()` also checks
+the stage layout against `PSODescFeatureSupport` while converting the pipeline state.
 
 | Message contains | Cause | Fix |
 | --- | --- | --- |
@@ -1275,6 +1334,11 @@ ray-query/RT-pipeline/acceleration-structure tiers. `Build()` also checks the st
 | `` Node 'N' uses acceleration structure 'R' as READ on a RAY_TRACING node, which requires VK_KHR_ray_tracing_pipeline with rayTracingPipeline `` | device feature | Request the RT pipeline at device creation, or make the node a compute ray-query node. |
 | `` Node 'N' uses acceleration structure 'R' as WRITE/READ, which requires VK_KHR_acceleration_structure with accelerationStructure `` | device feature | Request `VK_KHR_acceleration_structure` with `VK_KHR_deferred_host_operations` at device creation. |
 | `` Resource 'R': ACCEL_STRUCTURE READ has no shader stage on a COPY/CPU node `` / `` ACCEL_STRUCTURE WRITE has no pipeline stage on a CPU node `` | stage policy | Read an acceleration structure in a COMPUTE (ray query), RAY_TRACING (trace) or GRAPHICS (ray query) node, and build it in a GPU node. |
+| `` Node 'N': shader 'S' uses an acceleration structure (OpTypeAccelerationStructureKHR), but the node declares no ACCEL_STRUCTURE READ use `` | AS use | Declare the TLAS as an `ACCEL_STRUCTURE` READ use; without it the graph neither orders the build nor keeps the structure alive. |
+| `` Node 'N': shader 'S' uses an acceleration structure (OpTypeAccelerationStructureKHR), which requires VK_KHR_acceleration_structure with accelerationStructure `` | AS tier | Request `VK_KHR_acceleration_structure` (with `VK_KHR_deferred_host_operations`) at device creation. |
+| `` Node 'N': GetHeapIndex('R', ACCEL_STRUCTURE): acceleration structures are passed through root data ... `` | AS representation | Use `GetAccelerationStructureAddress` and put the address in `PushData` or an `AllocateRoot` slice; a `RaytracingAccelerationStructure.Handle` shader needs migrating (M5, #399). |
+| `` Node 'N' GetAccelerationStructureAddress('R'): the node declares no ACCEL_STRUCTURE READ use ... `` / `` ... does not resolve `` / `` ... is not an acceleration structure `` / `` ... not a multiple of 256 `` | AS root data | Declare the `ACCEL_STRUCTURE` READ use and import an acceleration structure with a non-null handle and backing buffer and a 256-byte-aligned device address; the helper is only valid inside a node that declared the read. |
+| `` Node 'N' uses acceleration structure 'R', but its device address ... is not a multiple of 256 `` / `` handle is null `` / `` no backing buffer `` / `` device address is zero `` / `` does not resolve `` / `` not an acceleration structure `` | imported AS | Import an `IGraphAccelerationStructure` with a non-null handle and backing buffer, created at a 256-byte-aligned offset from a buffer with `ACCELERATION_STRUCTURE_STORAGE` + `SHADER_DEVICE_ADDRESS` usage, and rebuild/re-import after re-pointing it. The device allocator's `PoolType::BVH` pool meets the alignment bound. |
 | `` Node 'N' is a mesh pipeline and declares resource 'R' as VERTEX_BUFFER `` / `` INDEX_BUFFER `` | stage layout | A mesh pipeline has no vertex input stage; read geometry through `STORAGE_BUFFER` (or buffer device addresses) and remove the vertex/index buffer use. |
 | `CreatePipelineFromPSODesc expects one shader module per stage` | stage layout | Pass one module per entry in `shaderStages`, or leave `shaderStages` empty for the two-module vertex + fragment call. |
 | `PipelineStateBuilder::setShaderStages expects one shader module per stage` | stage layout | Pair each module with a stage bit; sizes must match. |

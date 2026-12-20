@@ -745,9 +745,13 @@ been reproduced on the merged content **by a reviewer on a different host**.
   `imageDescriptorSize` and feed the shader that index, not `byteOffset / per-type size`; the probe
   in `muyo-renderer`'s `src/tests/DescriptorHeapProbeTests.cpp` (moved in #318) is the evidence.
   Acceleration structures are the separate case: Slang lowers
-  `RaytracingAccelerationStructure.Handle` to an 8-byte value; llvmpipe reports 8 (direct works),
-  RADV reports 16 (mapping or rejection required), and an RTX 3090 also reports 8 but loses the
-  device on the direct trace, so it also needs mapping or rejection. The 3090 is the first
+  `RaytracingAccelerationStructure.Handle` to an 8-byte value, while RADV reports a 16-byte AS
+  descriptor (llvmpipe reports 8; an RTX 3090 also reports 8 but loses the device on the direct trace).
+  Since M5 (#399) the render graph binds a TLAS through **root data** - a 64-bit device address
+  converted with `OpConvertUToAccelerationStructureKHR` - rather than a heap AS descriptor, which is
+  proven for compute ray queries and RT-pipeline `TraceRay` on RDNA2 and independent of the AS
+  descriptor width; the mapping path is the untested fallback and direct `.Handle` remains for direct
+  consumers only. The 3090 is the first
   implementation with non-zero reserved ranges (`minResourceHeapReservedRange = 96768`,
   `minSamplerHeapReservedRange = 512`) and finite heap maxima (32 MiB resource, 128 KiB sampler);
   size a heap as descriptor budget + reserved range and check the maximum before allocating.

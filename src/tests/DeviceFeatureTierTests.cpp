@@ -20,6 +20,7 @@
 #include "Debug.h"
 #include "LibraryTestDevice.h"
 #include "RayQueryTestShaders.h"
+#include "RenderGraph/RenderGraphResources.h"
 #include "TestShaderSources.h"
 #include "VkMemoryAllocator.h"
 #include "VkRenderDevice.h"
@@ -567,6 +568,10 @@ TEST_CASE("VkMemoryAllocator: ray-tracing pools are conditional on the enabled d
             1024, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
             VMA_MEMORY_USAGE_CPU_TO_GPU, bvhBuffer, bvhAllocation, "RayQueryOnlyBvh", PoolType::BVH);
         REQUIRE(bvhBuffer != VK_NULL_HANDLE);
+        // M5 (#399): the root-data address and a heap AS descriptor both need a 256-byte-aligned structure
+        // address; the BVH pool's allocation must satisfy that bound.
+        REQUIRE((rayQueryOnly.device.GetBufferDeviceAddress(bvhBuffer) %
+                 Muyo::RenderGraph::kAccelerationStructureAlignment) == 0);
         allocator.FreeBuffer(bvhBuffer, bvhAllocation);
         VkBuffer sbtBuffer = VK_NULL_HANDLE;
         VmaAllocation sbtAllocation = VK_NULL_HANDLE;
@@ -610,6 +615,8 @@ TEST_CASE("VkMemoryAllocator: ray-tracing pools are conditional on the enabled d
                                      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                  VMA_MEMORY_USAGE_GPU_ONLY, bvhBuffer, bvhAllocation, "RtBvh", PoolType::BVH);
         REQUIRE(bvhBuffer != VK_NULL_HANDLE);
+        REQUIRE((rt.device.GetBufferDeviceAddress(bvhBuffer) % Muyo::RenderGraph::kAccelerationStructureAlignment) ==
+                0);
         allocator.FreeBuffer(bvhBuffer, bvhAllocation);
         allocator.Unintialize();
     }

@@ -555,6 +555,7 @@ add_executable(rg_tests
     src/tests/DeviceFeatureTierTests.cpp
     src/tests/DeviceEnumerationProbeTests.cpp
     src/tests/MuyoVersionTest.cpp
+    src/tests/RenderGraphAccelerationStructureTests.cpp
     src/tests/RenderGraphDepthClearTests.cpp
     src/tests/RenderGraphHeapBindingTests.cpp
     src/tests/RenderGraphHeapTests.cpp

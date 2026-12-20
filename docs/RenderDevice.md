@@ -586,6 +586,10 @@ module, and `MergeShaderReflections(reflections)` combines the stages of one pip
 - Required feature names are unioned: the SPIR-V `OpCapability` instructions that correspond to a device
   tier (`RayQueryKHR`, `RayTracingKHR`, `MeshShadingEXT`, `Float16`, `Int8`, `StorageBuffer8BitAccess`,
   `DotProduct*`...) become the Vulkan feature names `FeatureTierName()` uses, in first-seen order.
+- `bUsesAccelerationStructure` records an `OpTypeAccelerationStructureKHR` type in any merged stage. A
+  shader that reads a TLAS through a heap handle or a root-data device address declares the type; the
+  graph uses the flag to require an `ACCEL_STRUCTURE` READ use and the acceleration-structure tier before
+  `vkCreateShaderModule` runs (M5, #399).
 
 A module that is not SPIR-V throws from `FetchShaderReflection`.
 
@@ -737,6 +741,8 @@ region stride (#351). The graph's preflight counts only the descriptors the grap
 host `Acquire*` calls on the same service are not in that ledger, and the service's own exhaustion error
 names the region and both counts for them. A failed `Initialize` leaves the service shut down
 (`IsInitialized()` false, `GetInFlightCount()` 0, `GetConfig()` default), so it can be retried.
+`Config::accelerationSlots` is for direct callers of `AcquireAccelerationStructure()`: the render graph
+binds acceleration structures through root data since M5 (#399) and never consumes an AS heap slot.
 
 <!-- example: heap_direct_use.cpp -->
 ```cpp
@@ -773,8 +779,13 @@ at `Build()` or, for an imported resource, at `Execute()`, and `RenderGraphNodeC
 hands the index to the node. The in-flight rings exist for that second case.
 
 `CanUseDirectAccelerationStructure()` answers whether the implementation's acceleration-structure
-descriptor has the 8-byte layout Slang's `RaytracingAccelerationStructure.Handle` expects, which
-decides whether a trace can bind a TLAS directly.
+descriptor has the 8-byte layout Slang's `RaytracingAccelerationStructure.Handle` expects. It is a fact
+for direct `DescriptorHeapService` consumers that still write an AS descriptor (the B0 probe until it
+migrates); the render graph does not use that path. Since M5 (#399) the graph passes an acceleration
+structure to a shader as a 64-bit device address in root data, converted with
+`OpConvertUToAccelerationStructureKHR`, so it works when the implementation reports a non-8-byte AS
+descriptor (RADV reports 16) and acquires no AS heap slot. The 256-byte alignment the direct descriptor
+also requires is checked on the root-data path as well (`RenderGraph::kAccelerationStructureAlignment`).
 
 ## Graph resources
 

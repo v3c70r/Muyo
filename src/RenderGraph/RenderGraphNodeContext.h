@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string>
 
 #include "DescriptorHeapService.h"
 #include "RenderGraphNodeResource.h"
@@ -44,6 +45,13 @@ struct RenderGraphNodeContext
     /// whatever class implements it (#272). The returned pointer is mutable, so a node that fills or
     /// reads back a buffer goes directly through `IGraphBuffer`'s `Map`/`SetData` without casting.
     std::function<IGraphResource*(const ResourceHandle&)> resolveResource;
+    /// Name of the node this context belongs to, for diagnostics. Set by the builder; empty for a
+    /// hand-built context.
+    std::string nodeName;
+    /// Reports whether the current node declared a use, set by the builder; null for a hand-built
+    /// context. `GetAccelerationStructureAddress` uses it to require the matching `ACCEL_STRUCTURE`
+    /// READ use.
+    std::function<bool(const ResourceHandle&, ResourceUsage, ResourceIOType)> hasResourceUse;
     // No mesh manager here. It was a reference the graph had to fill from the renderer's singleton for
     // every node, including compute ones, and no caller ever read it - a node callback that needs mesh
     // buffers captures them itself (consumer finding F5, #53). Carrying it made the graph require a
@@ -95,6 +103,20 @@ struct RenderGraphNodeContext
         std::memcpy(slice.host + offset, &index, sizeof(index));
     }
 
+    /// Write a 64-bit device address into a root slice.
+    /// @param slice   The root slice to write into.
+    /// @param offset  The byte offset of the address within the slice.
+    /// @param address The device address to store.
+    /// @throws std::runtime_error when the write would leave the slice.
+    void WriteRootAddress(RenderGraphRootSlice& slice, size_t offset, VkDeviceAddress address)
+    {
+        if (offset > slice.size || sizeof(address) > slice.size - offset)
+        {
+            throw std::runtime_error("RenderGraphNodeContext::WriteRootAddress: write leaves the root slice");
+        }
+        std::memcpy(slice.host + offset, &address, sizeof(address));
+    }
+
     /// Make host root writes visible to this command buffer's shader reads.
     void FlushRoot()
     {
@@ -120,11 +142,94 @@ struct RenderGraphNodeContext
     /// @param usage      The usage that tells the uses of one resource apart.
     /// @param imageRange The use's `imageRange`, or nothing for a whole-image or non-image use.
     /// @return The heap index for a use, if this node registered it.
+    /// @throws std::runtime_error when `usage` is `ACCEL_STRUCTURE`: the graph passes acceleration structures
+    ///         to shaders through root data (`GetAccelerationStructureAddress`), never as descriptor-heap
+    ///         slots (M5, #399), so a legacy `RaytracingAccelerationStructure.Handle` shader cannot be bound.
+    ///         Throwing here turns that shader into a named error rather than a read of an unallocated slot
+    ///         that reports zero hits.
     std::optional<uint32_t> GetHeapIndex(const ResourceHandle& handle, ResourceUsage usage,
                                          std::optional<ImageSubresourceRange> imageRange = std::nullopt) const
     {
+        if (usage == ResourceUsage::ACCEL_STRUCTURE)
+        {
+            const std::string sNode = nodeName.empty() ? std::string() : "Node '" + nodeName + "': ";
+            throw std::runtime_error(sNode + "GetHeapIndex('" + handle +
+                                     "', ACCEL_STRUCTURE): acceleration structures are passed through root data "
+                                     "as device addresses, not through descriptor-heap slots (M5, #399). Call "
+                                     "GetAccelerationStructureAddress() and put the address in PushData or an "
+                                     "AllocateRoot slice; a RaytracingAccelerationStructure.Handle shader cannot be "
+                                     "bound on the graph path.");
+        }
         if (!getHeapIndex) return std::nullopt;
         return getHeapIndex(handle, usage, imageRange);
+    }
+
+    /// Resolve an acceleration structure to the device address a shader reads from root data.
+    ///
+    /// This is the graph's acceleration-structure representation (M5, #399): a node puts the 64-bit
+    /// address in `PushData` or an `AllocateRoot` slice and its shader converts it with
+    /// `OpConvertUToAccelerationStructureKHR`; the graph acquires no descriptor-heap acceleration-structure
+    /// slot. The node must declare an `ACCEL_STRUCTURE` READ use of `handle`, so the graph emits the
+    /// build-to-read barrier and keeps the structure alive; a builder-created context checks that
+    /// declaration. Every context also checks that `handle` resolves to an acceleration structure with a
+    /// non-null handle and backing buffer and a non-zero, 256-byte-aligned device address, so an absent,
+    /// half-initialised or misaligned structure is a named error rather than a silent zero-hit trace.
+    /// @param handle Resource name the node declared as an `ACCEL_STRUCTURE` READ use.
+    /// @return The acceleration structure's device address.
+    /// @throws std::runtime_error if the context has no resource resolver; the node declared no
+    ///         `ACCEL_STRUCTURE` READ use of `handle`; `handle` resolves to nothing or to a resource that is
+    ///         not an acceleration structure; the structure handle or backing buffer is null; the device
+    ///         address is zero; or the address is not a multiple of `kAccelerationStructureAlignment`
+    ///         (256).
+    VkDeviceAddress GetAccelerationStructureAddress(const ResourceHandle& handle) const
+    {
+        const std::string sPrefix = nodeName.empty()
+                                        ? "RenderGraphNodeContext::GetAccelerationStructureAddress: "
+                                        : "Node '" + nodeName + "' GetAccelerationStructureAddress('" + handle + "'): ";
+        if (hasResourceUse && !hasResourceUse(handle, ResourceUsage::ACCEL_STRUCTURE, ResourceIOType::READ))
+        {
+            throw std::runtime_error(sPrefix +
+                                     "the node declares no ACCEL_STRUCTURE READ use of that resource; "
+                                     "the graph would not order its build or keep it alive. Declare the "
+                                     "use with usage ACCEL_STRUCTURE and IO READ.");
+        }
+        if (!resolveResource)
+        {
+            throw std::runtime_error(sPrefix + "the context has no resource resolver");
+        }
+        const IGraphResource* pResource = resolveResource(handle);
+        if (pResource == nullptr)
+        {
+            throw std::runtime_error(sPrefix + "the resource does not resolve");
+        }
+        if (pResource->GetResourceKind() != ResourceKind::ACCELERATION_STRUCTURE)
+        {
+            throw std::runtime_error(sPrefix + "the resource is not an acceleration structure");
+        }
+        const auto* pAccelerationStructure = static_cast<const IGraphAccelerationStructure*>(pResource);
+        if (pAccelerationStructure->GetAccelerationStructure() == VK_NULL_HANDLE)
+        {
+            throw std::runtime_error(sPrefix +
+                                     "the acceleration structure has a null VkAccelerationStructureKHR "
+                                     "handle");
+        }
+        if (pAccelerationStructure->GetBackingBuffer() == VK_NULL_HANDLE)
+        {
+            throw std::runtime_error(sPrefix + "the acceleration structure has no backing buffer");
+        }
+        const VkDeviceAddress address = pAccelerationStructure->GetDeviceAddress();
+        if (address == 0)
+        {
+            throw std::runtime_error(sPrefix + "the acceleration structure's device address is zero");
+        }
+        if ((address % kAccelerationStructureAlignment) != 0)
+        {
+            throw std::runtime_error(sPrefix + "the acceleration structure's device address " +
+                                     std::to_string(address) + " is not a multiple of " +
+                                     std::to_string(kAccelerationStructureAlignment) +
+                                     "; create it from a 256-byte-aligned backing-buffer offset");
+        }
+        return address;
     }
 
     /// Record opaque root data for this node. Offsets are host-defined; the graph only bounds them by

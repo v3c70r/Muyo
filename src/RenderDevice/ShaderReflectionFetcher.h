@@ -25,8 +25,10 @@ namespace Muyo
 /// feature names the module declares; the stage flags of the bindings and ranges are the module's
 /// stage. `requiredFeatures` carries the Vulkan feature names the module's SPIR-V capabilities demand
 /// (`rayQuery`, `shaderFloat16`, `shaderInt8`, `storageBuffer8BitAccess`...) in first-seen order; the
-/// ray-tracing, input-attachment, resource-decoration and required-extension lists stay empty. Only a
-/// failure to create the reflection module throws; a later enumeration that fails leaves its list empty.
+/// ray-tracing, input-attachment, resource-decoration and required-extension lists stay empty.
+/// `bUsesAccelerationStructure` reports an `OpTypeAccelerationStructureKHR` type in the module, which a
+/// root-data device-address TLAS also emits (M5, #399). Only a failure to create the reflection module
+/// throws; a later enumeration that fails leaves its list empty.
 /// @param spirvCode Words of the SPIR-V module to reflect.
 /// @return The reflection of that one module.
 /// @throws std::runtime_error if SPIRV-Reflect cannot create its module from the code; the message
@@ -40,7 +42,7 @@ ShaderReflection FetchShaderReflection(const SpirvCode& spirvCode);
 /// `binding`. A push-constant range that overlaps one already merged is joined with it into one range
 /// spanning both, with the stage flags OR'd; the others are appended unchanged. Input variables,
 /// output variables, entry points, specialization constants and the remaining lists keep each record
-/// once, in first-seen order.
+/// once, in first-seen order. `bUsesAccelerationStructure` is true when any merged stage declares it.
 /// @param reflections One reflection per shader stage, as `FetchShaderReflection` produces them.
 /// @return The merged reflection.
 /// @throws std::runtime_error if two stages declare the same `set` and `binding` with a different

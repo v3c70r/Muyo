@@ -1,11 +1,12 @@
-// M4 (#398): a compute ray-query node in the render graph, without the ray-tracing pipeline.
+// M4 (#398) and M5 (#399): a compute ray-query node in the render graph, without the ray-tracing pipeline.
 //
 // The node traces a one-triangle TLAS that a preceding AS-build node records. The TLAS is built from a
-// test-owned acceleration structure and its address reaches the shader through push data
-// (`OpConvertUToAccelerationStructureKHR`), so this exercises M4's stage and tier work - the compute
-// AS-read stage and the AS-build stage - without the graph-owned acceleration-structure representation
-// that M5 owns. The same graph runs with the RT pipeline absent and present; neither configuration may
-// compile the ray-query node differently or require the RT pipeline.
+// test-owned acceleration structure and its address reaches the shader through root data
+// (`GetAccelerationStructureAddress` -> push data -> `OpConvertUToAccelerationStructureKHR`), so this
+// exercises M4's stage and tier work - the compute AS-read stage and the AS-build stage - and M5's
+// root-data representation. The committed hit is compared with the fixture's CPU reference. The same
+// graph runs with the RT pipeline absent and present; neither configuration may compile the ray-query
+// node differently or require the RT pipeline.
 //
 // Negative cases run on a device where the RT pipeline is enabled but ray query is not, and on a
 // ray-query-only device with a RAY_TRACING node reading the TLAS. Both must fail at AddNode naming the
@@ -25,6 +26,7 @@
 #include <string>
 #include <vector>
 
+#include "AccelerationStructureFixture.h"
 #include "Debug.h"
 #include "DescriptorHeapService.h"
 #include "LibraryTestDevice.h"
@@ -47,9 +49,6 @@ using namespace Muyo::RenderGraph;
 using namespace Muyo::TestSupport;
 using Catch::Matchers::ContainsSubstring;
 
-constexpr VkDeviceAddress kAccelerationStructureAlignment = 256;
-constexpr uint32_t kExpectedHit = 1;
-
 class RayQueryShaderSource final : public IShaderSourceProvider
 {
 public:
@@ -58,323 +57,6 @@ public:
         if (shaderName == "rayQuery.comp") return WordsOf(Muyo::TestShaders::RayQueryWords);
         return std::nullopt;
     }
-};
-
-/// A buffer the acceleration-structure fixture allocated and will free.
-struct FixtureBuffer
-{
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VmaAllocation allocation = nullptr;
-    VkDeviceAddress address = 0;
-};
-
-/// A test-owned acceleration structure exposed to the graph through `IGraphAccelerationStructure`.
-///
-/// The graph only uses it for the build/read barrier and the import contract; the shader gets the TLAS
-/// address through push data, not through an acceleration-structure heap descriptor.
-class TestAccelerationStructure final : public IGraphAccelerationStructure
-{
-public:
-    void Reset(VkAccelerationStructureKHR accelerationStructure, VkDeviceAddress address, VkBuffer backingBuffer)
-    {
-        m_accelerationStructure = accelerationStructure;
-        m_address = address;
-        m_backingBuffer = backingBuffer;
-    }
-
-    const VkAccelerationStructureKHR& GetAccelerationStructure() const override { return m_accelerationStructure; }
-    VkDeviceAddress GetDeviceAddress() const override { return m_address; }
-    VkBuffer GetBackingBuffer() const override { return m_backingBuffer; }
-    ResourceKind GetResourceKind() const override { return ResourceKind::ACCELERATION_STRUCTURE; }
-    VkObjectType GetVkObjectType() const override { return VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR; }
-    void SetDebugName(const std::string&) const override {}
-
-private:
-    VkAccelerationStructureKHR m_accelerationStructure = VK_NULL_HANDLE;
-    VkDeviceAddress m_address = 0;
-    VkBuffer m_backingBuffer = VK_NULL_HANDLE;
-};
-
-/// A one-triangle BLAS and one-instance TLAS built by a graph node, owned by the test.
-///
-/// The fixture owns every buffer and acceleration structure; `RecordBuild` records the BLAS build, the
-/// BLAS-to-TLAS barrier and the TLAS build into a command buffer. The ray the test shader casts travels
-/// along +z from the origin and hits the triangle at z = 2, so an unbuilt or corrupted TLAS reports no hit.
-class AccelerationStructureFixture
-{
-public:
-    AccelerationStructureFixture(VkRenderDevice& device, VkMemoryAllocator& allocator)
-        : m_device(device), m_allocator(allocator)
-    {
-        VkDevice vkDevice = m_device.GetDevice();
-        REQUIRE(VkExt::vkCreateAccelerationStructureKHR != nullptr);
-        REQUIRE(VkExt::vkDestroyAccelerationStructureKHR != nullptr);
-        REQUIRE(VkExt::vkCmdBuildAccelerationStructuresKHR != nullptr);
-        REQUIRE(VkExt::vkGetAccelerationStructureBuildSizesKHR != nullptr);
-        REQUIRE(VkExt::vkGetAccelerationStructureDeviceAddressKHR != nullptr);
-
-        // A triangle at z = 2 facing the ray along +z. Vertex data is host-visible and written before the
-        // build node records; the build node's first command is a HOST_WRITE -> AS_BUILD barrier.
-        constexpr float kVertices[3][3] = {{-1.0F, -1.0F, 2.0F}, {1.0F, -1.0F, 2.0F}, {0.0F, 1.0F, 2.0F}};
-        constexpr uint32_t kIndices[3] = {0, 1, 2};
-        constexpr VkBufferUsageFlags kGeometryUsage =
-            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
-            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-        m_vertex = AllocateBuffer(sizeof(kVertices), kGeometryUsage, VMA_MEMORY_USAGE_CPU_TO_GPU, "RayQueryVertices",
-                                  PoolType::Default);
-        m_index = AllocateBuffer(sizeof(kIndices), kGeometryUsage, VMA_MEMORY_USAGE_CPU_TO_GPU, "RayQueryIndices",
-                                 PoolType::Default);
-        WriteMapped(m_vertex, kVertices, sizeof(kVertices));
-        WriteMapped(m_index, kIndices, sizeof(kIndices));
-
-        VkAccelerationStructureGeometryTrianglesDataKHR triangles{
-            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR};
-        triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
-        triangles.vertexData.deviceAddress = m_vertex.address;
-        triangles.vertexStride = 3 * sizeof(float);
-        triangles.maxVertex = 2;
-        triangles.indexType = VK_INDEX_TYPE_UINT32;
-        triangles.indexData.deviceAddress = m_index.address;
-        m_blasGeometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-        m_blasGeometry.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-        m_blasGeometry.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
-        m_blasGeometry.geometry.triangles = triangles;
-
-        m_blasBuildInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-        m_blasBuildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-        m_blasBuildInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
-        m_blasBuildInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-        m_blasBuildInfo.geometryCount = 1;
-        m_blasBuildInfo.pGeometries = &m_blasGeometry;
-        VkAccelerationStructureBuildSizesInfoKHR blasSizes{
-            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
-        const uint32_t blasPrimitiveCount = 1;
-        VkExt::vkGetAccelerationStructureBuildSizesKHR(vkDevice, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
-                                                       &m_blasBuildInfo, &blasPrimitiveCount, &blasSizes);
-        m_blasRange.primitiveCount = blasPrimitiveCount;
-
-        m_blasBacking = AllocateAsBacking(blasSizes.accelerationStructureSize, "RayQueryBlas");
-        m_blas = CreateAccelerationStructure(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, m_blasBacking,
-                                             blasSizes.accelerationStructureSize);
-        m_blasAddress = GetAccelerationStructureAddress(m_blas);
-
-        // The instance buffer references the built BLAS. Writing it is a host write in CPU_TO_GPU memory;
-        // the build node's host barrier makes it visible to the TLAS build.
-        VkAccelerationStructureInstanceKHR instance{};
-        instance.transform.matrix[0][0] = 1.0F;
-        instance.transform.matrix[1][1] = 1.0F;
-        instance.transform.matrix[2][2] = 1.0F;
-        instance.mask = 0xFF;
-        instance.accelerationStructureReference = m_blasAddress;
-        m_instance = AllocateBuffer(sizeof(instance), kGeometryUsage, VMA_MEMORY_USAGE_CPU_TO_GPU, "RayQueryInstance",
-                                    PoolType::Default);
-        WriteMapped(m_instance, &instance, sizeof(instance));
-
-        VkAccelerationStructureGeometryInstancesDataKHR instances{
-            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR};
-        instances.arrayOfPointers = VK_FALSE;
-        instances.data.deviceAddress = m_instance.address;
-        m_tlasGeometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-        m_tlasGeometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
-        m_tlasGeometry.flags = 0;
-        m_tlasGeometry.geometry.instances = instances;
-
-        m_tlasBuildInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-        m_tlasBuildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-        m_tlasBuildInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
-        m_tlasBuildInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-        m_tlasBuildInfo.geometryCount = 1;
-        m_tlasBuildInfo.pGeometries = &m_tlasGeometry;
-        VkAccelerationStructureBuildSizesInfoKHR tlasSizes{
-            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
-        const uint32_t tlasPrimitiveCount = 1;
-        VkExt::vkGetAccelerationStructureBuildSizesKHR(vkDevice, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
-                                                       &m_tlasBuildInfo, &tlasPrimitiveCount, &tlasSizes);
-        m_tlasRange.primitiveCount = tlasPrimitiveCount;
-
-        m_tlasBacking = AllocateAsBacking(tlasSizes.accelerationStructureSize, "RayQueryTlas");
-        m_tlas = CreateAccelerationStructure(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, m_tlasBacking,
-                                             tlasSizes.accelerationStructureSize);
-        m_tlasAddress = GetAccelerationStructureAddress(m_tlas);
-
-        // Scratch is reused for the BLAS and TLAS builds; the BLAS-to-TLAS barrier orders the two. The BVH
-        // pool aligns allocations to at least the scratch alignment (256 on RADV), which the build needs.
-        VkPhysicalDeviceAccelerationStructurePropertiesKHR asProperties{
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
-        m_device.GetPhysicalDeviceProperties(asProperties);
-        const VkDeviceSize scratchSize = std::max(blasSizes.buildScratchSize, tlasSizes.buildScratchSize);
-        m_scratch =
-            AllocateBuffer(scratchSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                           VMA_MEMORY_USAGE_GPU_ONLY, "RayQueryScratch", PoolType::BVH);
-        const VkDeviceAddress scratchAlignment = std::max<VkDeviceAddress>(
-            asProperties.minAccelerationStructureScratchOffsetAlignment, kAccelerationStructureAlignment);
-        if ((m_scratch.address % scratchAlignment) != 0)
-        {
-            throw std::runtime_error("RayQuery fixture: BVH-pool scratch address " + std::to_string(m_scratch.address) +
-                                     " is not aligned to " + std::to_string(scratchAlignment));
-        }
-        m_tlasAccessor.Reset(m_tlas, m_tlasAddress, m_tlasBacking.buffer);
-    }
-
-    ~AccelerationStructureFixture()
-    {
-        VkDevice vkDevice = m_device.GetDevice();
-        if (vkDevice != VK_NULL_HANDLE)
-        {
-            if (m_tlas != VK_NULL_HANDLE)
-            {
-                VkExt::vkDestroyAccelerationStructureKHR(vkDevice, m_tlas, nullptr);
-                m_tlas = VK_NULL_HANDLE;
-            }
-            if (m_blas != VK_NULL_HANDLE)
-            {
-                VkExt::vkDestroyAccelerationStructureKHR(vkDevice, m_blas, nullptr);
-                m_blas = VK_NULL_HANDLE;
-            }
-        }
-        FreeBuffer(m_scratch);
-        FreeBuffer(m_tlasBacking);
-        FreeBuffer(m_blasBacking);
-        FreeBuffer(m_instance);
-        FreeBuffer(m_index);
-        FreeBuffer(m_vertex);
-    }
-
-    AccelerationStructureFixture(const AccelerationStructureFixture&) = delete;
-    AccelerationStructureFixture& operator=(const AccelerationStructureFixture&) = delete;
-
-    /// Records the BLAS build, the BLAS-to-TLAS dependency and the TLAS build into `commandBuffer`.
-    void RecordBuild(VkCommandBuffer commandBuffer)
-    {
-        // Host writes (vertices, indices, instance) are made available before the topology build reads
-        // them. `HOST` is legal in an in-family barrier; the destination is the acceleration-structure build
-        // stage with the acceleration-structure read access.
-        VkMemoryBarrier2 hostBarrier{};
-        hostBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
-        hostBarrier.srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
-        hostBarrier.srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT;
-        hostBarrier.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
-        hostBarrier.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
-        VkDependencyInfo hostDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        hostDependency.memoryBarrierCount = 1;
-        hostDependency.pMemoryBarriers = &hostBarrier;
-        vkCmdPipelineBarrier2(commandBuffer, &hostDependency);
-
-        VkAccelerationStructureBuildGeometryInfoKHR blasInfo = m_blasBuildInfo;
-        blasInfo.dstAccelerationStructure = m_blas;
-        blasInfo.scratchData.deviceAddress = m_scratch.address;
-        const VkAccelerationStructureBuildRangeInfoKHR* pBlasRange = &m_blasRange;
-        VkExt::vkCmdBuildAccelerationStructuresKHR(commandBuffer, 1, &blasInfo, &pBlasRange);
-
-        // The TLAS build reads the BLAS the first command wrote.
-        VkMemoryBarrier2 blasBarrier{};
-        blasBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
-        blasBarrier.srcStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
-        blasBarrier.srcAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
-        blasBarrier.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
-        blasBarrier.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
-        VkDependencyInfo blasDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        blasDependency.memoryBarrierCount = 1;
-        blasDependency.pMemoryBarriers = &blasBarrier;
-        vkCmdPipelineBarrier2(commandBuffer, &blasDependency);
-
-        VkAccelerationStructureBuildGeometryInfoKHR tlasInfo = m_tlasBuildInfo;
-        tlasInfo.dstAccelerationStructure = m_tlas;
-        tlasInfo.scratchData.deviceAddress = m_scratch.address;
-        const VkAccelerationStructureBuildRangeInfoKHR* pTlasRange = &m_tlasRange;
-        VkExt::vkCmdBuildAccelerationStructuresKHR(commandBuffer, 1, &tlasInfo, &pTlasRange);
-    }
-
-    /// @return The TLAS wrapper to import into the graph.
-    IGraphAccelerationStructure* TlasResource() { return &m_tlasAccessor; }
-    /// @return The TLAS address the shader casts to an acceleration structure.
-    VkDeviceAddress TlasAddress() const { return m_tlasAddress; }
-
-private:
-    FixtureBuffer AllocateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VmaMemoryUsage memoryUsage,
-                                 const char* sName, PoolType poolType)
-    {
-        FixtureBuffer result;
-        m_allocator.AllocateBuffer(size, usage, memoryUsage, result.buffer, result.allocation, sName, poolType);
-        if ((usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0)
-        {
-            result.address = m_device.GetBufferDeviceAddress(result.buffer);
-        }
-        return result;
-    }
-
-    FixtureBuffer AllocateAsBacking(VkDeviceSize size, const char* sName)
-    {
-        const FixtureBuffer result = AllocateBuffer(
-            size, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-            VMA_MEMORY_USAGE_GPU_ONLY, sName, PoolType::BVH);
-        if ((result.address % kAccelerationStructureAlignment) != 0)
-        {
-            throw std::runtime_error("RayQuery fixture: acceleration-structure backing address " +
-                                     std::to_string(result.address) + " is not 256-byte aligned");
-        }
-        return result;
-    }
-
-    VkAccelerationStructureKHR CreateAccelerationStructure(VkAccelerationStructureTypeKHR type,
-                                                           const FixtureBuffer& backing, VkDeviceSize size)
-    {
-        VkAccelerationStructureCreateInfoKHR createInfo{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
-        createInfo.buffer = backing.buffer;
-        createInfo.offset = 0;
-        createInfo.size = size;
-        createInfo.type = type;
-        VkAccelerationStructureKHR accelerationStructure = VK_NULL_HANDLE;
-        VK_ASSERT(VkExt::vkCreateAccelerationStructureKHR(m_device.GetDevice(), &createInfo, nullptr,
-                                                          &accelerationStructure));
-        return accelerationStructure;
-    }
-
-    VkDeviceAddress GetAccelerationStructureAddress(VkAccelerationStructureKHR accelerationStructure) const
-    {
-        VkAccelerationStructureDeviceAddressInfoKHR addressInfo{
-            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
-        addressInfo.accelerationStructure = accelerationStructure;
-        return VkExt::vkGetAccelerationStructureDeviceAddressKHR(m_device.GetDevice(), &addressInfo);
-    }
-
-    void WriteMapped(FixtureBuffer& fixtureBuffer, const void* pData, size_t size)
-    {
-        void* pMapped = nullptr;
-        m_allocator.MapBuffer(fixtureBuffer.allocation, &pMapped);
-        std::memcpy(pMapped, pData, size);
-        m_allocator.UnmapBuffer(fixtureBuffer.allocation);
-    }
-
-    void FreeBuffer(FixtureBuffer& fixtureBuffer)
-    {
-        if (fixtureBuffer.buffer == VK_NULL_HANDLE && fixtureBuffer.allocation == nullptr) return;
-        m_allocator.FreeBuffer(fixtureBuffer.buffer, fixtureBuffer.allocation);
-        fixtureBuffer.address = 0;
-    }
-
-    VkRenderDevice& m_device;
-    VkMemoryAllocator& m_allocator;
-
-    FixtureBuffer m_vertex;
-    FixtureBuffer m_index;
-    FixtureBuffer m_instance;
-    FixtureBuffer m_scratch;
-    FixtureBuffer m_blasBacking;
-    FixtureBuffer m_tlasBacking;
-
-    VkAccelerationStructureKHR m_blas = VK_NULL_HANDLE;
-    VkAccelerationStructureKHR m_tlas = VK_NULL_HANDLE;
-    VkDeviceAddress m_blasAddress = 0;
-    VkDeviceAddress m_tlasAddress = 0;
-
-    VkAccelerationStructureGeometryKHR m_blasGeometry{};
-    VkAccelerationStructureGeometryKHR m_tlasGeometry{};
-    VkAccelerationStructureBuildGeometryInfoKHR m_blasBuildInfo{};
-    VkAccelerationStructureBuildGeometryInfoKHR m_tlasBuildInfo{};
-    VkAccelerationStructureBuildRangeInfoKHR m_blasRange{};
-    VkAccelerationStructureBuildRangeInfoKHR m_tlasRange{};
-    TestAccelerationStructure m_tlasAccessor;
 };
 
 /// Declares the BuildTLAS -> RayQuery graph over `asFixture`'s TLAS and one output buffer.
@@ -399,7 +81,8 @@ void DeclareRayQueryGraph(RenderGraphBuilder& builder, AccelerationStructureFixt
          .execute = [&asFixture](RenderGraphNodeContext& context) { asFixture.RecordBuild(context.commandBuffer); }});
 
     // The ray-query pass reads the structure at the compute stage (rayQuery enabled, RT pipeline not
-    // required) and writes the committed-hit flag through the heap.
+    // required). The graph passes the TLAS as a root-data device address; the committed-hit flag goes
+    // through a heap storage buffer.
     builder.AddNode({.nodeName = "RayQuery",
                      .queueType = QueueType::COMPUTE,
                      .resourceUses = {{.handle = ResourceHandle("RayQueryTLAS"),
@@ -416,8 +99,7 @@ void DeclareRayQueryGraph(RenderGraphBuilder& builder, AccelerationStructureFixt
                          const std::optional<uint32_t> outputIndex =
                              context.GetHeapIndex(ResourceHandle("RayQueryOutput"), ResourceUsage::STORAGE_BUFFER);
                          REQUIRE(outputIndex.has_value());
-                         const auto* pTlas = context.GetResource<IGraphAccelerationStructure>("RayQueryTLAS");
-                         REQUIRE(pTlas != nullptr);
+                         const VkDeviceAddress tlasAddress = context.GetAccelerationStructureAddress("RayQueryTLAS");
                          struct Push
                          {
                              uint32_t outputIndex;
@@ -425,7 +107,7 @@ void DeclareRayQueryGraph(RenderGraphBuilder& builder, AccelerationStructureFixt
                              VkDeviceAddress tlasAddress;
                          };
                          static_assert(sizeof(Push) == 16);
-                         const Push push{*outputIndex, 0, pTlas->GetDeviceAddress()};
+                         const Push push{*outputIndex, 0, tlasAddress};
                          context.PushData(0, std::as_bytes(std::span{&push, 1}));
                          vkCmdDispatch(context.commandBuffer, 1, 1, 1);
                      }});
@@ -518,7 +200,9 @@ void RunRayQueryGraph(bool bWithRayTracingPipeline)
     std::memcpy(&hit, pMapped, sizeof(hit));
     pOutput->Unmap();
     INFO("ray-query committed-hit flag: " << hit);
-    CHECK(hit == kExpectedHit);
+    const RayHitReference reference = CpuReferenceRayHit();
+    REQUIRE(reference.bHit);
+    CHECK(hit == (reference.bHit ? 1U : 0U));
 }
 }  // namespace
 
