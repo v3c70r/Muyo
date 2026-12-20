@@ -503,6 +503,12 @@ the resolver returns it as mutable along with the graph-owned resources. `GetBuf
 against the roles the nodes declare: a buffer imported without
 `VK_BUFFER_USAGE_STORAGE_BUFFER_BIT` cannot be used as a `STORAGE_BUFFER`, and `Build()` says so.
 
+An imported **image** answers `GetImageFormat()`, `GetImageExtent()`, `GetImageMipCount()` and
+`GetImageLayerCount()`. Those counts drive every barrier the graph emits for it and the attachment check,
+so they must describe the created image; an attachment use further requires one mip level and one array
+layer, because the graph attaches the view the resource returns (`getView()`). A graph-owned view is
+created by the graph itself, with the `2D`/`2D_ARRAY` type the layer count requires.
+
 `Build()` topologically sorts the nodes, allocates every graph-owned resource, writes the heap
 descriptors, compiles pipelines and plans the barriers. `Execute()` records and submits the frame.
 Nodes with no edges are still scheduled.
@@ -511,11 +517,25 @@ Nodes with no edges are still scheduled.
 
 - **Dependencies and ordering** — `AddDependency(from, to)` declares edges; cycles are rejected.
 - **Barriers** — image layouts, access masks and pipeline stages are derived from each resource's
-  `ResourceUsage` (see `K_USAGE_POLICIES` in `ResourceUseResolver.h`). Two details matter when
-  declaring a use: `WRITE` is a **shader** store and `HOST_WRITE` is a write through a mapping — a `CPU`
-  node must use the latter, and a host write is rejected unless the buffer's memory usage is one of the
-  graph's two host-visible usages (`CpuToGpu` or `CpuOnly`) — and a stage the device does not enable is
-  filtered out of the mask rather than emitted.
+  `ResourceUsage` (see `K_USAGE_POLICIES` in `ResourceUseResolver.h`). Every image barrier covers the
+  image's whole mip-level and array-layer extent: the graph tracks one layout and one access state per
+  image, so a multi-mip or multi-layer image is transitioned in full rather than at mip 0/layer 0 only
+  (#404). Two details matter when declaring a use: `WRITE` is a **shader** store and `HOST_WRITE` is a
+  write through a mapping — a `CPU` node must use the latter, and a host write is rejected unless the
+  buffer's memory usage is one of the graph's two host-visible usages (`CpuToGpu` or `CpuOnly`) — and a
+  stage the device does not enable is filtered out of the mask rather than emitted.
+- **Image views and attachments** — a graph-owned image gets one view covering all of its mip levels and
+  array layers: `VK_IMAGE_VIEW_TYPE_2D` for one layer and `VK_IMAGE_VIEW_TYPE_2D_ARRAY` for more
+  (`VUID-VkImageViewCreateInfo-imageViewType-04973`); an image declared `layers = 6` is a 2D array rather
+  than a cube, because graph-owned images are not created cube-compatible. An imported image supplies its
+  own view through `IGraphImage`, and its declared mip and layer counts drive the barriers. A sampled,
+  storage or transfer use of a multi-mip or multi-layer image is supported. Attachment roles
+  (`COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` and `PRESENT`) attach the image's whole-image view, so
+  they require one mip level and one array layer: `AddNode()` rejects a multi-mip or multi-layer attachment
+  by name, and `Build()`/`Execute()` recheck the shape for a re-pointed imported image. Per-mip and
+  per-layer attachment views are M12b (#404). `RESOLVE_ATTACHMENT` and `INPUT_ATTACHMENT` are currently
+  barrier roles only - the graph records no view for them in `VkRenderingInfo` - so this restriction
+  applies to the three rendered roles above.
 - **Dynamic rendering** — graphics nodes are wrapped in `vkCmdBeginRendering`/`vkCmdEndRendering`
   automatically; the first writer of an attachment clears it. Colour and present clears come from
   `attachmentClearValues`; a depth/stencil clear comes from `depthStencilClearValue` and defaults to
@@ -881,12 +901,15 @@ The failure **contract** covers more than the table:
 That split is checkable: `[ErrorReporting]` covers the thrown and aborted paths, and the declaration
 failures are the `CHECK_THROWS_*` cases beside the messages below.
 
-`Build()` validates in this order: cycle → transient lifetimes → heap buffer usage and range
-requirements → per-execution ring capacity → allocation → static descriptor capacity →
-pipeline/descriptor compilation. A test for a later check therefore has to satisfy the earlier ones
-(usually by declaring the resources `Persistent`). Shape errors are checked earlier still, by
-`AddNode()` through `ValidateNodeShape()`; that function is also public, so a host can validate a node
-declaration before it has a builder or device.
+`Build()` validates in this order: cycle → transient lifetimes → attachment image mips/layers → heap
+buffer usage and range requirements → per-execution ring capacity → allocation → static descriptor
+capacity → pipeline/descriptor compilation. A test for a later check therefore has to satisfy the
+earlier ones (usually by declaring the resources `Persistent`). Shape errors are checked earlier still,
+by `AddNode()` through `ValidateNodeShape()`; that function is also public, so a host can validate a
+node declaration before it has a builder or device. `AddNode()` also checks each attachment use's image
+mip and layer counts against its declaration or an imported `IGraphImage`; `Build()` and `Execute()`
+repeat that check so a declaration changed after `AddNode`, or an imported image re-pointed between
+builds or executions, is rejected by name rather than reaching `vkCmdBeginRendering` (#404).
 
 | Message contains | Cause | Fix |
 | --- | --- | --- |
@@ -917,6 +940,8 @@ declaration before it has a builder or device.
 | `` Graphics node 'N' declares K shader(s) `` / `` Compute node 'N' declares K shader(s) `` | shape | A graphics node takes vertex + fragment, a compute node exactly one. A node with no shader is allowed. |
 | `` CPU node 'N' declares K shader(s) `` / `` COPY node 'N' declares K shader(s) `` | shape | A CPU or COPY node creates no pipeline; remove `shaderNames` and `rtShaderNames` (#375). |
 | `` Node 'N' attaches 'A' at WxH and 'B' at WxH `` | extent | One framebuffer needs one extent. |
+| `` Node 'N' attaches image 'R' as ROLE, but the image has K mip levels `` | attachment mips | For `COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`: the graph attaches the image's whole-image view, and dynamic rendering requires an attachment view to cover one mip level (`VUID-VkRenderingAttachmentInfo-imageView-12486`). Declare `mips = 1` for a graph-owned image or import a single-mip image; per-mip attachment views are M12b (#404). |
+| `` Node 'N' attaches image 'R' as ROLE, but the image has K array layers `` | attachment layers | For `COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`: the graph attaches the image's whole-image view while `VkRenderingInfo::layerCount` is 1, so only layer 0 would render while barriers cover every layer. Declare `layers = 1` for a graph-owned image or import a single-layer image; per-layer attachment views are M12b (#404). |
 | `` Node 'N' declares depthStencilClearValue, but it has no DEPTH_STENCIL_ATTACHMENT use to clear `` | depth clear | Add a depth/stencil attachment use, or omit `depthStencilClearValue`. |
 | `` Node 'N' sets depthStencilClearValue.depth = ..., which must be finite and in [0, 1] `` | depth clear | Set `depth` to a finite value in [0, 1] (for example `0.0f` for reversed-Z). |
 | `` Node 'N' sets depthStencilClearValue.stencil = K, which is above 255 `` | depth clear | Use a stencil clear in [0, 255]. |

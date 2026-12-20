@@ -227,7 +227,7 @@ public:
     {
         // The view's subresource range, which the inherited creator does not fill in. A depth format needs
         // the depth aspect; everything else is colour, which is the same split the usage flags use.
-        m_imageViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        m_imageViewInfo.viewType = ImageViewTypeForArrayLayers(imageInfo.arrayLayers);
         m_imageViewInfo.subresourceRange.aspectMask =
             FormatSupportsOptimalTilingDepthAttachment(m_device.GetPhysicalDevice(), imageInfo.format)
                 ? VK_IMAGE_ASPECT_DEPTH_BIT

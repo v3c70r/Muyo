@@ -61,6 +61,21 @@ inline VkImageUsageFlags EffectiveImageUsageFlags(VkPhysicalDevice physicalDevic
                               : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
 }
 
+/// The view type a graph-owned whole-image view of a 2D image uses.
+///
+/// Vulkan requires a `VK_IMAGE_VIEW_TYPE_2D` view to have `subresourceRange.layerCount == 1`
+/// (`VUID-VkImageViewCreateInfo-imageViewType-04973`), so a 2D image with more than one array layer needs a
+/// 2D-array view. Graph-owned images are created as `VK_IMAGE_TYPE_2D` without
+/// `VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT`, so a six-layer image is a 2D array rather than a cube.
+///
+/// @param arrayLayers Array layer count of the image; at least 1.
+/// @return `VK_IMAGE_VIEW_TYPE_2D_ARRAY` when `arrayLayers` is greater than 1; otherwise
+///         `VK_IMAGE_VIEW_TYPE_2D`.
+inline VkImageViewType ImageViewTypeForArrayLayers(uint32_t arrayLayers)
+{
+    return arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+}
+
 /// An opaque handle to memory the injected allocator owns.
 ///
 /// The graph plans aliasing - which resources share a block and at what offsets - but it does not own the

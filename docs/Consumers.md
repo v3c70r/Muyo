@@ -47,6 +47,8 @@ tracking issue and, where it blocks a consumer, is marked.
 | Completion is expressible as a timeline value and chainable across executions | muyo-llm | holds | — |
 | Long-lived *imported* resources (weights, a KV cache) survive across executions | muyo-llm | holds | — |
 | An imported image's caller-stated layout is the first barrier's source, so its content is not discarded | helloVulkan | holds | — |
+| A multi-mip or multi-layer image's barriers cover its declared mip and array-layer extent, and a graph-owned view of a multi-layer image is a valid 2D-array view | muyo-renderer | holds | — (M12a of #404) |
+| A multi-mip or multi-layer image can be attached to a dynamic-rendering pass through a single-mip/single-layer view | muyo-renderer | **gap** | #404 (M12b adds per-use subresource ranges and views; M12a rejects a multi-mip/multi-layer attachment at `AddNode` by name) |
 | A node can bind a byte range of a buffer, so one arena serves many tensors | muyo-llm | holds | — |
 | Graph-managed transients have a defined lifetime and aliasing policy | muyo-llm | holds | — |
 | A graph-owned buffer can be uploaded to and read back from the host after `Build()` through the resolver, without a `const_cast` | muyo-llm | holds | — (landed in #341) |

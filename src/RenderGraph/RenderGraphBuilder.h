@@ -357,7 +357,12 @@ public:
     ///         resource it names (a sampled-only image bound as `STORAGE_IMAGE`, an image role on a
     ///         buffer); a node's shader count does not match its queue type; a `CPU`/`COPY` node declares
     ///         any shaders; a non-CPU node has no `execute` callback; or its attachments resolve to
-    ///         different extents.
+    ///         different extents. It also rejects an attachment use (`COLOR_ATTACHMENT`,
+    ///         `DEPTH_STENCIL_ATTACHMENT` or `PRESENT`) whose image declares more than one mip level or
+    ///         array layer, naming the node, image and counts: the graph attaches the image's whole-image
+    ///         view, so a multi-mip view would violate
+    ///         `VUID-VkRenderingAttachmentInfo-imageView-12486` and a multi-layer view would render only
+    ///         layer 0 while every barrier covers all layers (#404). Per-use attachment views are M12b.
     void AddNode(const RenderGraphNodeCreateInfo& nodeCreateInfo);
     /// Add an ordering edge: `toNode` runs after `fromNode`. Throws if either node is unknown or
     /// if the edge would create a cycle.

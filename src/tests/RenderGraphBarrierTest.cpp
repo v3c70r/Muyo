@@ -75,6 +75,17 @@ BarrierBatch RecordNode(std::unordered_map<ResourceHandle, BarrierPriorState>& s
     return DeriveBarrierBatch(uses, states, 0, kAllStages, ResolveAnyTarget, pObserver);
 }
 
+/// Assert the complete subresource range an image barrier covers.
+void CheckImageRange(const VkImageSubresourceRange& range, VkImageAspectFlags aspect, uint32_t mipLevels,
+                     uint32_t arrayLayers)
+{
+    CHECK(range.aspectMask == aspect);
+    CHECK(range.baseMipLevel == 0);
+    CHECK(range.levelCount == mipLevels);
+    CHECK(range.baseArrayLayer == 0);
+    CHECK(range.layerCount == arrayLayers);
+}
+
 /// Collects what a use reported to the trace observer, keyed by resource.
 class RecordingObserver final : public BarrierObserver
 {
@@ -504,7 +515,8 @@ TEST_CASE("RenderGraphBarrier: a pending handover routes an acceleration structu
     BarrierPriorState pending;
     pending.pendingAcquireFamily = 1;
     const BarrierMasks acquire = DeriveBarrierMasks(pending, use, 0);
-    const UseBarriers routed = DeriveUseBarriers(use, acquire, VK_NULL_HANDLE, kFakeBuffer, VK_IMAGE_ASPECT_COLOR_BIT);
+    const UseBarriers routed =
+        DeriveUseBarriers(use, acquire, VK_NULL_HANDLE, kFakeBuffer, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
     CHECK(routed.barriers.images.empty());
     REQUIRE(routed.barriers.buffers.size() == 1);
     CHECK(routed.barriers.buffers[0].srcQueueFamilyIndex == 1);
@@ -517,7 +529,8 @@ TEST_CASE("RenderGraphBarrier: a pending handover routes an acceleration structu
     inFamily.lastStages = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
     inFamily.lastAccess = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
     const BarrierMasks local = DeriveBarrierMasks(inFamily, use, 0);
-    const UseBarriers same = DeriveUseBarriers(use, local, VK_NULL_HANDLE, kFakeBuffer, VK_IMAGE_ASPECT_COLOR_BIT);
+    const UseBarriers same =
+        DeriveUseBarriers(use, local, VK_NULL_HANDLE, kFakeBuffer, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
     CHECK(same.barriers.buffers.empty());
     REQUIRE(same.memory.has_value());
     CHECK(same.memory->srcStageMask == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
@@ -529,8 +542,9 @@ TEST_CASE("RenderGraphBarrier: a pending handover routes an acceleration structu
                                 .usage = ResourceUsage::SAMPLED,
                                 .kind = ResourceKind::IMAGE};
     const ResolvedResourceUse imageUse = ResolveResourceUse(readImage);
-    const UseBarriers imageBarriers = DeriveUseBarriers(imageUse, DeriveBarrierMasks(BarrierPriorState{}, imageUse, 0),
-                                                        VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT);
+    const UseBarriers imageBarriers =
+        DeriveUseBarriers(imageUse, DeriveBarrierMasks(BarrierPriorState{}, imageUse, 0), VK_NULL_HANDLE,
+                          VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
     CHECK(imageBarriers.barriers.buffers.empty());
     CHECK(imageBarriers.barriers.images.size() == 1);
     CHECK_FALSE(imageBarriers.memory.has_value());
@@ -555,7 +569,7 @@ TEST_CASE("RenderGraphBarrier: a queue handover is recorded for every kind that 
 
     QueueTransferBarriers release;
     AppendReleaseTransfer(release, "TLAS", ResourceKind::ACCELERATION_STRUCTURE, VK_NULL_HANDLE, kFakeBuffer,
-                          VK_IMAGE_ASPECT_COLOR_BIT, prior, 1, 0);
+                          VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, prior, 1, 0);
     REQUIRE(release.buffers.size() == 1);
     CHECK(release.images.empty());
     CHECK(release.buffers[0].srcStageMask == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
@@ -576,7 +590,7 @@ TEST_CASE("RenderGraphBarrier: a queue handover is recorded for every kind that 
     const BarrierMasks masks = DeriveBarrierMasks(pending, ResolveResourceUse(trace), 0);
     QueueTransferBarriers acquire;
     AppendAcquireTransfer(acquire, "TLAS", ResourceKind::ACCELERATION_STRUCTURE, VK_NULL_HANDLE, kFakeBuffer,
-                          VK_IMAGE_ASPECT_COLOR_BIT, masks);
+                          VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, masks);
     REQUIRE(acquire.buffers.size() == 1);
     CHECK(acquire.buffers[0].dstStageMask == VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR);
     CHECK(acquire.buffers[0].dstAccessMask == VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
@@ -591,7 +605,7 @@ TEST_CASE("RenderGraphBarrier: a queue handover is recorded for every kind that 
     imagePrior.lastLayout = VK_IMAGE_LAYOUT_GENERAL;
     QueueTransferBarriers imageRelease;
     AppendReleaseTransfer(imageRelease, "Target", ResourceKind::IMAGE, VK_NULL_HANDLE, VK_NULL_HANDLE,
-                          VK_IMAGE_ASPECT_COLOR_BIT, imagePrior, 1, 0);
+                          VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, imagePrior, 1, 0);
     REQUIRE(imageRelease.images.size() == 1);
     CHECK(imageRelease.buffers.empty());
     CHECK(imageRelease.images[0].oldLayout == VK_IMAGE_LAYOUT_GENERAL);
@@ -599,12 +613,131 @@ TEST_CASE("RenderGraphBarrier: a queue handover is recorded for every kind that 
 
     // A kind with no barrier is reported rather than skipped, and so is an acquire with nothing to address.
     CHECK_THROWS_WITH(AppendReleaseTransfer(release, "NotTransferable", ResourceKind::SAMPLER, VK_NULL_HANDLE,
-                                            VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, prior, 1, 0),
+                                            VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, prior, 1, 0),
                       Catch::Matchers::ContainsSubstring("no barrier to express it"));
     QueueTransferBarriers noBuffer;
     CHECK_THROWS_WITH(AppendAcquireTransfer(noBuffer, "TLAS", ResourceKind::ACCELERATION_STRUCTURE, VK_NULL_HANDLE,
-                                            VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, masks),
+                                            VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, masks),
                       Catch::Matchers::ContainsSubstring("backing buffer"));
+}
+
+TEST_CASE("RenderGraphBarrier: image barriers cover the image's real mip and layer extent", "[RenderGraphBarrier]")
+{
+    // #404 (M12a). Every image barrier used to hard-code mip 0/layer 0, so a multi-mip or multi-layer image
+    // was transitioned only in its first subresource and every other mip/layer stayed in the previous layout.
+    // The range is derived from the counts the graph resolves for the image, not from a default, and this
+    // asserts both the use-barrier path and the direct `DeriveUseBarriers` construction.
+    const auto kImage = FakeImage();
+    const auto resolve = [kImage](const ResourceHandle&)
+    {
+        return BarrierTarget{.image = kImage,
+                             .buffer = FakeBuffer(),
+                             .aspect = VK_IMAGE_ASPECT_COLOR_BIT,
+                             .mipLevels = 3,
+                             .arrayLayers = 2};
+    };
+    const ResourceUse writeUse{.handle = ResourceHandle("Atlas"),
+                               .io = ResourceIOType::TRANSFER_WRITE,
+                               .usage = ResourceUsage::TRANSFER_DEST,
+                               .kind = ResourceKind::IMAGE};
+    const ResourceUse readUse{.handle = ResourceHandle("Atlas"),
+                              .io = ResourceIOType::READ,
+                              .usage = ResourceUsage::SAMPLED,
+                              .kind = ResourceKind::IMAGE};
+
+    std::unordered_map<ResourceHandle, BarrierPriorState> states;
+    const BarrierBatch first = DeriveBarrierBatch({ResolveResourceUse(writeUse)}, states, 0, kAllStages, resolve);
+    REQUIRE(first.images.size() == 1);
+    CheckImageRange(first.images[0].subresourceRange, VK_IMAGE_ASPECT_COLOR_BIT, 3, 2);
+    CHECK(first.images[0].newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+
+    const BarrierBatch second = DeriveBarrierBatch({ResolveResourceUse(readUse)}, states, 0, kAllStages, resolve);
+    REQUIRE(second.images.size() == 1);
+    CheckImageRange(second.images[0].subresourceRange, VK_IMAGE_ASPECT_COLOR_BIT, 3, 2);
+    CHECK(second.images[0].oldLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    CHECK(second.images[0].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    // `DeriveUseBarriers` builds the same range directly. A combined depth/stencil aspect survives unchanged
+    // alongside the mip and layer counts, so G1's stencil-aspect behaviour is not lost in the change.
+    const ResolvedResourceUse sampled = ResolveResourceUse(readUse);
+    const UseBarriers direct = DeriveUseBarriers(sampled, DeriveBarrierMasks(BarrierPriorState{}, sampled, 0), kImage,
+                                                 VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 3, 2);
+    REQUIRE(direct.barriers.images.size() == 1);
+    CheckImageRange(direct.barriers.images[0].subresourceRange, VK_IMAGE_ASPECT_COLOR_BIT, 3, 2);
+
+    const VkImageAspectFlags depthStencil = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+    const UseBarriers combined = DeriveUseBarriers(sampled, DeriveBarrierMasks(BarrierPriorState{}, sampled, 0), kImage,
+                                                   VK_NULL_HANDLE, depthStencil, 2, 4);
+    REQUIRE(combined.barriers.images.size() == 1);
+    CheckImageRange(combined.barriers.images[0].subresourceRange, depthStencil, 2, 4);
+}
+
+TEST_CASE("RenderGraphBarrier: a handover's image barriers cover the image's full subresource extent",
+          "[RenderGraphBarrier]")
+{
+    // #404 (M12a). The release and acquire halves of a queue-family handover are derived outside
+    // `DeriveBarrierBatch` too, and they were hard-coded to mip 0/layer 0 as well. A multi-mip image handed
+    // between queues must be transitioned and released over its real extent or the consumer sees the other
+    // mips in the producer's layout.
+    const auto kImage = FakeImage();
+    const ResourceUse readUse{.handle = ResourceHandle("Atlas"),
+                              .io = ResourceIOType::READ,
+                              .usage = ResourceUsage::SAMPLED,
+                              .kind = ResourceKind::IMAGE};
+    const ResolvedResourceUse use = ResolveResourceUse(readUse);
+
+    BarrierPriorState prior;
+    prior.bSeen = true;
+    prior.lastStages = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    prior.lastAccess = VK_ACCESS_2_SHADER_READ_BIT;
+    prior.lastLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    QueueTransferBarriers release;
+    AppendReleaseTransfer(release, "Atlas", ResourceKind::IMAGE, kImage, VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 3,
+                          2, prior, 1, 0);
+    REQUIRE(release.images.size() == 1);
+    CheckImageRange(release.images[0].subresourceRange, VK_IMAGE_ASPECT_COLOR_BIT, 3, 2);
+    CHECK(release.images[0].srcQueueFamilyIndex == 1);
+    CHECK(release.images[0].dstQueueFamilyIndex == 0);
+
+    BarrierPriorState pending = prior;
+    pending.pendingAcquireFamily = 1;
+    const BarrierMasks masks = DeriveBarrierMasks(pending, use, 0);
+    QueueTransferBarriers acquire;
+    AppendAcquireTransfer(acquire, "Atlas", ResourceKind::IMAGE, kImage, VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 3,
+                          2, masks);
+    REQUIRE(acquire.images.size() == 1);
+    CheckImageRange(acquire.images[0].subresourceRange, VK_IMAGE_ASPECT_COLOR_BIT, 3, 2);
+    CHECK(acquire.images[0].srcQueueFamilyIndex == 1);
+    CHECK(acquire.images[0].dstQueueFamilyIndex == 0);
+
+    // A malformed range is reported rather than emitting a barrier that transitions nothing.
+    QueueTransferBarriers zero;
+    CHECK_THROWS_WITH(AppendReleaseTransfer(zero, "Atlas", ResourceKind::IMAGE, kImage, VK_NULL_HANDLE,
+                                            VK_IMAGE_ASPECT_COLOR_BIT, 0, 2, prior, 1, 0),
+                      Catch::Matchers::ContainsSubstring("at least one mip level"));
+}
+
+TEST_CASE("RenderGraphBarrier: the present transition covers the image's full subresource extent",
+          "[RenderGraphBarrier]")
+{
+    // #404 (M12a). Present is the one transition emitted after a node rather than before a consumer, and it
+    // was the fourth hard-coded mip 0/layer 0 range. The derivation is free so the range is asserted without
+    // a device.
+    const auto kImage = FakeImage();
+    const VkImageMemoryBarrier2 barrier = DerivePresentTransitionBarrier(kImage, VK_IMAGE_ASPECT_COLOR_BIT, 4, 3);
+    CHECK(barrier.image == kImage);
+    CHECK(barrier.srcStageMask == VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT);
+    CHECK(barrier.srcAccessMask == VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    CHECK(barrier.dstStageMask == VK_PIPELINE_STAGE_2_NONE);
+    CHECK(barrier.dstAccessMask == 0);
+    CHECK(barrier.oldLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    CHECK(barrier.newLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    CHECK(barrier.srcQueueFamilyIndex == VK_QUEUE_FAMILY_IGNORED);
+    CHECK(barrier.dstQueueFamilyIndex == VK_QUEUE_FAMILY_IGNORED);
+    CheckImageRange(barrier.subresourceRange, VK_IMAGE_ASPECT_COLOR_BIT, 4, 3);
+
+    CHECK_THROWS_WITH(DerivePresentTransitionBarrier(kImage, VK_IMAGE_ASPECT_COLOR_BIT, 4, 0),
+                      Catch::Matchers::ContainsSubstring("at least one mip level"));
 }
 
 // ── Multi-reader synchronization (#344, #359) ─────────────────────────────────────────────────────────
@@ -826,7 +959,7 @@ TEST_CASE("RenderGraphBarrier: a release barrier covers every access in its hand
     const auto kFakeBuffer = FakeBuffer();
     QueueTransferBarriers release;
     AppendReleaseTransfer(release, "Shared", ResourceKind::BUFFER, VK_NULL_HANDLE, kFakeBuffer,
-                          VK_IMAGE_ASPECT_COLOR_BIT, states["Shared"], 1, 0);
+                          VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, states["Shared"], 1, 0);
     REQUIRE(release.buffers.size() == 1);
     const VkBufferMemoryBarrier2& barrier = release.buffers[0];
     CHECK((barrier.srcStageMask & kComputeStage) != 0);
@@ -855,7 +988,7 @@ TEST_CASE("RenderGraphBarrier: a release barrier covers every access in its hand
     RecordNode(imageStates, {ResolveResourceUse(sampledUse)});
     QueueTransferBarriers imageRelease;
     AppendReleaseTransfer(imageRelease, "Target", ResourceKind::IMAGE, VK_NULL_HANDLE, VK_NULL_HANDLE,
-                          VK_IMAGE_ASPECT_COLOR_BIT, imageStates["Target"], 1, 0);
+                          VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, imageStates["Target"], 1, 0);
     REQUIRE(imageRelease.images.size() == 1);
     CHECK(imageRelease.images[0].oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     CHECK(imageRelease.images[0].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -880,7 +1013,7 @@ TEST_CASE("RenderGraphBarrier: a queue-family release barrier never names the ho
     {
         QueueTransferBarriers release;
         AppendReleaseTransfer(release, "Shared", ResourceKind::BUFFER, VK_NULL_HANDLE, kFakeBuffer,
-                              VK_IMAGE_ASPECT_COLOR_BIT, state, 1, 0);
+                              VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, state, 1, 0);
         REQUIRE(release.buffers.size() == 1);
         return release.buffers[0];
     };

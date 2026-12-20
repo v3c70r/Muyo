@@ -94,6 +94,37 @@ struct BarrierMasks
     uint32_t dstQueueFamily = VK_QUEUE_FAMILY_IGNORED;          ///< Consumer family for an ownership acquire.
 };
 
+/// Build the subresource range a whole-image barrier covers.
+///
+/// M12a tracks image layout and access per image rather than per subresource, so every barrier a use
+/// derives covers the image's whole mip and array-layer extent. Using the real counts matters: a range
+/// hard-coded to mip 0 and layer 0 left every other mip and layer in its previous layout, so a transfer or
+/// shader touching one of them used it in the wrong layout (#404). M12b adds optional per-use ranges and
+/// will replace this whole-image range where a use states one.
+///
+/// @param aspect      Aspect mask for the image's format.
+/// @param mipLevels   Mip level count the image was created with; at least 1.
+/// @param arrayLayers Array layer count the image was created with; at least 1.
+/// @return The range from mip 0 and array layer 0 covering every level and layer.
+/// @throws std::runtime_error if `mipLevels` or `arrayLayers` is 0: a barrier over no subresources would
+///         transition nothing and leave the whole image untouched.
+inline VkImageSubresourceRange WholeImageSubresourceRange(VkImageAspectFlags aspect, uint32_t mipLevels,
+                                                          uint32_t arrayLayers)
+{
+    if (mipLevels == 0 || arrayLayers == 0)
+    {
+        throw std::runtime_error(
+            "Whole-image subresource range needs at least one mip level and one array layer, "
+            "but got " +
+            std::to_string(mipLevels) + " mip level(s) and " + std::to_string(arrayLayers) + " array layer(s).");
+    }
+    return VkImageSubresourceRange{.aspectMask = aspect,
+                                   .baseMipLevel = 0,
+                                   .levelCount = mipLevels,
+                                   .baseArrayLayer = 0,
+                                   .layerCount = arrayLayers};
+}
+
 /// Derive the barrier between a resource's last recorded access and the next use.
 ///
 /// The stage masks come from the uses themselves: `ResolvedResourceUse::stages` is the destination scope,
@@ -290,13 +321,17 @@ struct QueueTransferBarriers
 /// @param image     The image handle, when `kind` is `IMAGE`.
 /// @param buffer    The buffer handle, or an acceleration structure's backing buffer.
 /// @param aspect    Image aspect mask, when `kind` is `IMAGE`.
+/// @param mipLevels Mip level count of the image; at least 1. Ignored for other kinds.
+/// @param arrayLayers Array layer count of the image; at least 1. Ignored for other kinds.
 /// @param prior     What the graph recorded for the resource.
 /// @param srcFamily Producing queue family.
 /// @param dstFamily Consuming queue family.
-/// @throws std::runtime_error if the kind has no barrier to express a handover.
+/// @throws std::runtime_error if the kind has no barrier to express a handover, or an image range has a
+///         zero mip-level or array-layer count.
 inline void AppendReleaseTransfer(QueueTransferBarriers& out, const std::string& handle, ResourceKind kind,
-                                  VkImage image, VkBuffer buffer, VkImageAspectFlags aspect,
-                                  const BarrierPriorState& prior, uint32_t srcFamily, uint32_t dstFamily)
+                                  VkImage image, VkBuffer buffer, VkImageAspectFlags aspect, uint32_t mipLevels,
+                                  uint32_t arrayLayers, const BarrierPriorState& prior, uint32_t srcFamily,
+                                  uint32_t dstFamily)
 {
     const bool bHasHistory = prior.performedStages != VK_PIPELINE_STAGE_2_NONE || prior.performedAccess != 0;
     // `performed*` already excludes host accesses; masking the fallback as well covers a hand-built state whose
@@ -318,7 +353,7 @@ inline void AppendReleaseTransfer(QueueTransferBarriers& out, const std::string&
             barrier.srcQueueFamilyIndex = srcFamily;
             barrier.dstQueueFamilyIndex = dstFamily;
             barrier.image = image;
-            barrier.subresourceRange = {aspect, 0, 1, 0, 1};
+            barrier.subresourceRange = WholeImageSubresourceRange(aspect, mipLevels, arrayLayers);
             out.images.push_back(barrier);
             return;
         }
@@ -357,11 +392,15 @@ inline void AppendReleaseTransfer(QueueTransferBarriers& out, const std::string&
 /// @param image  The image handle, when `kind` is `IMAGE`.
 /// @param buffer The buffer handle, or an acceleration structure's backing buffer.
 /// @param aspect Image aspect mask, when `kind` is `IMAGE`.
+/// @param mipLevels Mip level count of the image; at least 1. Ignored for other kinds.
+/// @param arrayLayers Array layer count of the image; at least 1. Ignored for other kinds.
 /// @param masks  The masks `DeriveBarrierMasks` produced for the first use in the consumer family; its
 ///               `srcQueueFamily`/`dstQueueFamily` are the indices recorded here.
-/// @throws std::runtime_error if no handover is pending, or the kind has no barrier to express one.
+/// @throws std::runtime_error if no handover is pending, the kind has no barrier to express one, or an
+///         image range has a zero mip-level or array-layer count.
 inline void AppendAcquireTransfer(QueueTransferBarriers& out, const std::string& handle, ResourceKind kind,
-                                  VkImage image, VkBuffer buffer, VkImageAspectFlags aspect, const BarrierMasks& masks)
+                                  VkImage image, VkBuffer buffer, VkImageAspectFlags aspect, uint32_t mipLevels,
+                                  uint32_t arrayLayers, const BarrierMasks& masks)
 {
     if (masks.srcQueueFamily == VK_QUEUE_FAMILY_IGNORED)
     {
@@ -383,7 +422,7 @@ inline void AppendAcquireTransfer(QueueTransferBarriers& out, const std::string&
             barrier.srcQueueFamilyIndex = masks.srcQueueFamily;
             barrier.dstQueueFamilyIndex = masks.dstQueueFamily;
             barrier.image = image;
-            barrier.subresourceRange = {aspect, 0, 1, 0, 1};
+            barrier.subresourceRange = WholeImageSubresourceRange(aspect, mipLevels, arrayLayers);
             out.images.push_back(barrier);
             return;
         }
@@ -443,12 +482,15 @@ struct UseBarriers
 /// @param image  The image handle, when `use.kind` is `IMAGE`.
 /// @param buffer The buffer handle, or an acceleration structure's backing buffer.
 /// @param aspect Image aspect mask, when `use.kind` is `IMAGE`.
+/// @param mipLevels Mip level count of the image; at least 1. Ignored for other kinds.
+/// @param arrayLayers Array layer count of the image; at least 1. Ignored for other kinds.
 /// @return The barriers; every list empty for a kind that has none.
 /// @throws std::runtime_error if a handover is pending for an acceleration structure that did not resolve to a
 ///         structure with a backing buffer - the only way to express it - forwarded from
-///         `AppendAcquireTransfer`.
+///         `AppendAcquireTransfer`; or an image range has a zero mip-level or array-layer count.
 inline UseBarriers DeriveUseBarriers(const ResolvedResourceUse& use, const BarrierMasks& masks, VkImage image,
-                                     VkBuffer buffer, VkImageAspectFlags aspect)
+                                     VkBuffer buffer, VkImageAspectFlags aspect, uint32_t mipLevels,
+                                     uint32_t arrayLayers)
 {
     UseBarriers out;
 
@@ -466,7 +508,7 @@ inline UseBarriers DeriveUseBarriers(const ResolvedResourceUse& use, const Barri
             barrier.srcQueueFamilyIndex = masks.srcQueueFamily;
             barrier.dstQueueFamilyIndex = masks.dstQueueFamily;
             barrier.image = image;
-            barrier.subresourceRange = {aspect, 0, 1, 0, 1};
+            barrier.subresourceRange = WholeImageSubresourceRange(aspect, mipLevels, arrayLayers);
             out.barriers.images.push_back(barrier);
             return out;
         }
@@ -491,7 +533,7 @@ inline UseBarriers DeriveUseBarriers(const ResolvedResourceUse& use, const Barri
             {
                 // A handover needs the two family indices, which only a buffer barrier can carry.
                 AppendAcquireTransfer(out.barriers, use.handle, use.kind, VK_NULL_HANDLE, buffer,
-                                      VK_IMAGE_ASPECT_COLOR_BIT, masks);
+                                      VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, masks);
                 return out;
             }
 
@@ -508,6 +550,41 @@ inline UseBarriers DeriveUseBarriers(const ResolvedResourceUse& use, const Barri
             return out;
     }
     return out;
+}
+
+/// Build the post-node transition to `PRESENT_SRC_KHR` for one present target.
+///
+/// Present is the one layout whose consumer is outside the graph, so its barrier cannot be emitted at the
+/// start of a consumer the way every other use's is; `Execute` records it after the node's render pass.
+/// The barrier addresses the image's whole mip and array-layer extent, for the same reason every other
+/// image barrier does: the graph tracks one layout and one access state per image.
+///
+/// Free and device-free like `DeriveBarrierMasks`, so the range it covers can be asserted without a device.
+///
+/// @param image       The present target's image, or a sentinel in a device-free test.
+/// @param aspect      Aspect mask for the image's format.
+/// @param mipLevels   Mip level count the image was created with; at least 1.
+/// @param arrayLayers Array layer count the image was created with; at least 1.
+/// @return The barrier from `COLOR_ATTACHMENT_OPTIMAL` to `PRESENT_SRC_KHR`: source
+///         `COLOR_ATTACHMENT_OUTPUT`/`COLOR_ATTACHMENT_WRITE` and an empty destination scope, because present
+///         reads through no pipeline.
+/// @throws std::runtime_error if `mipLevels` or `arrayLayers` is 0.
+inline VkImageMemoryBarrier2 DerivePresentTransitionBarrier(VkImage image, VkImageAspectFlags aspect,
+                                                            uint32_t mipLevels, uint32_t arrayLayers)
+{
+    VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    // Present does not read through a pipeline, so it has no stage or access of its own.
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
+    barrier.dstAccessMask = 0;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image;
+    barrier.subresourceRange = WholeImageSubresourceRange(aspect, mipLevels, arrayLayers);
+    return barrier;
 }
 
 /// Record a CPU node's writes in the access state.
@@ -682,6 +759,8 @@ struct BarrierTarget
     VkImage image = VK_NULL_HANDLE;                         ///< Set for an image use.
     VkBuffer buffer = VK_NULL_HANDLE;                       ///< Set for a buffer, or an AS's backing buffer.
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;  ///< Set for an image use.
+    uint32_t mipLevels = 1;                                 ///< Mip level count for an image use.
+    uint32_t arrayLayers = 1;                               ///< Array layer count for an image use.
 };
 
 /// Receives each use's barriers as they are derived, with the resource name they belong to.
@@ -734,7 +813,8 @@ BarrierBatch DeriveBarrierBatch(const std::vector<ResolvedResourceUse>& uses,
         if (masks.bNeeded)
         {
             const BarrierTarget target = resolveTarget(use.handle);
-            const UseBarriers useBarriers = DeriveUseBarriers(use, masks, target.image, target.buffer, target.aspect);
+            const UseBarriers useBarriers = DeriveUseBarriers(use, masks, target.image, target.buffer, target.aspect,
+                                                              target.mipLevels, target.arrayLayers);
 
             // Reported before being merged into the batch: the batch has no names and the memory barrier is a
             // union, so a consumer that wants "this resource needed this barrier" has to be told here.

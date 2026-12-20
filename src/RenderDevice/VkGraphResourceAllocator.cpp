@@ -202,7 +202,7 @@ VkGraphImage::VkGraphImage(VkRenderDevice& device, VkMemoryAllocator& allocator,
     m_allocator.AllocateImage(&m_imageInfo, ToVmaMemoryUsage(memoryUsage), m_image, m_allocation);
 
     m_imageViewInfo.image = m_image;
-    m_imageViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    m_imageViewInfo.viewType = RenderGraph::ImageViewTypeForArrayLayers(m_imageInfo.arrayLayers);
     m_imageViewInfo.format = m_imageInfo.format;
     m_imageViewInfo.subresourceRange.aspectMask =
         RenderGraph::FormatSupportsOptimalTilingDepthAttachment(m_device.GetPhysicalDevice(), m_imageInfo.format)
