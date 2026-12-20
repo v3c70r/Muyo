@@ -1,0 +1,40 @@
+{
+  "$schema": "https://schema.khronos.org/vulkan/profiles-0.8.2-312.json#",
+  "capabilities": {
+    "muyo_no_8bit_dot": {
+      "features": {
+        "VkPhysicalDeviceVulkan12Features": {
+          "shaderInt8": false,
+          "storageBuffer8BitAccess": false,
+          "uniformAndStorageBuffer8BitAccess": false
+        },
+        "VkPhysicalDeviceVulkan13Features": {
+          "shaderIntegerDotProduct": false
+        }
+      }
+    },
+    "muyo_no_dot_product": {
+      "features": {
+        "VkPhysicalDeviceVulkan13Features": {
+          "shaderIntegerDotProduct": false
+        }
+      }
+    }
+  },
+  "profiles": {
+    "VP_MUYO_no_8bit_dot": {
+      "version": 1,
+      "api-version": "1.4.312",
+      "label": "Muyo M8 lower-tier test profile",
+      "description": "Reports shaderInt8, storageBuffer8BitAccess, uniformAndStorageBuffer8BitAccess and shaderIntegerDotProduct false, so a device creates at a lower feature tier for the M8 unsupported-tier test.",
+      "capabilities": ["muyo_no_8bit_dot"]
+    },
+    "VP_MUYO_no_dot_product": {
+      "version": 1,
+      "api-version": "1.4.312",
+      "label": "Muyo M8 no-dot-product test profile",
+      "description": "Reports only shaderIntegerDotProduct false, leaving the three 8-bit tiers at the device's values, to prove the four M8 tiers are independent.",
+      "capabilities": ["muyo_no_dot_product"]
+    }
+  }
+}

@@ -376,6 +376,19 @@ device does not report is `unsupported`, not an error; a device that does not en
 normally. Compute-shader derivatives and image-int64 atomics are extension-gated and are not part of this
 tier set yet; the 64-bit buffer and shared atomic bits are.
 
+`Device8BitDotTierTests.cpp` covers the four M8 (#80) tiers end to end. Embedded `glslc`-compiled kernels
+(`Storage8Words` and `DotProductWords` in `src/tests/DeviceTestShaders.h`, both `spirv-val` clean) are created
+and dispatched through compute pipelines and their bytes/words checked against CPU references: an int8
+storage/uniform/arithmetic kernel for `shaderInt8` + `storageBuffer8BitAccess` +
+`uniformAndStorageBuffer8BitAccess`, and a DP4a (`OpSDot`/`OpUDot` packed 4x8-bit) kernel for
+`shaderIntegerDotProduct`; each case skips loudly when the device reports one of its tiers unsupported. The
+`VK_LAYER_KHRONOS_profiles` case uses the checked-in `src/tests/profiles/VP_MUYO_no_8bit_dot.json`:
+`VP_MUYO_no_8bit_dot` reports the four features false, the device still creates and is usable with every other
+tier at its native answer, and the graph rejects both kernels at `AddNode()` naming the node, shader and
+missing feature; `VP_MUYO_no_dot_product` disables only `shaderIntegerDotProduct`, keeping the three 8-bit
+tiers enabled. The profiles case skips loudly when the layer or profile file is unavailable, and no shader
+toolchain is needed at build or test time.
+
 Because a configuration error throws, a host can try the capable device and fall back:
 
 <!-- example: device_create_fallback.cpp -->

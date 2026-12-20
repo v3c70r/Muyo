@@ -18,6 +18,26 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **8-bit and integer-dot-product tier kernels and lower-tier coverage (#80, M8).** The four optional
+  features M4 already enabled and reported - `shaderInt8`, `storageBuffer8BitAccess`,
+  `uniformAndStorageBuffer8BitAccess` and `shaderIntegerDotProduct` - are now exercised end to end. Two
+  embedded `glslc`-compiled SPIR-V kernels (`Storage8Words`, `DotProductWords`, both `spirv-val` clean) are
+  created and dispatched through compute pipelines and checked against CPU references: an int8
+  storage/uniform/arithmetic kernel (`Int8` + `StorageBuffer8BitAccess` +
+  `UniformAndStorageBuffer8BitAccess`, with negative input bytes and a negative uniform bias) and a DP4a
+  kernel (`dotPacked4x8EXT` lowering to `OpSDot`/`OpUDot` over packed 4x8-bit operands, signed and
+  unsigned). A device that reports a kernel's tiers unsupported skips the case loudly. Device-free policy
+  cases map the kernels' SPIR-V capabilities to the four independent tiers, and the device-tier case asserts
+  each bit's supported/enabled state on the `[test device]` tier line; on RADV RDNA2 cooperative matrix is
+  absent while the four bits are enabled, so it stays an independent optional tier (#72). A
+  `VK_LAYER_KHRONOS_profiles` case uses the checked-in profiles in
+  `src/tests/profiles/VP_MUYO_no_8bit_dot.json`: `VP_MUYO_no_8bit_dot` reports the four features false, the
+  device still creates at that lower tier with every other tier at its native answer and remains usable,
+  and `AddNode()` rejects both kernels naming the node, shader and missing feature before any module is
+  created; `VP_MUYO_no_dot_product` disables only `shaderIntegerDotProduct`, keeps the three 8-bit tiers
+  enabled and lets the 8-bit shader pass `AddNode()`. The profiles case skips loudly when the layer or
+  profile file is unavailable, and no shader toolchain is needed at build or test time. `docs/Consumers.md`
+  gains the corresponding guarantee row, so the PR carries `api-change`.
 - **Supported-device matrix and heap-floor decision (#401, M9).** `docs/RenderDevice.md` gains a
   "Supported devices" section stating the OS/driver/GPU matrix for the descriptor-heap-only graph:
   **Linux/RADV Mesa 26.1+ on RDNA2, RDNA3 and RDNA4** is supported (measured on Mesa 26.3.1/26.3.2 with

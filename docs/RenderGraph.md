@@ -1390,6 +1390,12 @@ The device reports which optional tiers are supported and enabled (`GetFeatureTi
 `FeatureTierName()`, `FindFeatureTier()`) and prints them in the `[device]`/`[test device]` lines. The
 required heap floor stays a separate device requirement (M9); the tier model does not gate it.
 Cooperative matrix stays an optional, independent tier whose property enumeration is lazy (#72).
+`Device8BitDotTierTests.cpp` adds the M8 (#80) coverage for the four 8-bit/integer-dot-product tiers: an
+embedded int8 storage/arithmetic kernel and a DP4a kernel are created and dispatched with CPU-checked
+results when the device enables their tiers, and a `VK_LAYER_KHRONOS_profiles` profile that reports the
+four false still creates a device at that lower tier while `AddNode()` rejects both shaders by name; a
+second profile disabling only `shaderIntegerDotProduct` shows the four bits are independent. See
+`docs/RenderDevice.md`, "Feature tiers".
 
 ## Traces and GPU timings
 
@@ -1562,7 +1568,7 @@ converting the pipeline state.
 | `` Node 'N': shader 'S' declares the mesh shader stage ... meshShader feature `` / `` ... task shader stage ... taskShader feature `` | device feature | Create the device with `VK_EXT_mesh_shader` (and request `taskShader` in `VkPhysicalDeviceMeshShaderFeaturesEXT` for a task stage), or remove the stage. |
 | `` Node 'N' uses a mesh shader stage, which requires the VK_EXT_mesh_shader meshShader feature `` / `` ... task shader stage ... taskShader feature `` | device feature | Create the device with the extension and requested feature, or remove the mesh/task stage. |
 | `` Node 'N': shader 'S' requires the Vulkan feature 'rayQuery (VK_KHR_ray_query)' `` / `` ... 'rayTracingPipeline (VK_KHR_ray_tracing_pipeline)' `` | device feature | Create the device with `VK_KHR_ray_query` (plus `VK_KHR_acceleration_structure` and `VK_KHR_deferred_host_operations`) or with `VK_KHR_ray_tracing_pipeline`, as the shader requires; or use a shader that does not need the tier. |
-| `` Node 'N': shader 'S' requires the Vulkan feature 'shaderFloat16' `` (and the other arithmetic/atomic tiers) | device feature | Use a device that reports that tier, or remove the shader's capability. The 16-bit/F16 tiers are required by the device floor. |
+| `` Node 'N': shader 'S' requires the Vulkan feature 'shaderFloat16' `` (and the other arithmetic/atomic tiers, including `shaderInt8`, both 8-bit storage bits and `shaderIntegerDotProduct`) | device feature | Use a device that reports that tier, or remove the shader's capability. The 16-bit/F16 tiers are required by the device floor; the 8-bit/dot-product tiers are optional and enabled when supported. |
 | `` Node 'N': shader 'S' declares a ray-tracing shader stage (entry point 'M'), which requires the VK_KHR_ray_tracing_pipeline rayTracingPipeline feature `` | device feature | Request the RT pipeline at device creation, or use a compute ray-query node. |
 | `` Node 'N' uses acceleration structure 'R' as READ on a COMPUTE node, which requires VK_KHR_ray_query with rayQuery `` / `` ... on a GRAPHICS node ... `` | device feature | Request `VK_KHR_ray_query` (with acceleration structures and deferred host operations) at device creation, or move the read to a RT-pipeline node. |
 | `` Node 'N' uses acceleration structure 'R' as READ on a RAY_TRACING node, which requires VK_KHR_ray_tracing_pipeline with rayTracingPipeline `` | device feature | Request the RT pipeline at device creation, or make the node a compute ray-query node. |

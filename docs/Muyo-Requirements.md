@@ -1,9 +1,9 @@
 # Muyo library requirements: renderer blockers and AAA gaps
 
-**Status:** revised 2026-12-19, checked against Muyo `325700f` plus the 2026-12-19 batch-2 stack (M12b/M4/M5/M6/M9)
-and `muyo-renderer` `7c1be21`. The requirements are proposals; G1 (#406), M12a/M12b (#404), M1 (#397), M2 timing
-(#197), the M3 reduced probe (#407), M4 (#398), M5 (#399), the M6 phase-3 minimum (#400) and M9 (#401) have
-landed in the 2026-12-19 stacks (see the sections and M9). The three planning documents live in this repository's `docs/`
+**Status:** revised 2026-12-20, checked against Muyo `5c32a7f` plus the 2026-12-19 batch-2 stack (M12b/M4/M5/M6/M9)
+and the 2026-12-20 M8 slice, with `muyo-renderer` `7c1be21`. The requirements are proposals; G1 (#406), M12a/M12b
+(#404), M1 (#397), M2 timing (#197), the M3 reduced probe (#407), M4 (#398), M5 (#399), the M6 phase-3 minimum
+(#400), M8 (#80) and M9 (#401) have landed in the 2026-12-19/20 stacks (see the sections and M9). The three planning documents live in this repository's `docs/`
 and the tracking issues were created on `v3c70r/Muyo` and `v3c70r/muyo-renderer`; see
 [Tracking (2026-12-18)](#tracking-2026-12-18) below.
 At the time of the 2026-12-18 assessment no Muyo feature had landed. The renderer's first offline slice (meshlet compiler/package, asset fetch and
@@ -462,6 +462,33 @@ enumeration stays lazy (#72).
 **Done when.** Shaders using 8-bit storage/arithmetic and a DP4a kernel create and run on RDNA2/RDNA3/RDNA4
 with a capability report, devices without them still create normally at a lower tier, and cooperative matrix
 stays an independent optional tier.
+
+**Landed (2026-12-20, M8).** M4's four tiers are unchanged and verified; M8 adds the acceptance coverage:
+
+- Embedded `glslc`-compiled SPIR-V (`Storage8Words`, `DotProductWords`, both `spirv-val --target-env vulkan1.4`
+  clean, in `src/tests/DeviceTestShaders.h`) dispatch through compute pipelines in
+  `src/tests/Device8BitDotTierTests.cpp`: an int8 storage/uniform/arithmetic kernel (`OpCapability Int8`,
+  `StorageBuffer8BitAccess`, `UniformAndStorageBuffer8BitAccess`; negative input bytes and a negative uniform
+  bias) and a DP4a kernel (`OpSDot`/`OpUDot` over packed 4x8-bit operands, `shaderIntegerDotProduct`), each
+  checked against a CPU reference. A device that lacks a kernel's tiers skips the case loudly.
+- Device-free policy in `DeviceFeatureTierPolicyTests.cpp` maps the kernels' SPIR-V capabilities to the four
+  independent `FeatureTier`s; `DeviceFeatureTierTests.cpp` asserts the four bits' supported/enabled state on the
+  device line (`FormatFeatureTiers`), with cooperative matrix absent on RDNA2 while the four bits are enabled.
+- `VK_LAYER_KHRONOS_profiles` lower-tier coverage uses the checked-in
+  `src/tests/profiles/VP_MUYO_no_8bit_dot.json`: `VP_MUYO_no_8bit_dot` reports the four features false, the device
+  still creates, every other tier keeps its native answer and the device remains usable, and `AddNode()` rejects
+  both kernels naming the node, shader and missing feature before any module is created; `VP_MUYO_no_dot_product`
+  disables only `shaderIntegerDotProduct`, keeps the three 8-bit tiers enabled and accepts the 8-bit shader at
+  `AddNode()`. The case skips loudly when the layer or profile file is unavailable, and no shader toolchain is
+  needed at build or test time.
+- RADV RDNA2 local run (`qgu-z13`, Radeon 680M; Mesa 26.3.1, Vulkan 1.4.363, `VK_LAYER_KHRONOS_profiles`
+  layer 1.4.363), in Debug, Release, Debug+RT and Release+RT: `tests` 1737 assertions / 131 cases; `rg_tests` 102
+  cases (101 passed, 1 skipped) / 2332 assertions; two deliberate `vkWaitForFences` VUIDs, 0 other VUIDs, 0
+  `[WARNING]` messages. ASan + UBSan (Sanitize) also exits 0 with the same counts and no sanitizer
+  diagnostics. The profiles tier lines report the four bits `unsupported` on RDNA2; the
+  `VP_MUYO_no_8bit_dot` and `VP_MUYO_no_dot_product` profiles are recorded in the PR. RDNA3/RDNA4 rows are handled
+  at the stack head/reviewer (the existing hardware survey reports all four features true there); cooperative
+  matrix stays optional and separate (#72).
 
 **Issue:** [#80](https://github.com/v3c70r/Muyo/issues/80) — extended with integer dot product, the tier
 model and unsupported-tier testing; linked to [#398](https://github.com/v3c70r/Muyo/issues/398).
