@@ -21,7 +21,7 @@ from the headers and lists every member with its parameters, return value and fa
 
 | Header | What it is for |
 | --- | --- |
-| `VkRenderDevice.h` | The instance, the logical device, the queues, the command pools and the submission helpers. |
+| `VkRenderDevice.h` | The instance, the logical device, the queues, the command pools, the submission helpers and the capability-tier queries. |
 | `Debug.h` | `VK_ASSERT`, `FatalError`, `FatalAbort`; naming objects; debug labels; the validation layer and extension names. |
 | `VkMemoryAllocator.h` | Buffers and images through VMA, and the aliasing blocks that let resources share memory. |
 | `VkGraphResourceAllocator.h` | The graph's resource allocator, built on `VkMemoryAllocator`. |
@@ -173,10 +173,14 @@ naming the feature, rather than reaching a pipeline-creation VUID.
 | Vulkan 1.1 | `multiview`, `shaderDrawParameters`, `storageBuffer16BitAccess`, `uniformAndStorageBuffer16BitAccess` | always |
 | Vulkan 1.2 | `bufferDeviceAddress`, `timelineSemaphore`, `separateDepthStencilLayouts`, `runtimeDescriptorArray`, `shaderSampledImageArrayNonUniformIndexing`, `drawIndirectCount`, `scalarBlockLayout`, `shaderFloat16` | always |
 | Vulkan 1.3 | `synchronization2`, `dynamicRendering`, `maintenance4` | always |
+| Optional arithmetic and atomics | `shaderInt16`, `shaderInt8`, `storageBuffer8BitAccess`, `uniformAndStorageBuffer8BitAccess`, `shaderIntegerDotProduct`, `shaderBufferInt64Atomics`, `shaderSharedInt64Atomics` | each when the physical device reports it; `GetFeatureTierStatus()` records supported and enabled |
 | Descriptor heap | `VK_EXT_descriptor_heap` with `descriptorHeap`, `VK_KHR_shader_untyped_pointers` with `shaderUntypedPointers` | when you request **both** extensions |
 | Heap array indexing | `shaderUniformBufferArrayNonUniformIndexing`, `shaderStorageBufferArrayNonUniformIndexing`, `shaderStorageImageArrayNonUniformIndexing`, `shaderUniformTexelBufferArrayNonUniformIndexing`, `shaderStorageTexelBufferArrayNonUniformIndexing` | each when you request the heap extensions **and** the device reports it where supported; the device line records any it cannot |
 | Cooperative matrix | `VK_KHR_cooperative_matrix` with `cooperativeMatrix` | when you request the extension |
 | Mesh shading | `VK_EXT_mesh_shader` with `meshShader`; optional `taskShader` | when you request the extension; `taskShader` only when a `VkPhysicalDeviceMeshShaderFeaturesEXT` asks for it |
+| Acceleration structures | `VK_KHR_acceleration_structure` with `accelerationStructure` | when you request it, with `VK_KHR_deferred_host_operations` |
+| Ray query | `VK_KHR_ray_query` with `rayQuery` | when you request it, with `VK_KHR_acceleration_structure` and `VK_KHR_deferred_host_operations`; does not require the RT pipeline |
+| Ray-tracing pipeline | `VK_KHR_ray_tracing_pipeline` with `rayTracingPipeline` | when you request it, with `VK_KHR_acceleration_structure` and `VK_KHR_deferred_host_operations` |
 | Calibrated timestamps | `VK_KHR_calibrated_timestamps`, or `VK_EXT_calibrated_timestamps` when only that is reported; the device loads the matching `vkGetCalibratedTimestamps*` entry point and queries the calibrateable time domains | when you request one of those extensions, so `SampleCalibratedTimestamps()` and the trace's calibrated state are opt-in |
 
 The rules a caller meets:
@@ -185,10 +189,25 @@ The rules a caller meets:
   exception.
 - **The heap extensions go together.** Requesting one without the other throws: the bindless path
   needs both features, and there is no descriptor-set fallback.
-- **Do not pass the heap or untyped-pointer feature structs in `features`.** The device owns them,
-  because they have to outlive `vkCreateDevice`; a chain that duplicates them throws. Any other
-  `VkPhysicalDeviceFeatures2`-style struct you pass is appended to the chain as you built it, and it
-  must outlive the call.
+- **The device owns the feature structs it chains.** That covers `VkPhysicalDeviceFeatures2`, the promoted
+  1.1/1.2/1.3 structs and their standalone aliases (`VkPhysicalDevice8BitStorageFeatures`,
+  `VkPhysicalDeviceShaderFloat16Int8Features` and the rest the VUIDs `pNext-02829`/`02830`/`06532` forbid
+  beside the promoted structs), and the heap, untyped-pointer and cooperative-matrix structs. Passing one
+  in `features` is rejected by name. A null entry, a repeated `sType` or a struct the device owns is
+  likewise refused before `vkCreateDevice`.
+- **Caller feature structs are verified.** The ray-query, ray-tracing-pipeline, acceleration-structure and
+  mesh structs are capability requests: the device reads them, verifies every field set to `VK_TRUE`
+  against a fresh physical-device query and owns the struct it chains. A custom-border-colour feature
+  struct is verified field by field and appended unchanged. A struct the verifier does not name is
+  appended unchanged as before; the device links caller-owned structs through their `pNext` fields, so
+  those fields are overwritten and the struct must outlive the call.
+- **Ray query, the RT pipeline and acceleration structures are runtime tiers.** Requesting
+  `VK_KHR_ray_query` (or `VK_KHR_ray_tracing_pipeline`) requires `VK_KHR_acceleration_structure` and
+  `VK_KHR_deferred_host_operations` to be requested too; the missing dependency is named. Requesting
+  `VK_KHR_acceleration_structure` requires `VK_KHR_deferred_host_operations`. Requesting an extension
+  enables its primary feature; a caller feature struct is optional and only adds the optional fields it
+  requests. A ray-query-only device has `rayQuery` enabled and `rayTracingPipeline` disabled; it can
+  create ray-query compute pipelines without `VK_KHR_ray_tracing_pipeline` or the RT shader stage.
 - **Mesh shading is opt-in at the extension level, and `taskShader` is off by default.** Requesting
   `VK_EXT_mesh_shader` enables `meshShader` on the device and queries the mesh limits into
   `GetMeshShaderProperties()`; the extension and the feature are both verified, so a device that
@@ -237,7 +256,11 @@ return "unsupported" before `CreateDevice`:
 | `IsMeshShaderSupported()` / `IsMeshShaderEnabled()` | the device exposes `VK_EXT_mesh_shader` with `meshShader` / the extension was requested and the feature enabled |
 | `IsTaskShaderSupported()` / `IsTaskShaderEnabled()` | the device reports `taskShader` / a caller feature struct requested it and `CreateDevice` enabled it (off by default) |
 | `IsCooperativeMatrixSupported()` | the device exposes `VK_KHR_cooperative_matrix` and the feature that gates it |
-| `IsRayTracingSupported()` | this build was compiled with `FEATURE_RAY_TRACING` - a compile-time answer, not a device query |
+| `IsRayQuerySupported()` / `IsRayQueryEnabled()` | the physical device exposes `VK_KHR_ray_query` with its acceleration-structure dependencies and reports `rayQuery` / the extension was requested and the feature enabled |
+| `IsRayTracingPipelineSupported()` / `IsRayTracingPipelineEnabled()` | the physical device exposes `VK_KHR_ray_tracing_pipeline` with its dependencies and reports `rayTracingPipeline` / the extension was requested and the feature enabled |
+| `IsAccelerationStructureSupported()` / `IsAccelerationStructureEnabled()` | the physical device exposes `VK_KHR_acceleration_structure` with deferred host operations and reports `accelerationStructure` / the extension was requested and the feature enabled |
+| `IsRayTracingSupported()` | the runtime RT-pipeline support answer; it no longer reflects a compile-time `FEATURE_RAY_TRACING` build flag |
+| `GetFeatureTierStatus(tier)` | not a predicate: returns `{bSupported, bEnabled}` for the optional feature tier |
 | `IsComputeQueueDedicated()` | a compute-capable family exists and differs from the graphics family |
 | `GetTimestampCapabilities()` | not a predicate: returns `validBitsGraphics`, `validBitsCompute`, `periodNs`, `bTimestampComputeAndGraphics`, `bCalibratedTimestampsSupported` / `bCalibratedTimestampsEnabled` and `bSharedClockDomain` |
 
@@ -247,11 +270,37 @@ the matrix shapes the device can compute, but only when you requested the extens
 dereferences a driver entry that some driver and validation-layer combinations leave null (#72).
 `GetMeshShaderProperties()` returns the mesh-shader limits - `maxMeshOutputVertices`,
 `maxMeshOutputPrimitives`, `maxMeshOutputMemorySize`, workgroup maxima and so on - or a zeroed struct
-when the extension is unavailable. Read limits from there rather than assuming a profile; the
-capability-tier model is M4.
+when the extension is unavailable. Read limits from there rather than assuming a profile.
 `SampleCalibratedTimestamps(sample)` reads the GPU and a host clock together when calibrated timestamps
 is enabled; `GetTimestampCapabilities()` and `SampleCalibratedTimestamps()` are described under
 "Timestamp queries" below.
+
+### Feature tiers
+
+The device reports its optional features as a fixed set of tiers, independent of the build configuration.
+`FeatureTier` names them and `GetFeatureTierStatus()` answers `{bSupported, bEnabled}`:
+
+| Tier | Vulkan feature | Summary |
+| --- | --- | --- |
+| `MeshShader` / `TaskShader` | `meshShader` / `taskShader` | `VK_EXT_mesh_shader`; task is optional and off by default |
+| `AccelerationStructure` | `accelerationStructure` | `VK_KHR_acceleration_structure`; the dependency of both ray tracing tiers |
+| `RayQuery` | `rayQuery` | `VK_KHR_ray_query`; compute or graphics ray queries, independent of the RT pipeline |
+| `RayTracingPipeline` | `rayTracingPipeline` | `VK_KHR_ray_tracing_pipeline`; trace pipelines and the RT shader stage |
+| `StorageBuffer16BitAccess`, `UniformAndStorageBuffer16BitAccess` | same names | the required 16-bit storage floor |
+| `Float16Arithmetic` | `shaderFloat16` | the required F16 arithmetic floor |
+| `Int16` | `shaderInt16` | optional, enabled when supported |
+| `Int8`, `StorageBuffer8BitAccess`, `UniformAndStorageBuffer8BitAccess` | same names | optional 8-bit arithmetic and storage tiers (M8) |
+| `IntegerDotProduct` | `shaderIntegerDotProduct` | optional integer dot product (M8) |
+| `BufferInt64Atomics`, `SharedInt64Atomics` | `shaderBufferInt64Atomics`, `shaderSharedInt64Atomics` | optional 64-bit atomics |
+| `CooperativeMatrix` | `cooperativeMatrix` | `VK_KHR_cooperative_matrix`; property enumeration stays lazy (#72) |
+
+`FeatureTierName(tier)` returns the Vulkan feature name and `FindFeatureTier(name)` maps a name back, which is
+how the graph matches a shader's reflected `requiredFeatures` to the device's answers. Every `CreateDevice`
+prints a `[device] <name>: feature tiers: ...` line with all tiers, and the test fixtures print the same
+report on their `[test device]`/`[heap test device]` lines. A tier whose extension or feature the physical
+device does not report is `unsupported`, not an error; a device that does not enable a tier still creates
+normally. Compute-shader derivatives and image-int64 atomics are extension-gated and are not part of this
+tier set yet; the 64-bit buffer and shared atomic bits are.
 
 Because a configuration error throws, a host can try the capable device and fall back:
 
@@ -367,13 +416,18 @@ Both abort through `VK_ASSERT` if the submission fails.
 
 ## Memory
 
-`VkMemoryAllocator` wraps VMA. `Initalize(device)` creates the allocator for a device, and with a
-ray-tracing build its shader-binding-table and acceleration-structure pools. Every allocation
-aborts on failure - an out-of-memory is a hard stop rather than a null handle used a few lines
-later - and the free functions return `void`. They follow the same rule as the command-buffer frees:
-`FreeBuffer`, `FreeImage` and `FreeAliasingBlock` take their handles by non-const reference and leave
-them null on return; a null block is ignored. The graph allocator's `FreeBuffer` and
-`FreeAliasingBlock` do the same.
+`VkMemoryAllocator` wraps VMA. `Initalize(device)` creates the allocator for a device and, when the
+logical device enabled the matching tier, its shader-binding-table and acceleration-structure pools: the
+SBT pool only when `IsRayTracingPipelineEnabled()`, because its buffer usage requires
+`VK_KHR_ray_tracing_pipeline`, and the BVH pool only when `IsAccelerationStructureEnabled()`, because its
+usage requires `VK_KHR_acceleration_structure`. On a non-RT device in an RT build, or a ray-query-only
+device without the RT pipeline, the allocator therefore issues only always-legal allocations and is
+validation-clean (#287); the build configuration no longer decides. Asking `AllocateBuffer` for a
+`PoolType` whose pool was not created throws naming the pool and the capability it needs. Every allocation
+aborts on failure - an out-of-memory is a hard stop rather than a null handle used a few lines later - and
+the free functions return `void`. They follow the same rule as the command-buffer frees: `FreeBuffer`,
+`FreeImage` and `FreeAliasingBlock` take their handles by non-const reference and leave them null on
+return; a null block is ignored. The graph allocator's `FreeBuffer` and `FreeAliasingBlock` do the same.
 
 <!-- example: staging_buffer.cpp -->
 ```cpp
@@ -529,6 +583,9 @@ module, and `MergeShaderReflections(reflections)` combines the stages of one pip
   the same binding with a different type, count or name throw.
 - Push-constant ranges that overlap are joined into one range covering both.
 - Entry points and specialization constants are collected.
+- Required feature names are unioned: the SPIR-V `OpCapability` instructions that correspond to a device
+  tier (`RayQueryKHR`, `RayTracingKHR`, `MeshShadingEXT`, `Float16`, `Int8`, `StorageBuffer8BitAccess`,
+  `DotProduct*`...) become the Vulkan feature names `FeatureTierName()` uses, in first-seen order.
 
 A module that is not SPIR-V throws from `FetchShaderReflection`.
 
@@ -556,8 +613,10 @@ uint32_t PushConstantBlockSize(const std::filesystem::path& vertexSpirv, const s
 
 `ShaderReflection` also lists the input and output variables with their locations, the entry points
 with the local size of a compute shader, the specialization constants with their default bytes, and
-the ray-tracing payload and attribute sizes. The render graph reads it at `Build()` to derive heap
-indices and push-constant ranges.
+the ray-tracing payload and attribute sizes. `requiredFeatures` is what the render graph checks against
+`GetFeatureTierStatus()` before `vkCreateShaderModule`: a shader that needs `rayQuery` is rejected by
+name on a device that did not enable it, rather than reaching a validation error. The graph also reads
+the reflection at `Build()` to derive heap indices and push-constant ranges.
 
 ## Pipelines
 
@@ -828,6 +887,14 @@ was wrong. Find the bracketed part in this table.
 | `only meshShader and taskShader are supported from VkPhysicalDeviceMeshShaderFeaturesEXT` | The mesh feature struct set `multiviewMeshShader`, `primitiveFragmentShadingRateMeshShader` or `meshShaderQueries`. | Clear those fields; the device enables only `meshShader` and `taskShader`. |
 | `reports meshShader = VK_FALSE` / `reports taskShader = VK_FALSE` | The device exposes `VK_EXT_mesh_shader` but lacks the requested feature. | Remove the extension or the task request, or use a device that reports the feature. |
 | `contains more than one VkPhysicalDeviceMeshShaderFeaturesEXT` | `features` repeated the mesh feature struct. | Pass at most one mesh feature struct. |
+| `contains more than one <feature struct>` / `vpFeatures contains a null feature struct pointer` / `feature struct with sType 0` | The caller's feature list has a duplicate `sType`, a null entry, or a struct without `sType`. | Pass each feature struct once, with its `sType` set. |
+| `VkRenderDevice::CreateDevice owns <feature struct>` | The `features` chain passed a struct the device owns: the promoted 1.1/1.2/1.3 structs, one of their standalone aliases, or the heap, untyped-pointer or cooperative-matrix struct. | Leave those structs to the device; pass only caller-owned or request structs. |
+| `requires VK_KHR_acceleration_structure to be requested as well` / `requires VK_KHR_deferred_host_operations to be requested as well` | `VK_KHR_ray_query` or `VK_KHR_ray_tracing_pipeline` was requested without acceleration structures, or an acceleration-structure request omitted deferred host operations. | Request `VK_KHR_deferred_host_operations`, `VK_KHR_acceleration_structure` and the ray-query or RT-pipeline extension together. |
+| `a VkPhysicalDeviceRayQueryFeaturesKHR was supplied in features, but VK_KHR_ray_query was not requested` (and the RT-pipeline / acceleration-structure equivalents) | A request feature struct was passed without its extension. | Request the extension in the extension list, or remove the struct. |
+| `does not report VkPhysicalDeviceAccelerationStructureFeaturesKHR::<field>` (and the ray-query / RT-pipeline equivalents) | A caller feature struct set a field the physical device reports `VK_FALSE`. | Clear that field or use a device that reports it. |
+| `reports rayQuery = VK_FALSE` / `reports rayTracingPipeline = VK_FALSE` / `reports accelerationStructure = VK_FALSE` | The device exposes the extension but reports the feature false. | Request a feature the device reports, or do not request that extension. |
+| `PoolType::SBT was requested, but the device did not enable VK_KHR_ray_tracing_pipeline` | `VkMemoryAllocator::AllocateBuffer` asked for the SBT pool on a device without the RT pipeline tier. | Request the RT pipeline at device creation, or allocate from `PoolType::Default`. |
+| `PoolType::BVH was requested, but the device did not enable VK_KHR_acceleration_structure` | `VkMemoryAllocator::AllocateBuffer` asked for the BVH pool on a device without acceleration structures. | Request `VK_KHR_acceleration_structure` at device creation, or allocate from `PoolType::Default`. |
 | `a pipeline with a mesh shader stage has no vertex input or input assembly` | `PipelineStateBuilder` was given mesh stages plus `setVertexInput`/`setVertextInfo` or `setAssembly`. | Omit both for a mesh pipeline. |
 | `the descriptor-heap path requires Vulkan 1.4` | The device reports an older API version. | The heap path needs 1.4; create the device without the heap extensions. |
 | `Required device feature is not supported` | The device lacks a feature `CreateDevice` always enables. | Use a device that supports the required feature set. |

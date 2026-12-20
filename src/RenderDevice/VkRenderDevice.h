@@ -1,6 +1,7 @@
 /// @file
-/// @brief The Vulkan 1.4 instance, logical device, queues, command pools and submission helpers
-///        behind `VkRenderDevice`, and the extension and layer lookup helpers (device layer).
+/// @brief The Vulkan 1.4 instance, logical device, queues, command pools, submission helpers and
+///        capability-tier queries behind `VkRenderDevice`, and the extension and layer lookup helpers
+///        (device layer).
 #pragma once
 #include <vulkan/vulkan.h>
 
@@ -8,6 +9,7 @@
 #include <cassert>
 #include <cstring>  // strcmp
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -54,6 +56,56 @@ bool HasDeviceExtension(const std::vector<VkExtensionProperties>& vSupportedExte
 const char* FindUnsupportedDeviceExtension(const std::vector<const char*>& vRequestedExtensions,
                                            const std::vector<VkExtensionProperties>& vSupportedExtensions);
 
+/// One optional device feature tier the capability report covers.
+///
+/// A tier names one optional Vulkan feature (or one promotion of several related bits) independently of
+/// the build configuration: `IsRayQueryEnabled()`, `GetFeatureTierStatus()` and the device line answer
+/// what the *device* supports and what the *logical device* enabled, never whether the library was
+/// compiled with an optional feature macro. Mesh shading, ray query, the ray-tracing pipeline, the
+/// 16-bit/8-bit/dot-product arithmetic bits, 64-bit atomics and cooperative matrix each have their own
+/// entry, and a feature whose extension or feature the physical device does not report is simply
+/// unsupported rather than an error.
+enum class FeatureTier : uint8_t
+{
+    MeshShader,                ///< `VK_EXT_mesh_shader` with `meshShader`.
+    TaskShader,                ///< `VK_EXT_mesh_shader` with the optional `taskShader`.
+    AccelerationStructure,     ///< `VK_KHR_acceleration_structure` with `accelerationStructure`.
+    RayQuery,                  ///< `VK_KHR_ray_query` with `rayQuery` and its acceleration-structure dependencies.
+    RayTracingPipeline,        ///< `VK_KHR_ray_tracing_pipeline` with `rayTracingPipeline` and its dependencies.
+    StorageBuffer16BitAccess,  ///< Vulkan 1.1 `storageBuffer16BitAccess`.
+    UniformAndStorageBuffer16BitAccess,  ///< Vulkan 1.1 `uniformAndStorageBuffer16BitAccess`.
+    Float16Arithmetic,                   ///< Vulkan 1.2 `shaderFloat16`.
+    Int16,                               ///< Core `shaderInt16`.
+    Int8,                                ///< Vulkan 1.2 `shaderInt8`.
+    StorageBuffer8BitAccess,             ///< Vulkan 1.2 `storageBuffer8BitAccess`.
+    UniformAndStorageBuffer8BitAccess,   ///< Vulkan 1.2 `uniformAndStorageBuffer8BitAccess`.
+    IntegerDotProduct,                   ///< Vulkan 1.3 `shaderIntegerDotProduct`.
+    BufferInt64Atomics,                  ///< Vulkan 1.2 `shaderBufferInt64Atomics`.
+    SharedInt64Atomics,                  ///< Vulkan 1.2 `shaderSharedInt64Atomics`.
+    CooperativeMatrix,                   ///< `VK_KHR_cooperative_matrix` with `cooperativeMatrix`.
+    COUNT                                ///< Number of tiers; not a valid value.
+};
+
+/// What a device reports for one optional feature tier.
+struct FeatureTierStatus
+{
+    bool bSupported =
+        false;  ///< True when the physical device exposes the tier's extension(s) and reports its feature(s).
+    bool bEnabled =
+        false;  ///< True when the tier's extension(s) and feature(s) were requested and enabled on the logical device.
+};
+
+/// Returns the Vulkan feature name a tier reports.
+/// @param tier Tier to name.
+/// @return The Vulkan feature name (`rayQuery`, `shaderFloat16`...), or `"(unknown feature tier)"` for an
+///         out-of-range value.
+const char* FeatureTierName(FeatureTier tier);
+
+/// Finds an optional feature tier by the Vulkan feature name it reports.
+/// @param sFeatureName Vulkan feature name, as `FeatureTierName` returns it.
+/// @return The matching tier, or nothing when the name is not an optional tier this device models.
+std::optional<FeatureTier> FindFeatureTier(const std::string& sFeatureName);
+
 /// Owns the Vulkan instance, the logical device with its queues and command pools, and submits work.
 ///
 /// `Initialize` creates the instance and selects a physical device. `CreateDevice` creates the logical
@@ -74,20 +126,56 @@ const char* FindUnsupportedDeviceExtension(const std::vector<const char*>& vRequ
 class VkRenderDevice
 {
 public:
-    /// Reports whether the ray-tracing code path is compiled into this build.
-    /// @return True when this build was compiled with `FEATURE_RAY_TRACING`.
+    /// Reports whether the selected physical device supports the ray-tracing pipeline tier.
+    /// @return True when the physical device exposes `VK_KHR_ray_tracing_pipeline` with its
+    ///         acceleration-structure dependencies and reports `rayTracingPipeline`.
     ///
-    /// A compile-time answer, not a device query: it says the ray-tracing code path exists, not that the
-    /// selected device supports it. Device support is checked by `CreateDevice` when the extensions are
-    /// requested.
-    constexpr bool IsRayTracingSupported() const
-    {
-#ifdef FEATURE_RAY_TRACING
-        return true;
-#else
-        return false;
-#endif
-    }
+    /// A runtime device query, not a compile-time answer: `FEATURE_RAY_TRACING` no longer decides whether
+    /// this returns true. Whether the logical device enabled the tier is
+    /// `IsRayTracingPipelineEnabled()`; `IsRayQuerySupported()` and `IsRayQueryEnabled()` answer the
+    /// separate ray-query tier.
+    bool IsRayTracingSupported() const;
+
+    /// Reports what the device reports for one optional feature tier.
+    /// @param tier The tier to query.
+    /// @return `{bSupported, bEnabled}` as recorded at `CreateDevice`; both false before `CreateDevice`
+    ///         runs, and zeroed for an out-of-range value.
+    FeatureTierStatus GetFeatureTierStatus(FeatureTier tier) const;
+
+    /// Reports whether the selected physical device supports ray queries.
+    /// @return True when the device exposes `VK_KHR_ray_query` with its acceleration-structure
+    ///         dependencies and reports `rayQuery`. Queried at device creation, whether or not the
+    ///         extension was requested; false before `CreateDevice` runs.
+    bool IsRayQuerySupported() const;
+
+    /// Reports whether ray queries were requested and enabled on the logical device.
+    /// @return True when `VK_KHR_ray_query` was requested (with its acceleration-structure dependencies)
+    ///         and `rayQuery` was enabled; false otherwise, including before `CreateDevice`.
+    bool IsRayQueryEnabled() const;
+
+    /// Reports whether the selected physical device supports the ray-tracing pipeline tier.
+    /// @return True when the device exposes `VK_KHR_ray_tracing_pipeline` with its acceleration-structure
+    ///         dependencies and reports `rayTracingPipeline`. Queried at device creation; false before
+    ///         `CreateDevice` runs.
+    bool IsRayTracingPipelineSupported() const;
+
+    /// Reports whether the ray-tracing pipeline was requested and enabled on the logical device.
+    /// @return True when `VK_KHR_ray_tracing_pipeline` was requested (with its acceleration-structure
+    ///         dependencies) and `rayTracingPipeline` was enabled; false otherwise, including before
+    ///         `CreateDevice`.
+    bool IsRayTracingPipelineEnabled() const;
+
+    /// Reports whether the selected physical device supports acceleration structures.
+    /// @return True when the device exposes `VK_KHR_acceleration_structure` with
+    ///         `VK_KHR_deferred_host_operations` and reports `accelerationStructure`. Queried at device
+    ///         creation; false before `CreateDevice` runs.
+    bool IsAccelerationStructureSupported() const;
+
+    /// Reports whether acceleration structures were requested and enabled on the logical device.
+    /// @return True when `VK_KHR_acceleration_structure` was requested (with
+    ///         `VK_KHR_deferred_host_operations`) and `accelerationStructure` was enabled; false
+    ///         otherwise, including before `CreateDevice`.
+    bool IsAccelerationStructureEnabled() const;
 
     /// Reports whether the selected physical device supports the descriptor heap.
     /// @return True when the selected physical device exposes `VK_EXT_descriptor_heap` *and* reports
@@ -140,31 +228,31 @@ public:
     /// @return True when the selected physical device exposes `VK_EXT_mesh_shader` and reports
     ///         `VkPhysicalDeviceMeshShaderFeaturesEXT::meshShader`. Queried at device creation, whether
     ///         or not the extension was requested; false before `CreateDevice` runs.
-    bool IsMeshShaderSupported() const { return m_bMeshShaderSupported; }
+    bool IsMeshShaderSupported() const { return GetFeatureTierStatus(FeatureTier::MeshShader).bSupported; }
 
     /// Reports whether mesh shading was requested and enabled on the logical device.
     /// @return True when `VK_EXT_mesh_shader` was among the extensions `CreateDevice` enabled and
     ///         `meshShader` was enabled on it; false before `CreateDevice`, on a device without the
     ///         extension or feature, and on a device created without requesting the extension.
-    bool IsMeshShaderEnabled() const { return m_bMeshShaderEnabled; }
+    bool IsMeshShaderEnabled() const { return GetFeatureTierStatus(FeatureTier::MeshShader).bEnabled; }
 
     /// Reports whether the selected physical device reports the task-shader feature.
     /// @return True when the selected physical device exposes `VK_EXT_mesh_shader` and reports
     ///         `VkPhysicalDeviceMeshShaderFeaturesEXT::taskShader`. Queried at device creation.
-    bool IsTaskShaderSupported() const { return m_bTaskShaderSupported; }
+    bool IsTaskShaderSupported() const { return GetFeatureTierStatus(FeatureTier::TaskShader).bSupported; }
 
     /// Reports whether a task shader stage was enabled on the logical device.
     /// @return True when mesh shading was requested and a caller-supplied
     ///         `VkPhysicalDeviceMeshShaderFeaturesEXT` asked for `taskShader`, and the physical device
     ///         reported it; false before `CreateDevice`, when the task-shader feature was not requested
     ///         (the default), and on a device that does not report it.
-    bool IsTaskShaderEnabled() const { return m_bTaskShaderEnabled; }
+    bool IsTaskShaderEnabled() const { return GetFeatureTierStatus(FeatureTier::TaskShader).bEnabled; }
 
     /// Returns the mesh-shader limits queried from the physical device at `CreateDevice`.
     /// @return The queried mesh-shader properties, or a zeroed struct before `CreateDevice` or on a
     ///         device that does not expose `VK_EXT_mesh_shader`. Read limits such as
     ///         `maxMeshOutputVertices` and `maxMeshOutputPrimitives` from here rather than assuming a
-    ///         profile (the capability-tier model is M4).
+    ///         profile.
     const VkPhysicalDeviceMeshShaderPropertiesEXT& GetMeshShaderProperties() const { return m_meshShaderProperties; }
 
     /// Returns the descriptor-heap properties queried from the physical device at `CreateDevice`.
@@ -301,24 +389,57 @@ public:
     /// with `meshShader = VK_FALSE` does not disable it. Other mesh fields are not supported and are
     /// rejected by name.
     ///
+    /// Ray query, the ray-tracing pipeline and acceleration structures are three runtime tiers with their
+    /// own extensions and features: `VK_KHR_ray_query` (`rayQuery`), `VK_KHR_ray_tracing_pipeline`
+    /// (`rayTracingPipeline`) and `VK_KHR_acceleration_structure` (`accelerationStructure`). Requesting one
+    /// enables its primary feature and needs the dependency extensions requested as well:
+    /// `VK_KHR_acceleration_structure` needs `VK_KHR_deferred_host_operations`, and ray query or the RT
+    /// pipeline need both acceleration structures and deferred host operations. A caller-supplied
+    /// `VkPhysicalDeviceRayQueryFeaturesKHR`, `VkPhysicalDeviceRayTracingPipelineFeaturesKHR` or
+    /// `VkPhysicalDeviceAccelerationStructureFeaturesKHR` is a capability request: the device verifies every
+    /// field it sets against the physical device, copies it into its own struct and chains that instead.
+    /// `IsRayQuerySupported()`/`IsRayQueryEnabled()`, `IsRayTracingPipelineSupported()`/
+    /// `IsRayTracingPipelineEnabled()` and `IsAccelerationStructureSupported()`/`IsAccelerationStructureEnabled()`
+    /// report the tiers, and `GetFeatureTierStatus()` covers them with the arithmetic, atomic and
+    /// cooperative-matrix tiers as well.
+    ///
+    /// The optional arithmetic and atomic features `shaderInt16`, `shaderInt8`, `storageBuffer8BitAccess`,
+    /// `uniformAndStorageBuffer8BitAccess`, `shaderIntegerDotProduct`, `shaderBufferInt64Atomics` and
+    /// `shaderSharedInt64Atomics` are enabled when the physical device reports them; `GetFeatureTierStatus()`
+    /// reports both the supported and the enabled state. The 16-bit storage and F16 arithmetic features are
+    /// required by the floor.
+    ///
+    /// Every caller-passed feature struct is checked before `vkCreateDevice`: a null entry, a repeated
+    /// `sType`, or a struct the device owns (the promoted 1.1/1.2/1.3 structs and their standalone aliases,
+    /// the heap, untyped-pointer and cooperative-matrix structs) is rejected by name. A struct the device
+    /// verifies but does not own - custom border colour today - has every field set to `VK_TRUE` checked
+    /// against a fresh physical-device query; structs the table does not name are appended unchanged as
+    /// before. The device links caller-owned structs through their `pNext` fields, so the caller's
+    /// `pNext` values are overwritten for those structs; request structs the device replaces are never
+    /// linked.
+    ///
     /// @param extensions Device extensions to enable; each is checked against the physical device.
     /// @param layers Ignored, and a warning is printed when non-empty: device layers were removed in
     ///        Vulkan 1.0. Validation is an instance layer, handled by `Initialize`.
     /// @param pSurface Optional. When null, no present-capable queue family is selected and
     ///        `GetPresentQueue()` stays `VK_NULL_HANDLE`; a headless client does not need a surface.
     /// @param vpFeatures Optional feature structs appended to the chain the device assembles. The chain
-    ///        is owned by the caller and must outlive the call; the device owns the heap, cooperative
-    ///        matrix, untyped-pointer and mesh-shader structs it appends. A `VkPhysicalDeviceMeshShaderFeaturesEXT`
-    ///        here is read for `taskShader` and replaced by the device's own struct.
+    ///        is owned by the caller and must outlive the call; the device owns the core 1.1/1.2/1.3, heap,
+    ///        cooperative-matrix, untyped-pointer, mesh-shader, ray-query, ray-tracing-pipeline and
+    ///        acceleration-structure structs it appends. Those request structs are read, verified and
+    ///        replaced by the device's own structs.
     ///
     /// A calibrated-timestamps extension is resolved and its calibrateable time domains are queried only
     /// when `extensions` names `VK_KHR_calibrated_timestamps` or `VK_EXT_calibrated_timestamps`; nothing is
     /// enabled on the caller's behalf. The resulting state is reported by `GetTimestampCapabilities()`.
     /// @throws std::runtime_error if an extension is unsupported, a required feature is absent, the
-    ///         descriptor-heap extensions are requested without each other, a mesh-shader feature
-    ///         struct is supplied without `VK_EXT_mesh_shader`, a requested mesh or task feature is not
-    ///         reported by the device, a mesh feature field this device does not enable is set, or the
-    ///         caller's feature chain duplicates a struct the device owns.
+    ///         descriptor-heap extensions are requested without each other, an extension dependency is
+    ///         missing (`VK_KHR_acceleration_structure` needs `VK_KHR_deferred_host_operations`; ray query
+    ///         and the RT pipeline need both), a request feature struct is supplied without its extension,
+    ///         a requested mesh, task, ray-query, RT-pipeline or acceleration-structure feature is not
+    ///         reported by the device, a requested caller field is reported `VK_FALSE`, a mesh field this
+    ///         device does not enable is set, or the caller's feature chain contains a null entry, a
+    ///         repeated `sType` or a struct the device owns.
     /// @note Aborts via `VK_ASSERT` if `vkCreateDevice` itself returns an error.
     virtual void CreateDevice(const std::vector<const char*>& extensions, const std::vector<const char*>& layers,
                               const VkSurfaceKHR* pSurface = nullptr, const std::vector<void*>& vpFeatures = {});
@@ -392,7 +513,10 @@ public:
     /// Reports whether the selected physical device supports cooperative matrix.
     /// @return True when the selected physical device exposes `VK_KHR_cooperative_matrix` *and* the
     ///         feature that gates it. Queried at device creation; false before `CreateDevice` runs.
-    bool IsCooperativeMatrixSupported() const { return m_bCooperativeMatrixSupported; }
+    bool IsCooperativeMatrixSupported() const
+    {
+        return GetFeatureTierStatus(FeatureTier::CooperativeMatrix).bSupported;
+    }
 
     /// @return The cooperative-matrix property sets - which shapes and component types the device can
     ///         actually compute - or empty when the extension is unsupported **or was not requested**.
@@ -650,9 +774,6 @@ private:  // Members
     /// Installed only when the host calls `InitializeDebugMessenger`; the device never creates one itself.
     DebugUtilsMessenger m_debugMessenger;
 
-    /// Cooperative matrix, queried at device creation whether or not it is requested, so a consumer can
-    /// ask before deciding and the answer appears in the log.
-    bool m_bCooperativeMatrixSupported = false;
     std::vector<VkCooperativeMatrixPropertiesKHR> m_vCooperativeMatrixProperties;
     /// Owned by the device rather than by a caller, because it must outlive `vkCreateDevice`, and chained
     /// only when the caller requests the extension - the renderer does not use cooperative matrix and must
@@ -680,17 +801,26 @@ private:  // Members
     bool m_bDepthClampEnabled = false;
     bool m_bFillModeNonSolidEnabled = false;
     bool m_bSampleRateShadingEnabled = false;
-    /// Mesh-shader capability, queried at device creation whether or not the caller requests the
-    /// extension. The feature struct is owned by the device because it must outlive `vkCreateDevice`; it
-    /// is appended only when `VK_EXT_mesh_shader` is requested, with `taskShader` off unless requested.
-    bool m_bMeshShaderSupported = false;
-    bool m_bMeshShaderEnabled = false;
-    bool m_bTaskShaderSupported = false;
-    bool m_bTaskShaderEnabled = false;
+    /// Optional feature tiers: supported bits are queried at device creation whether or not the caller
+    /// requests the extension; enabled bits are set when the requested extension/feature is enabled. The
+    /// array is the single source for every tier query and tier-based stage/validation decision.
+    std::array<FeatureTierStatus, static_cast<size_t>(FeatureTier::COUNT)> m_featureTiers{};
+    /// Mesh-shader limits queried at device creation when the extension is exposed.
     VkPhysicalDeviceMeshShaderPropertiesEXT m_meshShaderProperties{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT};
+    /// Device-owned mesh feature struct, appended when `VK_EXT_mesh_shader` is requested.
     VkPhysicalDeviceMeshShaderFeaturesEXT m_meshShaderFeatures{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    /// Device-owned acceleration-structure feature struct, appended when
+    /// `VK_KHR_acceleration_structure` is requested.
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR m_accelerationStructureFeatures{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    /// Device-owned ray-query feature struct, appended when `VK_KHR_ray_query` is requested.
+    VkPhysicalDeviceRayQueryFeaturesKHR m_rayQueryFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    /// Device-owned ray-tracing pipeline feature struct, appended when
+    /// `VK_KHR_ray_tracing_pipeline` is requested.
+    VkPhysicalDeviceRayTracingPipelineFeaturesKHR m_rayTracingPipelineFeatures{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
     VkPhysicalDeviceDescriptorHeapPropertiesEXT m_descriptorHeapProperties{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT};
     VkPhysicalDeviceDescriptorHeapFeaturesEXT m_descriptorHeapFeatures{

@@ -23,7 +23,10 @@ cmake --build build --target tests rg_tests
 The Vulkan SDK must be on the environment (headers, loader, validation layer). No shader compilers are
 needed: this repository ships no shaders. Two test binaries: `tests` is device-free, `rg_tests` creates
 a device. Both configurations (default and `-DFEATURE_RAY_TRACING=ON`) must pass; see
-[`AGENTS.md`](AGENTS.md) for the full process and verification contract.
+[`AGENTS.md`](AGENTS.md) for the full process and verification contract. Since M4, device capabilities are
+runtime queries and `FEATURE_RAY_TRACING` only tells the pre-M4 test fixtures whether to request the RT
+pipeline; ray query, the RT pipeline, optional arithmetic tiers and the allocator's RT pools are runtime
+choices in both configurations.
 
 ## Consuming the library
 

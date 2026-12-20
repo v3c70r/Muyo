@@ -43,17 +43,12 @@ constexpr uint32_t kExtent = 8;
 constexpr uint32_t kReadbackBytes = 4 * 4 * 4;  // The 4x4 read-back covers mip 1 at 8x8, one layer.
 constexpr std::array<uint8_t, 4> kRed{255, 0, 0, 255};
 
-/// A validated graph device plus the VMA allocator the graph allocator needs. The ray-tracing allocator
-/// cannot initialise without the RT extensions, so that build skips with a named reason on a device that
-/// does not expose them; both device-free and device cases still cover the barrier ranges there.
+/// A validated graph device plus the VMA allocator the graph allocator needs. #287: the allocator
+/// initializes on every device, including a non-RT one in an RT build, so this only states the fixture's
+/// preconditions for the image-subresource device cases.
 void RequireAllocator(const ValidatedGraphDevice& fixture)
 {
-    if (!fixture.bAllocatorReady)
-    {
-        SKIP(
-            "this ray-tracing build requires VK_KHR_ray_tracing_pipeline for the VMA allocator, and this device "
-            "does not expose it; the image-subresource device cases did not run in this configuration");
-    }
+    REQUIRE(fixture.bAllocatorReady);
     REQUIRE(fixture.device.IsValidationLayerEnabled());
     REQUIRE(fixture.device.HasDebugMessenger());
 }

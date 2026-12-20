@@ -340,7 +340,7 @@ TEST_CASE("RenderGraphBarrier: an acceleration-structure build is ordered agains
                             .kind = ResourceKind::ACCELERATION_STRUCTURE};
 
     const ResolvedResourceUse buildUse = ResolveResourceUse(build);
-    const ResolvedResourceUse traceUse = ResolveResourceUse(trace);
+    const ResolvedResourceUse traceUse = ResolveResourceUse(trace, QueueType::RAY_TRACING);
     CHECK(buildUse.stages == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
     CHECK(buildUse.access == VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
     CHECK(traceUse.access == VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
@@ -370,7 +370,7 @@ TEST_CASE("RenderGraphBarrier: a use the device cannot enable is reported, not s
                           .io = ResourceIOType::READ,
                           .usage = ResourceUsage::ACCEL_STRUCTURE,
                           .kind = ResourceKind::ACCELERATION_STRUCTURE};
-    const ResolvedResourceUse resolved = ResolveResourceUse(use);
+    const ResolvedResourceUse resolved = ResolveResourceUse(use, QueueType::RAY_TRACING);
     const auto noRayTracing = ~static_cast<VkPipelineStageFlags2>(VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR);
     CHECK_THROWS_WITH(
         DeriveBarrierMasks(BarrierPriorState{}, resolved, 0, noRayTracing),
@@ -493,7 +493,8 @@ TEST_CASE("RenderGraphBarrier: the barrier batch is assembled from the node's us
     {
         std::unordered_map<ResourceHandle, BarrierPriorState> states;
         states[tlasRead.handle].pendingAcquireFamily = 1;
-        const BarrierBatch batch = DeriveBarrierBatch({ResolveResourceUse(tlasRead)}, states, 0, kAll, resolve);
+        const BarrierBatch batch =
+            DeriveBarrierBatch({ResolveResourceUse(tlasRead, QueueType::RAY_TRACING)}, states, 0, kAll, resolve);
         REQUIRE(batch.buffers.size() == 1);
         CHECK(batch.images.empty());
         CHECK_FALSE(batch.memory.has_value());
@@ -504,7 +505,8 @@ TEST_CASE("RenderGraphBarrier: the barrier batch is assembled from the node's us
     // In family: the memory barrier, no buffer barrier.
     {
         std::unordered_map<ResourceHandle, BarrierPriorState> states;
-        const BarrierBatch batch = DeriveBarrierBatch({ResolveResourceUse(tlasRead)}, states, 0, kAll, resolve);
+        const BarrierBatch batch =
+            DeriveBarrierBatch({ResolveResourceUse(tlasRead, QueueType::RAY_TRACING)}, states, 0, kAll, resolve);
         REQUIRE(batch.memory.has_value());
         CHECK(batch.buffers.empty());
         CHECK(batch.memory->dstAccessMask == VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
@@ -524,7 +526,8 @@ TEST_CASE("RenderGraphBarrier: the barrier batch is assembled from the node's us
                                    .usage = ResourceUsage::ACCEL_STRUCTURE,
                                    .kind = ResourceKind::ACCELERATION_STRUCTURE};
         const BarrierBatch batch =
-            DeriveBarrierBatch({ResolveResourceUse(buildUse), ResolveResourceUse(traceUse)}, states, 0, kAll, resolve);
+            DeriveBarrierBatch({ResolveResourceUse(buildUse), ResolveResourceUse(traceUse, QueueType::RAY_TRACING)},
+                               states, 0, kAll, resolve);
         REQUIRE(batch.memory.has_value());
         CHECK(batch.buffers.empty());
         CHECK(batch.memory->dstStageMask ==
@@ -548,7 +551,7 @@ TEST_CASE("RenderGraphBarrier: a pending handover routes an acceleration structu
                             .io = ResourceIOType::READ,
                             .usage = ResourceUsage::ACCEL_STRUCTURE,
                             .kind = ResourceKind::ACCELERATION_STRUCTURE};
-    const ResolvedResourceUse use = ResolveResourceUse(trace);
+    const ResolvedResourceUse use = ResolveResourceUse(trace, QueueType::RAY_TRACING);
 
     BarrierPriorState pending;
     pending.pendingAcquireFamily = 1;
@@ -625,7 +628,7 @@ TEST_CASE("RenderGraphBarrier: a queue handover is recorded for every kind that 
                             .kind = ResourceKind::ACCELERATION_STRUCTURE};
     BarrierPriorState pending = prior;
     pending.pendingAcquireFamily = 1;
-    const BarrierMasks masks = DeriveBarrierMasks(pending, ResolveResourceUse(trace), 0);
+    const BarrierMasks masks = DeriveBarrierMasks(pending, ResolveResourceUse(trace, QueueType::RAY_TRACING), 0);
     QueueTransferBarriers acquire;
     AppendAcquireTransfer(acquire, "TLAS", ResourceKind::ACCELERATION_STRUCTURE, VK_NULL_HANDLE, kFakeBuffer,
                           VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, masks);

@@ -10,10 +10,11 @@
 //   records which capability was missing.
 // - Mesh shading is requested when the selected physical device exposes `VK_EXT_mesh_shader` with
 //   `meshShader`, so the mesh-pipeline cases can run; `taskShader` stays off unless a case asks for it.
-// - In a ray-tracing build, the VMA allocator creates SBT/BVH pools during initialize whose buffer
-//   usage bits require the ray-tracing extensions to be enabled (#287). The heap and allocator
-//   fixtures therefore query the ray-tracing extensions before enabling them and skip with the named
-//   reason when the device cannot provide them; a non-RT build ignores that axis.
+// - The VMA allocator creates its SBT/BVH pools only for the ray-tracing capabilities the device enabled
+//   (#287), so every fixture initializes it in every build configuration. The `FEATURE_RAY_TRACING` build
+//   flag controls only whether the pre-M4 fixtures ask for the RT pipeline; ray query, the RT pipeline and
+//   the other optional tiers are queried and requested at runtime. M4 cases use `HeapDeviceFeatureRequest`
+//   to choose the tier configuration explicitly.
 //
 // Device scope is stated through `LogTestDevice`, which delegates to `DeviceClaimLog` (#157): the first
 // fixture prints the opening claim, and a later one prints again when the selected device or the
@@ -24,6 +25,7 @@
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <cstdint>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -43,7 +45,10 @@ struct DeviceHeapCapabilities
     bool bStorageBufferArrayNonUniformIndexing = false;  ///< The Vulkan 1.2 feature GLSL heap arrays need.
     bool bMeshShaderSupported = false;                   ///< `VK_EXT_mesh_shader` with `meshShader` is present.
     bool bTaskShaderSupported = false;                   ///< `VK_EXT_mesh_shader` with `taskShader` is present.
-    bool bRayTracingSupported = false;                   ///< RT extensions and features, when compiled in.
+    bool bAccelerationStructureSupported = false;        ///< `VK_KHR_acceleration_structure` with its feature.
+    bool bRayQuerySupported = false;                     ///< Ray query and its acceleration-structure dependencies.
+    bool bRayTracingPipelineSupported = false;           ///< RT pipeline and its acceleration-structure dependencies.
+    bool bRayTracingSupported = false;  ///< Alias for `bRayTracingPipelineSupported`, kept for callers.
 };
 
 /// Query the physical device without enabling anything: the caller decides what to request.
@@ -88,25 +93,79 @@ inline DeviceHeapCapabilities QueryDeviceHeapCapabilities(VkPhysicalDevice physi
         capabilities.bMeshShaderSupported = meshFeatures.meshShader == VK_TRUE;
         capabilities.bTaskShaderSupported = meshFeatures.taskShader == VK_TRUE;
     }
-#ifdef FEATURE_RAY_TRACING
-    // A ray-tracing build's VkMemoryAllocator creates SBT/BVH pools during Initialize, and their buffer
-    // usage bits require the ray-tracing extensions to be enabled on the device (#287). Query before
-    // enabling, the same way the heap extensions are checked.
-    const bool bRayTracingExtensions = HasDeviceExtension(extensions, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
-                                       HasDeviceExtension(extensions, VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME) &&
-                                       HasDeviceExtension(extensions, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    // Ray-query, RT-pipeline and acceleration-structure support are queried at runtime in every build
+    // configuration; the build flag only decides whether the older fixtures ask for the RT pipeline. A
+    // fixture that requests them must know their dependencies are exposed first.
+    const bool bAccelerationStructureExtensions =
+        HasDeviceExtension(extensions, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+        HasDeviceExtension(extensions, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    const bool bAccelerationStructureExtension =
+        HasDeviceExtension(extensions, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+    const bool bRayQueryExtension = HasDeviceExtension(extensions, VK_KHR_RAY_QUERY_EXTENSION_NAME);
+    const bool bRayTracingPipelineExtension =
+        HasDeviceExtension(extensions, VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
     VkPhysicalDeviceAccelerationStructureFeaturesKHR asFeatures{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
     VkPhysicalDeviceRayTracingPipelineFeaturesKHR rtFeatures{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
     VkPhysicalDeviceFeatures2 rtQuery{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    rtQuery.pNext = &asFeatures;
-    asFeatures.pNext = &rtFeatures;
-    vkGetPhysicalDeviceFeatures2(physicalDevice, &rtQuery);
-    capabilities.bRayTracingSupported = bRayTracingExtensions && asFeatures.accelerationStructure == VK_TRUE &&
-                                        rtFeatures.rayTracingPipeline == VK_TRUE;
-#endif
+    // Chain only the feature structs whose extensions the physical device exposes: querying an extension's
+    // feature struct for an extension the loader does not report is not meaningful.
+    void* pNextFeature = nullptr;
+    if (bAccelerationStructureExtension)
+    {
+        asFeatures.pNext = pNextFeature;
+        pNextFeature = &asFeatures;
+    }
+    if (bRayQueryExtension)
+    {
+        rayQueryFeatures.pNext = pNextFeature;
+        pNextFeature = &rayQueryFeatures;
+    }
+    if (bRayTracingPipelineExtension)
+    {
+        rtFeatures.pNext = pNextFeature;
+        pNextFeature = &rtFeatures;
+    }
+    rtQuery.pNext = pNextFeature;
+    if (pNextFeature != nullptr) vkGetPhysicalDeviceFeatures2(physicalDevice, &rtQuery);
+    capabilities.bAccelerationStructureSupported =
+        bAccelerationStructureExtensions && asFeatures.accelerationStructure == VK_TRUE;
+    capabilities.bRayQuerySupported =
+        capabilities.bAccelerationStructureSupported && bRayQueryExtension && rayQueryFeatures.rayQuery == VK_TRUE;
+    capabilities.bRayTracingPipelineSupported = capabilities.bAccelerationStructureSupported &&
+                                                bRayTracingPipelineExtension &&
+                                                rtFeatures.rayTracingPipeline == VK_TRUE;
+    capabilities.bRayTracingSupported = capabilities.bRayTracingPipelineSupported;
     return capabilities;
+}
+
+/// Formats the optional feature tiers as one comma-separated list for a device line.
+///
+/// @param device Device whose recorded tier answers are reported.
+/// @return One entry per `FeatureTier`: `name=unsupported`, `name=supported/not-enabled` or
+///         `name=supported+enabled`, in enum order.
+inline std::string FormatFeatureTiers(const VkRenderDevice& device)
+{
+    std::string report;
+    for (uint8_t i = 0; i < static_cast<uint8_t>(FeatureTier::COUNT); ++i)
+    {
+        const FeatureTier tier = static_cast<FeatureTier>(i);
+        const FeatureTierStatus status = device.GetFeatureTierStatus(tier);
+        if (i != 0) report += ", ";
+        report += FeatureTierName(tier);
+        report += "=";
+        if (!status.bSupported)
+        {
+            report += "unsupported";
+        }
+        else
+        {
+            report += status.bEnabled ? "supported+enabled" : "supported/not-enabled";
+        }
+    }
+    return report;
 }
 
 /// Prints a loud, self-describing scope line once per process, then lets a case skip without pretending
@@ -197,6 +256,40 @@ inline void LogTestDevice(VkRenderDevice& device)
                             " (dedicated compute family present, the COMPUTE segment runs on it)"
                       : " (single queue family, the COMPUTE segment runs on the graphics family)")
               << FormatDeviceClaimChange(*change, claim) << std::endl;
+    // The optional feature-tier report on its own line, so the main device line stays readable. Every tier
+    // M4 covers is stated with both its supported and enabled state whether or not this fixture requested
+    // it; `FeatureTierName` gives the Vulkan feature name.
+    std::cerr << "[test device] " << properties.deviceName << " feature tiers: " << FormatFeatureTiers(device)
+              << std::endl;
+}
+
+/// What `HeapTestDevice` asks its device to enable.
+///
+/// The older two-argument constructor keeps the pre-M4 behaviour: the ray-tracing pipeline is requested
+/// only in an `FEATURE_RAY_TRACING` build. This struct lets an M4 case choose ray query and the RT pipeline
+/// independently at runtime in either build configuration, with the dependencies and feature structs the
+/// device verifies.
+struct HeapDeviceFeatureRequest
+{
+    bool bMeshShader = true;           ///< Request `VK_EXT_mesh_shader` when supported.
+    bool bTaskShader = false;          ///< Also request `taskShader` when supported and mesh is requested.
+    bool bRayQuery = false;            ///< Request `VK_KHR_ray_query` (with AS + deferred host operations).
+    bool bRayTracingPipeline = false;  ///< Request `VK_KHR_ray_tracing_pipeline` (with AS + deferred host ops).
+};
+
+/// The feature request the historical two-boolean constructor means: RT pipeline only in an RT build.
+/// @param requestMeshShader Request mesh shading.
+/// @param requestTaskShader Request task shading as well.
+/// @return The request, with the RT pipeline gated by `FEATURE_RAY_TRACING`.
+inline HeapDeviceFeatureRequest LegacyHeapFeatureRequest(bool requestMeshShader, bool requestTaskShader)
+{
+    HeapDeviceFeatureRequest request;
+    request.bMeshShader = requestMeshShader;
+    request.bTaskShader = requestTaskShader;
+#ifdef FEATURE_RAY_TRACING
+    request.bRayTracingPipeline = true;
+#endif
+    return request;
 }
 
 /// A validated device with the descriptor-heap chain requested when the device supports it, plus the VMA
@@ -210,6 +303,13 @@ public:
     ///        shading off, which is what the "mesh node without the feature" cases need.
     /// @param requestTaskShader Also request `taskShader` when the device exposes it. Off by default.
     explicit HeapTestDevice(bool requestMeshShader = true, bool requestTaskShader = false)
+        : HeapTestDevice(LegacyHeapFeatureRequest(requestMeshShader, requestTaskShader))
+    {
+    }
+
+    /// Creates the device with explicit feature requests, independent of the build configuration.
+    /// @param request Which optional extension tiers to request when the physical device supports them.
+    explicit HeapTestDevice(HeapDeviceFeatureRequest request)
     {
         device.Initialize({GetValidationExtensionName()}, {GetValidationLayerName()});
         device.InitializeDebugMessenger();
@@ -225,44 +325,51 @@ public:
         std::vector<void*> deviceFeatures;
         VkPhysicalDeviceMeshShaderFeaturesEXT meshShaderFeatures{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
-        if (requestMeshShader && capabilities.bMeshShaderSupported)
+        if (request.bMeshShader && capabilities.bMeshShaderSupported)
         {
             deviceExtensions.push_back(VK_EXT_MESH_SHADER_EXTENSION_NAME);
             meshShaderFeatures.meshShader = VK_TRUE;
-            if (requestTaskShader && capabilities.bTaskShaderSupported) meshShaderFeatures.taskShader = VK_TRUE;
+            if (request.bTaskShader && capabilities.bTaskShaderSupported) meshShaderFeatures.taskShader = VK_TRUE;
             deviceFeatures.push_back(&meshShaderFeatures);
         }
-#ifdef FEATURE_RAY_TRACING
-        bAllocatorAvailable = capabilities.bRayTracingSupported;
         VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructureFeatures{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+        VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
         VkPhysicalDeviceRayTracingPipelineFeaturesKHR rayTracingPipelineFeatures{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
-        if (capabilities.bRayTracingSupported)
+        const bool bWantRayQuery = request.bRayQuery && capabilities.bRayQuerySupported;
+        const bool bWantRayTracingPipeline = request.bRayTracingPipeline && capabilities.bRayTracingPipelineSupported;
+        if (bWantRayQuery || bWantRayTracingPipeline)
         {
             deviceExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
-            deviceExtensions.push_back(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
             deviceExtensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
             accelerationStructureFeatures.accelerationStructure = VK_TRUE;
-            rayTracingPipelineFeatures.rayTracingPipeline = VK_TRUE;
             deviceFeatures.push_back(&accelerationStructureFeatures);
-            deviceFeatures.push_back(&rayTracingPipelineFeatures);
+            if (bWantRayQuery)
+            {
+                deviceExtensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+                rayQueryFeatures.rayQuery = VK_TRUE;
+                deviceFeatures.push_back(&rayQueryFeatures);
+            }
+            if (bWantRayTracingPipeline)
+            {
+                deviceExtensions.push_back(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+                rayTracingPipelineFeatures.rayTracingPipeline = VK_TRUE;
+                deviceFeatures.push_back(&rayTracingPipelineFeatures);
+            }
         }
-#endif
         device.CreateDevice(deviceExtensions, {}, nullptr, deviceFeatures);
         device.CreateCommandPools();
-        // In a ray-tracing build the VMA allocator cannot initialise without the RT extensions enabled.
-        if (bAllocatorAvailable)
-        {
-            allocator.Initalize(&device);
-        }
+        // #287: the allocator creates its SBT/BVH pools only for capabilities the device enabled, so it
+        // initializes validation-clean on a non-RT, ray-query-only or RT device in every build configuration.
+        allocator.Initalize(&device);
         LogDevice();
     }
 
     ~HeapTestDevice()
     {
         device.DestroyCommandPools();
-        if (bAllocatorAvailable) allocator.Unintialize();
+        allocator.Unintialize();
         device.DestroyDevice();
         device.Unintialize();
     }
@@ -273,12 +380,6 @@ public:
     /// Skip the case loudly unless this device supports and enabled the heap path.
     void RequireHeap() const
     {
-        if (!bAllocatorAvailable)
-        {
-            SkipHeapCase("this ray-tracing build requires VK_KHR_ray_tracing_pipeline for the VMA allocator, and " +
-                         std::string(properties.deviceName) +
-                         " does not expose it; the heap cases did not run in this configuration");
-        }
         if (!capabilities.bHeapExtensionsSupported)
         {
             SkipHeapCase("descriptor heap unsupported on " + std::string(properties.deviceName) +
@@ -311,16 +412,33 @@ public:
         }
     }
 
-    /// Skip the case loudly unless the VMA allocator initialized; the heap itself is not required.
-    void RequireAllocator() const
+    /// Skip the case loudly unless this device enabled ray queries.
+    void RequireRayQuery() const
     {
-        if (!bAllocatorAvailable)
+        RequireHeap();
+        if (!capabilities.bRayQuerySupported)
         {
-            SkipHeapCase("this ray-tracing build requires VK_KHR_ray_tracing_pipeline for the VMA allocator, and " +
-                         std::string(properties.deviceName) +
-                         " does not expose it; the allocator case did not run in this configuration");
+            SkipHeapCase("VK_KHR_ray_query with rayQuery is unsupported on " + std::string(properties.deviceName) +
+                         "; the ray-query case did not run");
         }
+        REQUIRE(device.IsRayQueryEnabled());
     }
+
+    /// Skip the case loudly unless this device enabled the ray-tracing pipeline.
+    void RequireRayTracingPipeline() const
+    {
+        RequireHeap();
+        if (!capabilities.bRayTracingPipelineSupported)
+        {
+            SkipHeapCase("VK_KHR_ray_tracing_pipeline with rayTracingPipeline is unsupported on " +
+                         std::string(properties.deviceName) + "; the RT-pipeline case did not run");
+        }
+        REQUIRE(device.IsRayTracingPipelineEnabled());
+    }
+
+    /// #287: the VMA allocator initializes on every device now, including a non-RT one in an RT build.
+    /// Kept as an explicit precondition for the cases that use it.
+    void RequireAllocator() { REQUIRE(device.GetDevice() != VK_NULL_HANDLE); }
 
     VkRenderDevice device;
     VkMemoryAllocator allocator;
@@ -328,8 +446,6 @@ public:
     DeviceHeapCapabilities capabilities;
 
 private:
-    bool bAllocatorAvailable = true;
-
     void LogDevice()
     {
         // Print the opening line once, and again when a fixture asks for a different feature set on the
@@ -342,18 +458,27 @@ private:
             bool bHeapEnabled = false;
             bool bMeshEnabled = false;
             bool bTaskEnabled = false;
+            bool bRayQueryEnabled = false;
+            bool bRayTracingPipelineEnabled = false;
+            bool bAccelerationStructureEnabled = false;
         };
         static LastDeviceLog lastLog;
         const bool bSameCapabilities = lastLog.bLogged && lastLog.deviceName == properties.deviceName &&
                                        lastLog.bHeapEnabled == device.IsDescriptorHeapEnabled() &&
                                        lastLog.bMeshEnabled == device.IsMeshShaderEnabled() &&
-                                       lastLog.bTaskEnabled == device.IsTaskShaderEnabled();
+                                       lastLog.bTaskEnabled == device.IsTaskShaderEnabled() &&
+                                       lastLog.bRayQueryEnabled == device.IsRayQueryEnabled() &&
+                                       lastLog.bRayTracingPipelineEnabled == device.IsRayTracingPipelineEnabled() &&
+                                       lastLog.bAccelerationStructureEnabled == device.IsAccelerationStructureEnabled();
         if (bSameCapabilities) return;
         lastLog = LastDeviceLog{.bLogged = true,
                                 .deviceName = properties.deviceName,
                                 .bHeapEnabled = device.IsDescriptorHeapEnabled(),
                                 .bMeshEnabled = device.IsMeshShaderEnabled(),
-                                .bTaskEnabled = device.IsTaskShaderEnabled()};
+                                .bTaskEnabled = device.IsTaskShaderEnabled(),
+                                .bRayQueryEnabled = device.IsRayQueryEnabled(),
+                                .bRayTracingPipelineEnabled = device.IsRayTracingPipelineEnabled(),
+                                .bAccelerationStructureEnabled = device.IsAccelerationStructureEnabled()};
         VkPhysicalDeviceDriverProperties driverProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         properties2.pNext = &driverProperties;
@@ -382,6 +507,8 @@ private:
         std::cerr << "; limits: maxStorageBufferRange=" << properties.limits.maxStorageBufferRange
                   << ", maxUniformBufferRange=" << properties.limits.maxUniformBufferRange
                   << ", maxPushDataSize=" << device.GetDescriptorHeapProperties().maxPushDataSize << std::endl;
+        std::cerr << "[heap test device] " << properties.deviceName << " feature tiers: " << FormatFeatureTiers(device)
+                  << std::endl;
     }
 };
 
@@ -420,10 +547,10 @@ public:
 /// rather than a claim about stderr, and it needs no engine header, no process-wide device and no `muyo`
 /// link.
 ///
-/// It deliberately does **not** construct a `VkMemoryAllocator`: in a ray-tracing build that class
-/// creates its SBT/BVH pools during initialization, and those pools name ray-tracing usage bits that
-/// require the device to have the extension enabled (#287). The cases that need neither the allocator nor
-/// ray tracing stay on the device alone.
+/// It deliberately does **not** construct a `VkMemoryAllocator`: these are device-capability cases that
+/// need no memory or graph, and keeping the allocator out keeps what they exercise to the device alone.
+/// (`VkMemoryAllocator` itself initializes on every device since #287, so this is a scope choice rather
+/// than a workaround; `ValidatedGraphDevice` carries the allocator.)
 class ValidatedDevice
 {
 public:
@@ -459,9 +586,10 @@ public:
 };
 
 /// A validated headless device plus the graph allocator, for a graph case that needs real memory and
-/// validation. `ValidatedDevice` carries no allocator because the ray-tracing allocator creates pools that
-/// need the ray-tracing extensions; this fixture enables them when the device supports them and leaves
-/// `bAllocatorReady` false when it does not, so a caller can skip rather than trip a validation error.
+/// validation. `ValidatedDevice` carries no allocator; this fixture does, and the allocator initializes on
+/// every device now (#287): its ray-tracing pools are created only for capabilities the device enabled. In
+/// an RT build this fixture requests the ray-tracing extensions when the device supports them, so the RT
+/// pools are exercised too. `bAllocatorReady` is kept for the existing callers and is always true.
 class ValidatedGraphDevice
 {
 public:
@@ -473,7 +601,6 @@ public:
         device.InitializeDebugMessenger();
         std::vector<const char*> extensions;
         std::vector<void*> featureChain;
-        bool bRayTracingAvailable = true;
 #ifdef FEATURE_RAY_TRACING
         VkPhysicalDeviceRayTracingPipelineFeaturesKHR rtPipelineFeatures{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
@@ -496,11 +623,11 @@ public:
                                { return std::strcmp(extension.extensionName, name) == 0; });
         };
 
-        bRayTracingAvailable = asFeatures.accelerationStructure == VK_TRUE &&
-                               rtPipelineFeatures.rayTracingPipeline == VK_TRUE &&
-                               supportsExtension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
-                               supportsExtension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
-                               supportsExtension(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+        const bool bRayTracingAvailable = asFeatures.accelerationStructure == VK_TRUE &&
+                                          rtPipelineFeatures.rayTracingPipeline == VK_TRUE &&
+                                          supportsExtension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
+                                          supportsExtension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+                                          supportsExtension(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
         if (bRayTracingAvailable)
         {
             extensions = {VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
@@ -518,10 +645,6 @@ public:
         device.CreateDevice(extensions, {}, nullptr, featureChain);
         device.CreateCommandPools();
         LogTestDevice(device);
-        if (!bRayTracingAvailable)
-        {
-            return;
-        }
         allocator.Initalize(&device);
         bAllocatorReady = true;
     }

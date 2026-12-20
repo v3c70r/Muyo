@@ -2,11 +2,15 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <iostream>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "Debug.h"
 #include "ResourceBarrier.h"
@@ -98,6 +102,58 @@ const char* FindUnsupportedDeviceExtension(const std::vector<const char*>& vRequ
         if (!HasDeviceExtension(vSupportedExtensions, sRequested)) return sRequested;
     }
     return nullptr;
+}
+
+const char* FeatureTierName(FeatureTier tier)
+{
+    switch (tier)
+    {
+        case FeatureTier::MeshShader:
+            return "meshShader";
+        case FeatureTier::TaskShader:
+            return "taskShader";
+        case FeatureTier::AccelerationStructure:
+            return "accelerationStructure";
+        case FeatureTier::RayQuery:
+            return "rayQuery";
+        case FeatureTier::RayTracingPipeline:
+            return "rayTracingPipeline";
+        case FeatureTier::StorageBuffer16BitAccess:
+            return "storageBuffer16BitAccess";
+        case FeatureTier::UniformAndStorageBuffer16BitAccess:
+            return "uniformAndStorageBuffer16BitAccess";
+        case FeatureTier::Float16Arithmetic:
+            return "shaderFloat16";
+        case FeatureTier::Int16:
+            return "shaderInt16";
+        case FeatureTier::Int8:
+            return "shaderInt8";
+        case FeatureTier::StorageBuffer8BitAccess:
+            return "storageBuffer8BitAccess";
+        case FeatureTier::UniformAndStorageBuffer8BitAccess:
+            return "uniformAndStorageBuffer8BitAccess";
+        case FeatureTier::IntegerDotProduct:
+            return "shaderIntegerDotProduct";
+        case FeatureTier::BufferInt64Atomics:
+            return "shaderBufferInt64Atomics";
+        case FeatureTier::SharedInt64Atomics:
+            return "shaderSharedInt64Atomics";
+        case FeatureTier::CooperativeMatrix:
+            return "cooperativeMatrix";
+        case FeatureTier::COUNT:
+            break;
+    }
+    return "(unknown feature tier)";
+}
+
+std::optional<FeatureTier> FindFeatureTier(const std::string& sFeatureName)
+{
+    for (uint8_t i = 0; i < static_cast<uint8_t>(FeatureTier::COUNT); ++i)
+    {
+        const FeatureTier tier = static_cast<FeatureTier>(i);
+        if (sFeatureName == FeatureTierName(tier)) return tier;
+    }
+    return std::nullopt;
 }
 
 void VkRenderDevice::Initialize(const std::vector<const char*>& vExtensionNames,
@@ -365,12 +421,283 @@ struct FeatureChainHeader
     VkStructureType sType;
     void* pNext;
 };
+
+/// One `VkBool32` field of a feature struct, named for diagnostics and addressed by byte offset.
+struct FeatureFieldRef
+{
+    const char* sName;
+    size_t nOffset;
+};
+
+/// A feature struct the device verifies but does not own.
+///
+/// The device owns the core 1.1/1.2/1.3 structs and the extension feature structs it appends, so it can
+/// copy and verify those itself. A struct a caller owns (custom border colour today) is verified field by
+/// field against a fresh physical-device query before it is chained. Structs this table does not name are
+/// passed through unchanged, as before; the table is the set of caller-owned feature structs the graph and
+/// descriptor heap rely on.
+struct VerifiedFeatureStruct
+{
+    VkStructureType sType;
+    const char* sName;
+    const char* sExtension;
+    size_t nSize;
+    const FeatureFieldRef* pFields;
+    size_t nFieldCount;
+};
+
+constexpr FeatureFieldRef kAccelerationStructureFeatureFields[] = {
+    {"accelerationStructure", offsetof(VkPhysicalDeviceAccelerationStructureFeaturesKHR, accelerationStructure)},
+    {"accelerationStructureCaptureReplay",
+     offsetof(VkPhysicalDeviceAccelerationStructureFeaturesKHR, accelerationStructureCaptureReplay)},
+    {"accelerationStructureIndirectBuild",
+     offsetof(VkPhysicalDeviceAccelerationStructureFeaturesKHR, accelerationStructureIndirectBuild)},
+    {"accelerationStructureHostCommands",
+     offsetof(VkPhysicalDeviceAccelerationStructureFeaturesKHR, accelerationStructureHostCommands)},
+    {"descriptorBindingAccelerationStructureUpdateAfterBind",
+     offsetof(VkPhysicalDeviceAccelerationStructureFeaturesKHR, descriptorBindingAccelerationStructureUpdateAfterBind)},
+};
+
+constexpr FeatureFieldRef kRayQueryFeatureFields[] = {
+    {"rayQuery", offsetof(VkPhysicalDeviceRayQueryFeaturesKHR, rayQuery)},
+};
+
+constexpr FeatureFieldRef kRayTracingPipelineFeatureFields[] = {
+    {"rayTracingPipeline", offsetof(VkPhysicalDeviceRayTracingPipelineFeaturesKHR, rayTracingPipeline)},
+    {"rayTracingPipelineShaderGroupHandleCaptureReplay",
+     offsetof(VkPhysicalDeviceRayTracingPipelineFeaturesKHR, rayTracingPipelineShaderGroupHandleCaptureReplay)},
+    {"rayTracingPipelineShaderGroupHandleCaptureReplayMixed",
+     offsetof(VkPhysicalDeviceRayTracingPipelineFeaturesKHR, rayTracingPipelineShaderGroupHandleCaptureReplayMixed)},
+    {"rayTracingPipelineTraceRaysIndirect",
+     offsetof(VkPhysicalDeviceRayTracingPipelineFeaturesKHR, rayTracingPipelineTraceRaysIndirect)},
+    {"rayTraversalPrimitiveCulling",
+     offsetof(VkPhysicalDeviceRayTracingPipelineFeaturesKHR, rayTraversalPrimitiveCulling)},
+};
+
+constexpr FeatureFieldRef kCustomBorderColorFeatureFields[] = {
+    {"customBorderColors", offsetof(VkPhysicalDeviceCustomBorderColorFeaturesEXT, customBorderColors)},
+    {"customBorderColorWithoutFormat",
+     offsetof(VkPhysicalDeviceCustomBorderColorFeaturesEXT, customBorderColorWithoutFormat)},
+};
+
+template <typename T, size_t N>
+constexpr size_t FeatureFieldCount(const T (&)[N])
+{
+    return N;
+}
+
+constexpr VerifiedFeatureStruct kVerifiedFeatureStructs[] = {
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+     "VkPhysicalDeviceAccelerationStructureFeaturesKHR", VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+     sizeof(VkPhysicalDeviceAccelerationStructureFeaturesKHR), kAccelerationStructureFeatureFields,
+     FeatureFieldCount(kAccelerationStructureFeatureFields)},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, "VkPhysicalDeviceRayQueryFeaturesKHR",
+     VK_KHR_RAY_QUERY_EXTENSION_NAME, sizeof(VkPhysicalDeviceRayQueryFeaturesKHR), kRayQueryFeatureFields,
+     FeatureFieldCount(kRayQueryFeatureFields)},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR,
+     "VkPhysicalDeviceRayTracingPipelineFeaturesKHR", VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME,
+     sizeof(VkPhysicalDeviceRayTracingPipelineFeaturesKHR), kRayTracingPipelineFeatureFields,
+     FeatureFieldCount(kRayTracingPipelineFeatureFields)},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, "VkPhysicalDeviceCustomBorderColorFeaturesEXT",
+     VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME, sizeof(VkPhysicalDeviceCustomBorderColorFeaturesEXT),
+     kCustomBorderColorFeatureFields, FeatureFieldCount(kCustomBorderColorFeatureFields)},
+};
+
+/// @param sType A feature-struct `sType`.
+/// @return Its verified-struct description, or nullptr for a struct this table does not name.
+const VerifiedFeatureStruct* FindVerifiedFeatureSpec(VkStructureType sType)
+{
+    for (const VerifiedFeatureStruct& spec : kVerifiedFeatureStructs)
+    {
+        if (spec.sType == sType) return &spec;
+    }
+    return nullptr;
+}
+
+/// @param sType A feature-struct `sType`.
+/// @return The name of a feature struct the device itself owns, or nullptr for any other `sType`.
+///
+/// Includes the promoted 1.1/1.2/1.3 structs and the standalone structs whose fields they carry: chaining
+/// one of those beside the device's promoted struct is invalid usage (VUIDs `pNext-02829`, `pNext-02830`
+/// and `pNext-06532`), so a caller gets a named rejection here instead of a validation-layer abort later.
+const char* DeviceOwnedFeatureStructName(VkStructureType sType)
+{
+    switch (sType)
+    {
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2:
+            return "VkPhysicalDeviceFeatures2";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES:
+            return "VkPhysicalDeviceVulkan11Features";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES:
+            return "VkPhysicalDeviceVulkan12Features";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES:
+            return "VkPhysicalDeviceVulkan13Features";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES:
+            return "VkPhysicalDevice16BitStorageFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES:
+            return "VkPhysicalDeviceMultiviewFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES:
+            return "VkPhysicalDeviceVariablePointersFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES:
+            return "VkPhysicalDeviceProtectedMemoryFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES:
+            return "VkPhysicalDeviceSamplerYcbcrConversionFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES:
+            return "VkPhysicalDeviceShaderDrawParametersFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES:
+            return "VkPhysicalDevice8BitStorageFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES:
+            return "VkPhysicalDeviceShaderAtomicInt64Features";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES:
+            return "VkPhysicalDeviceShaderFloat16Int8Features";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES:
+            return "VkPhysicalDeviceDescriptorIndexingFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES:
+            return "VkPhysicalDeviceScalarBlockLayoutFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES:
+            return "VkPhysicalDeviceImagelessFramebufferFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES:
+            return "VkPhysicalDeviceUniformBufferStandardLayoutFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES:
+            return "VkPhysicalDeviceVulkanMemoryModelFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES:
+            return "VkPhysicalDeviceTimelineSemaphoreFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES:
+            return "VkPhysicalDeviceBufferDeviceAddressFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES:
+            return "VkPhysicalDeviceShaderIntegerDotProductFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES:
+            return "VkPhysicalDeviceMaintenance4Features";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES:
+            return "VkPhysicalDeviceSynchronization2Features";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES:
+            return "VkPhysicalDeviceDynamicRenderingFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_FEATURES:
+            return "VkPhysicalDeviceInlineUniformBlockFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES:
+            return "VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_TERMINATE_INVOCATION_FEATURES:
+            return "VkPhysicalDeviceShaderTerminateInvocationFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIVATE_DATA_FEATURES:
+            return "VkPhysicalDevicePrivateDataFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXTURE_COMPRESSION_ASTC_HDR_FEATURES:
+            return "VkPhysicalDeviceTextureCompressionASTC_HDRFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES:
+            return "VkPhysicalDevicePipelineCreationCacheControlFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES:
+            return "VkPhysicalDeviceSubgroupSizeControlFeatures";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR:
+            return "VkPhysicalDeviceCooperativeMatrixFeaturesKHR";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT:
+            return "VkPhysicalDeviceDescriptorHeapFeaturesEXT";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_UNTYPED_POINTERS_FEATURES_KHR:
+            return "VkPhysicalDeviceShaderUntypedPointersFeaturesKHR";
+        default:
+            return nullptr;
+    }
+}
+
+/// @param sType A feature-struct `sType`.
+/// @return The struct's name for diagnostics; a readable fallback when it is not a known type.
+std::string FeatureStructLabel(VkStructureType sType)
+{
+    if (const char* sOwned = DeviceOwnedFeatureStructName(sType)) return sOwned;
+    switch (sType)
+    {
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT:
+            return "VkPhysicalDeviceMeshShaderFeaturesEXT";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR:
+            return "VkPhysicalDeviceAccelerationStructureFeaturesKHR";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR:
+            return "VkPhysicalDeviceRayQueryFeaturesKHR";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR:
+            return "VkPhysicalDeviceRayTracingPipelineFeaturesKHR";
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT:
+            return "VkPhysicalDeviceCustomBorderColorFeaturesEXT";
+        default:
+            return "feature struct with sType " + std::to_string(static_cast<int32_t>(sType));
+    }
+}
+
+/// Queries the physical device for `spec` and rejects every requested `VK_TRUE` field it does not report.
+///
+/// @param physicalDevice Physical device to query.
+/// @param sDeviceName    Device name for the error message.
+/// @param spec           The feature struct's description, including its complete field list.
+/// @param pRequested     The caller's struct, read only.
+/// @throws std::runtime_error if any field the caller set to `VK_TRUE` is reported `VK_FALSE`. The message
+///         names the struct, field and device, so a caller learns what to clear rather than receiving a
+///         bare `VkResult` from `vkCreateDevice`.
+void VerifyRequestedFeatureFields(VkPhysicalDevice physicalDevice, const std::string& sDeviceName,
+                                  const VerifiedFeatureStruct& spec, const void* pRequested)
+{
+    // A supported copy in 8-byte aligned storage: the struct's first two members are sType and pNext,
+    // followed by VkBool32 fields, and the field offsets below address the rest. Allocating in 64-bit
+    // words keeps a VkPhysicalDeviceFeatures2 pNext pointer aligned.
+    const size_t nStorageWords = (spec.nSize + sizeof(uint64_t) - 1) / sizeof(uint64_t);
+    std::vector<uint64_t> supportedStorage(nStorageWords, 0);
+    auto* pSupportedHeader = reinterpret_cast<FeatureChainHeader*>(supportedStorage.data());
+    pSupportedHeader->sType = spec.sType;
+    pSupportedHeader->pNext = nullptr;
+    VkPhysicalDeviceFeatures2 query = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    query.pNext = supportedStorage.data();
+    vkGetPhysicalDeviceFeatures2(physicalDevice, &query);
+
+    const auto* pRequestedBytes = static_cast<const uint8_t*>(pRequested);
+    const auto* pSupportedBytes = reinterpret_cast<const uint8_t*>(supportedStorage.data());
+    for (size_t i = 0; i < spec.nFieldCount; ++i)
+    {
+        const FeatureFieldRef& field = spec.pFields[i];
+        VkBool32 requested = VK_FALSE;
+        VkBool32 supported = VK_FALSE;
+        std::memcpy(&requested, pRequestedBytes + field.nOffset, sizeof(VkBool32));
+        std::memcpy(&supported, pSupportedBytes + field.nOffset, sizeof(VkBool32));
+        if (requested == VK_TRUE && supported != VK_TRUE)
+        {
+            throw std::runtime_error("Device '" + sDeviceName + "' does not report " + spec.sName + "::" + field.sName +
+                                     ", which was requested in features; clear it or use a device that reports it.");
+        }
+    }
+}
 }  // namespace
+
+bool VkRenderDevice::IsRayTracingSupported() const { return IsRayTracingPipelineSupported(); }
+
+FeatureTierStatus VkRenderDevice::GetFeatureTierStatus(FeatureTier tier) const
+{
+    const size_t index = static_cast<size_t>(tier);
+    if (index >= m_featureTiers.size()) return FeatureTierStatus{};
+    return m_featureTiers[index];
+}
+
+bool VkRenderDevice::IsRayQuerySupported() const { return GetFeatureTierStatus(FeatureTier::RayQuery).bSupported; }
+
+bool VkRenderDevice::IsRayQueryEnabled() const { return GetFeatureTierStatus(FeatureTier::RayQuery).bEnabled; }
+
+bool VkRenderDevice::IsRayTracingPipelineSupported() const
+{
+    return GetFeatureTierStatus(FeatureTier::RayTracingPipeline).bSupported;
+}
+
+bool VkRenderDevice::IsRayTracingPipelineEnabled() const
+{
+    return GetFeatureTierStatus(FeatureTier::RayTracingPipeline).bEnabled;
+}
+
+bool VkRenderDevice::IsAccelerationStructureSupported() const
+{
+    return GetFeatureTierStatus(FeatureTier::AccelerationStructure).bSupported;
+}
+
+bool VkRenderDevice::IsAccelerationStructureEnabled() const
+{
+    return GetFeatureTierStatus(FeatureTier::AccelerationStructure).bEnabled;
+}
 
 void VkRenderDevice::RecordEnabledStages(const void* pFeatureChain)
 {
     // Everything the engine always requests is legal; the feature-gated bits are removed here and added back
-    // below only when the caller's own chain enables the feature.
+    // below only when the assembled chain (device-owned and verified caller structs) enables the feature.
     VkPipelineStageFlags2 stages = ~static_cast<VkPipelineStageFlags2>(0);
     stages &= ~static_cast<VkPipelineStageFlags2>(
         VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT | VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT |
@@ -450,6 +777,12 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     m_pfnGetCalibratedTimestamps = nullptr;
     m_calibrationHostDomain = VK_TIME_DOMAIN_MAX_ENUM_KHR;
     m_bCalibrationHostDomainValid = false;
+    m_featureTiers = {};
+    m_vCooperativeMatrixProperties.clear();
+    m_accelerationStructureFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    m_rayQueryFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    m_rayTracingPipelineFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
+    m_meshShaderFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
 
     // Find supported queue
     uint32_t queueFamilyCount = 0;
@@ -520,45 +853,80 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     features11.pNext = &features12;
     features12.pNext = &features13;
 
-    // The device owns the mesh-shader feature struct when VK_EXT_mesh_shader is requested, so a
-    // caller-supplied one is read for its taskShader request and replaced rather than chained (a
-    // duplicate sType would be invalid usage). Remove it before linking the rest of the caller's chain.
+    // Scan the caller's feature list before touching the chain. Every struct in it is input, so a null
+    // entry, a repeated sType or a struct the device owns is a caller error reported by name here rather
+    // than a duplicate sType that only the validation layer could explain. The ray-query, ray-tracing
+    // pipeline, acceleration-structure and mesh structs are *requests*: the device reads them, verifies
+    // every field it sets and owns the struct it appends in their place. A struct the device does not name
+    // is passed through as before.
     const VkPhysicalDeviceMeshShaderFeaturesEXT* pCallerMeshFeatures = nullptr;
+    const VkPhysicalDeviceAccelerationStructureFeaturesKHR* pCallerAccelerationStructureFeatures = nullptr;
+    const VkPhysicalDeviceRayQueryFeaturesKHR* pCallerRayQueryFeatures = nullptr;
+    const VkPhysicalDeviceRayTracingPipelineFeaturesKHR* pCallerRayTracingPipelineFeatures = nullptr;
     std::vector<void*> callerFeatures;
     callerFeatures.reserve(vpFeatures.size());
+    std::set<VkStructureType> seenCallerFeatureTypes;
     for (void* pFeature : vpFeatures)
     {
-        auto* header = reinterpret_cast<ExtensionHeader*>(pFeature);
-        if (header->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT)
+        if (pFeature == nullptr)
         {
-            if (pCallerMeshFeatures != nullptr)
-            {
-                throw std::runtime_error(
-                    "VkRenderDevice::CreateDevice: vpFeatures contains more than one "
-                    "VkPhysicalDeviceMeshShaderFeaturesEXT; pass at most one mesh feature struct.");
-            }
-            pCallerMeshFeatures = reinterpret_cast<const VkPhysicalDeviceMeshShaderFeaturesEXT*>(pFeature);
-            continue;
+            throw std::runtime_error(
+                "VkRenderDevice::CreateDevice: vpFeatures contains a null feature struct pointer.");
         }
-        callerFeatures.push_back(pFeature);
+        auto* pHeader = reinterpret_cast<FeatureChainHeader*>(pFeature);
+        if (pHeader->sType == 0)
+        {
+            throw std::runtime_error(
+                "VkRenderDevice::CreateDevice: vpFeatures contains a feature struct with sType 0; set its sType.");
+        }
+        if (!seenCallerFeatureTypes.insert(pHeader->sType).second)
+        {
+            throw std::runtime_error("VkRenderDevice::CreateDevice: vpFeatures contains more than one " +
+                                     FeatureStructLabel(pHeader->sType) +
+                                     "; pass at most one feature struct of each sType.");
+        }
+        if (pHeader->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT ||
+            pHeader->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_UNTYPED_POINTERS_FEATURES_KHR)
+        {
+            throw std::runtime_error(
+                "VkRenderDevice::CreateDevice owns the descriptor-heap feature structs; do not pass "
+                "VkPhysicalDeviceDescriptorHeapFeaturesEXT or VkPhysicalDeviceShaderUntypedPointersFeaturesKHR "
+                "through vpFeatures");
+        }
+        if (const char* sOwned = DeviceOwnedFeatureStructName(pHeader->sType))
+        {
+            throw std::runtime_error(std::string("VkRenderDevice::CreateDevice owns ") + sOwned +
+                                     "; do not pass it through vpFeatures.");
+        }
+        switch (pHeader->sType)
+        {
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT:
+                pCallerMeshFeatures = reinterpret_cast<const VkPhysicalDeviceMeshShaderFeaturesEXT*>(pFeature);
+                break;
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR:
+                pCallerAccelerationStructureFeatures =
+                    reinterpret_cast<const VkPhysicalDeviceAccelerationStructureFeaturesKHR*>(pFeature);
+                break;
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR:
+                pCallerRayQueryFeatures = reinterpret_cast<const VkPhysicalDeviceRayQueryFeaturesKHR*>(pFeature);
+                break;
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR:
+                pCallerRayTracingPipelineFeatures =
+                    reinterpret_cast<const VkPhysicalDeviceRayTracingPipelineFeaturesKHR*>(pFeature);
+                break;
+            default:
+                callerFeatures.push_back(pFeature);
+                break;
+        }
     }
-    if (!callerFeatures.empty())
-    {
-        // build up chain of all used extension features
-        for (size_t i = 0; i < callerFeatures.size(); i++)
-        {
-            auto* header = reinterpret_cast<ExtensionHeader*>(callerFeatures[i]);
-            header->pNext = i < callerFeatures.size() - 1 ? callerFeatures[i + 1] : nullptr;
-        }
 
-        //// append to the end of current feature2 struct
-        ExtensionHeader* lastCoreFeature = (ExtensionHeader*)&features2;
-        while (lastCoreFeature->pNext != nullptr)
-        {
-            lastCoreFeature = (ExtensionHeader*)lastCoreFeature->pNext;
-        }
-        lastCoreFeature->pNext = callerFeatures[0];
-    }
+    // Append a device-owned feature struct to the end of the create-info chain.
+    const auto appendFeatureStruct = [&features2](void* pFeature)
+    {
+        auto* pLast = reinterpret_cast<FeatureChainHeader*>(&features2);
+        while (pLast->pNext != nullptr) pLast = reinterpret_cast<FeatureChainHeader*>(pLast->pNext);
+        pLast->pNext = pFeature;
+    };
 
     // Requested device extensions. These used to be enabled blindly, so a name the device does not report
     // reached vkCreateDevice and came back as VK_ERROR_EXTENSION_NOT_PRESENT - a bare result naming neither
@@ -593,6 +961,10 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     const bool bDescriptorHeapRequested = isRequested(VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME);
     const bool bUntypedPointersRequested = isRequested(VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME);
     const bool bMeshShaderRequested = isRequested(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+    const bool bAccelerationStructureRequested = isRequested(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+    const bool bDeferredHostOperationsRequested = isRequested(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    const bool bRayQueryRequested = isRequested(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+    const bool bRayTracingPipelineRequested = isRequested(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
 
     // Query support whether or not the caller asked, so the test/device line can state an unsupported row
     // rather than omit it (docs/DescriptorHeap-Bindless-Design.md §3). The extension and the feature are
@@ -629,19 +1001,112 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     // expose VK_EXT_mesh_shader without reporting meshShader, and taskShader is a separate feature.
     const bool bMeshExtensionSupported =
         HasDeviceExtension(vSupportedDeviceExtensions, VK_EXT_MESH_SHADER_EXTENSION_NAME);
+    bool bMeshShaderSupported = false;
+    bool bTaskShaderSupported = false;
     if (bMeshExtensionSupported)
     {
         VkPhysicalDeviceMeshShaderFeaturesEXT supportedMesh{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
         VkPhysicalDeviceFeatures2 meshQuery{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
         meshQuery.pNext = &supportedMesh;
         vkGetPhysicalDeviceFeatures2(m_physicalDevice, &meshQuery);
-        m_bMeshShaderSupported = supportedMesh.meshShader == VK_TRUE;
-        m_bTaskShaderSupported = supportedMesh.taskShader == VK_TRUE;
+        bMeshShaderSupported = supportedMesh.meshShader == VK_TRUE;
+        bTaskShaderSupported = supportedMesh.taskShader == VK_TRUE;
 
         VkPhysicalDeviceProperties2 meshProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         meshProperties.pNext = &m_meshShaderProperties;
         vkGetPhysicalDeviceProperties2(m_physicalDevice, &meshProperties);
     }
+    m_featureTiers[static_cast<size_t>(FeatureTier::MeshShader)].bSupported = bMeshShaderSupported;
+    m_featureTiers[static_cast<size_t>(FeatureTier::TaskShader)].bSupported = bTaskShaderSupported;
+
+    // Ray query, the ray-tracing pipeline and acceleration structures are three separate tiers, each with
+    // its own extension and feature, and each queried whether or not the caller requests it. The
+    // acceleration-structure extension depends on deferred host operations; ray query and the RT pipeline
+    // depend on acceleration structures. A tier whose dependency is absent is unsupported, so a consumer
+    // never requests an extension chain that cannot work.
+    const bool bAccelerationStructureExtension =
+        HasDeviceExtension(vSupportedDeviceExtensions, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+    const bool bDeferredHostOperationsExtension =
+        HasDeviceExtension(vSupportedDeviceExtensions, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    const bool bRayQueryExtension = HasDeviceExtension(vSupportedDeviceExtensions, VK_KHR_RAY_QUERY_EXTENSION_NAME);
+    const bool bRayTracingPipelineExtension =
+        HasDeviceExtension(vSupportedDeviceExtensions, VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR supportedAccelerationStructure{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    VkPhysicalDeviceRayQueryFeaturesKHR supportedRayQuery{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    VkPhysicalDeviceRayTracingPipelineFeaturesKHR supportedRayTracingPipeline{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
+    {
+        VkPhysicalDeviceFeatures2 rtQuery{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        if (bAccelerationStructureExtension)
+        {
+            supportedAccelerationStructure.pNext = rtQuery.pNext;
+            rtQuery.pNext = &supportedAccelerationStructure;
+        }
+        if (bRayQueryExtension)
+        {
+            supportedRayQuery.pNext = rtQuery.pNext;
+            rtQuery.pNext = &supportedRayQuery;
+        }
+        if (bRayTracingPipelineExtension)
+        {
+            supportedRayTracingPipeline.pNext = rtQuery.pNext;
+            rtQuery.pNext = &supportedRayTracingPipeline;
+        }
+        if (rtQuery.pNext != nullptr) vkGetPhysicalDeviceFeatures2(m_physicalDevice, &rtQuery);
+    }
+    const bool bAccelerationStructureSupported = bAccelerationStructureExtension && bDeferredHostOperationsExtension &&
+                                                 supportedAccelerationStructure.accelerationStructure == VK_TRUE;
+    const bool bRayQuerySupported =
+        bRayQueryExtension && bAccelerationStructureSupported && supportedRayQuery.rayQuery == VK_TRUE;
+    const bool bRayTracingPipelineSupported = bRayTracingPipelineExtension && bAccelerationStructureSupported &&
+                                              supportedRayTracingPipeline.rayTracingPipeline == VK_TRUE;
+    m_featureTiers[static_cast<size_t>(FeatureTier::AccelerationStructure)].bSupported =
+        bAccelerationStructureSupported;
+    m_featureTiers[static_cast<size_t>(FeatureTier::RayQuery)].bSupported = bRayQuerySupported;
+    m_featureTiers[static_cast<size_t>(FeatureTier::RayTracingPipeline)].bSupported = bRayTracingPipelineSupported;
+
+    // Optional arithmetic and atomic tiers. These are enabled where the device reports them (they are
+    // independent optional features, not a requested extension), so the tier report says both what the
+    // physical device can do and what this logical device enabled. 16-bit storage and F16 arithmetic are
+    // also required by the floor below; querying them here lets the tier report state them uniformly.
+    VkPhysicalDeviceVulkan13Features supportedArithmetic13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    VkPhysicalDeviceVulkan12Features supportedArithmetic12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDeviceVulkan11Features supportedArithmetic11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+    VkPhysicalDeviceFeatures2 supportedArithmetic{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    supportedArithmetic.pNext = &supportedArithmetic11;
+    supportedArithmetic11.pNext = &supportedArithmetic12;
+    supportedArithmetic12.pNext = &supportedArithmetic13;
+    vkGetPhysicalDeviceFeatures2(m_physicalDevice, &supportedArithmetic);
+
+    features2.features.shaderInt16 = supportedArithmetic.features.shaderInt16;
+    features12.shaderInt8 = supportedArithmetic12.shaderInt8;
+    features12.storageBuffer8BitAccess = supportedArithmetic12.storageBuffer8BitAccess;
+    features12.uniformAndStorageBuffer8BitAccess = supportedArithmetic12.uniformAndStorageBuffer8BitAccess;
+    features12.shaderBufferInt64Atomics = supportedArithmetic12.shaderBufferInt64Atomics;
+    features12.shaderSharedInt64Atomics = supportedArithmetic12.shaderSharedInt64Atomics;
+    features13.shaderIntegerDotProduct = supportedArithmetic13.shaderIntegerDotProduct;
+
+    const auto setTierFromSupport = [this](FeatureTier tier, bool bSupported)
+    {
+        FeatureTierStatus& status = m_featureTiers[static_cast<size_t>(tier)];
+        status.bSupported = bSupported;
+        status.bEnabled = bSupported;
+    };
+    setTierFromSupport(FeatureTier::StorageBuffer16BitAccess,
+                       supportedArithmetic11.storageBuffer16BitAccess == VK_TRUE);
+    setTierFromSupport(FeatureTier::UniformAndStorageBuffer16BitAccess,
+                       supportedArithmetic11.uniformAndStorageBuffer16BitAccess == VK_TRUE);
+    setTierFromSupport(FeatureTier::Float16Arithmetic, supportedArithmetic12.shaderFloat16 == VK_TRUE);
+    setTierFromSupport(FeatureTier::Int16, supportedArithmetic.features.shaderInt16 == VK_TRUE);
+    setTierFromSupport(FeatureTier::Int8, supportedArithmetic12.shaderInt8 == VK_TRUE);
+    setTierFromSupport(FeatureTier::StorageBuffer8BitAccess, supportedArithmetic12.storageBuffer8BitAccess == VK_TRUE);
+    setTierFromSupport(FeatureTier::UniformAndStorageBuffer8BitAccess,
+                       supportedArithmetic12.uniformAndStorageBuffer8BitAccess == VK_TRUE);
+    setTierFromSupport(FeatureTier::IntegerDotProduct, supportedArithmetic13.shaderIntegerDotProduct == VK_TRUE);
+    setTierFromSupport(FeatureTier::BufferInt64Atomics, supportedArithmetic12.shaderBufferInt64Atomics == VK_TRUE);
+    setTierFromSupport(FeatureTier::SharedInt64Atomics, supportedArithmetic12.shaderSharedInt64Atomics == VK_TRUE);
 
     // The mesh feature struct is device-owned: it is appended only when VK_EXT_mesh_shader is requested.
     // A caller-supplied struct is a capability request, not a chain entry - it is read here and replaced by
@@ -668,6 +1133,130 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     }
     const bool bTaskShaderRequested = pCallerMeshFeatures != nullptr && pCallerMeshFeatures->taskShader == VK_TRUE;
 
+    // The extension dependencies are part of the request: ray query and the ray-tracing pipeline need
+    // acceleration structures, which in turn need deferred host operations. Refuse a chain missing one
+    // by naming both the requested extension and its missing dependency, rather than enabling an
+    // extension the device cannot use.
+    if (bAccelerationStructureRequested && !bDeferredHostOperationsRequested)
+    {
+        throw std::runtime_error(std::string("Device '") + deviceProperties.deviceName +
+                                 "': " + VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME + " requires " +
+                                 VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME +
+                                 " to be requested as well; request both extensions.");
+    }
+    if (bRayQueryRequested || bRayTracingPipelineRequested)
+    {
+        if (!bAccelerationStructureRequested)
+        {
+            throw std::runtime_error(
+                std::string("Device '") + deviceProperties.deviceName + "': " +
+                (bRayQueryRequested ? VK_KHR_RAY_QUERY_EXTENSION_NAME : VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME) +
+                " requires " + VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME +
+                " to be requested as well; request both extensions.");
+        }
+        if (!bDeferredHostOperationsRequested)
+        {
+            throw std::runtime_error(
+                std::string("Device '") + deviceProperties.deviceName + "': " +
+                (bRayQueryRequested ? VK_KHR_RAY_QUERY_EXTENSION_NAME : VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME) +
+                " requires " + VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME +
+                " to be requested as well; request both extensions.");
+        }
+    }
+
+    // A caller feature struct for one of the ray-tracing extension tiers is a request, like the mesh
+    // struct: it needs its extension, its fields are verified against the physical device, and the device
+    // owns the struct it appends. Supplying it without the extension cannot enable anything and is
+    // reported by name.
+    if (pCallerAccelerationStructureFeatures != nullptr && !bAccelerationStructureRequested)
+    {
+        throw std::runtime_error(
+            std::string("Device '") + deviceProperties.deviceName +
+            "': a VkPhysicalDeviceAccelerationStructureFeaturesKHR was supplied in features, but " +
+            VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME +
+            " was not requested; request the extension to enable acceleration structures.");
+    }
+    if (pCallerRayQueryFeatures != nullptr && !bRayQueryRequested)
+    {
+        throw std::runtime_error(std::string("Device '") + deviceProperties.deviceName +
+                                 "': a VkPhysicalDeviceRayQueryFeaturesKHR was supplied in features, but " +
+                                 VK_KHR_RAY_QUERY_EXTENSION_NAME +
+                                 " was not requested; request the extension to enable ray queries.");
+    }
+    if (pCallerRayTracingPipelineFeatures != nullptr && !bRayTracingPipelineRequested)
+    {
+        throw std::runtime_error(std::string("Device '") + deviceProperties.deviceName +
+                                 "': a VkPhysicalDeviceRayTracingPipelineFeaturesKHR was supplied in features, but " +
+                                 VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME +
+                                 " was not requested; request the extension to enable the ray-tracing pipeline.");
+    }
+
+    if (bAccelerationStructureRequested)
+    {
+        if (!bAccelerationStructureSupported)
+        {
+            throw std::runtime_error(std::string("Device '") + deviceProperties.deviceName + "' exposes " +
+                                     VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME +
+                                     " but reports accelerationStructure = VK_FALSE, so it cannot be enabled");
+        }
+        if (pCallerAccelerationStructureFeatures != nullptr)
+        {
+            VerifyRequestedFeatureFields(
+                m_physicalDevice, deviceProperties.deviceName,
+                *FindVerifiedFeatureSpec(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR),
+                pCallerAccelerationStructureFeatures);
+            m_accelerationStructureFeatures = *pCallerAccelerationStructureFeatures;
+        }
+        m_accelerationStructureFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+        m_accelerationStructureFeatures.pNext = nullptr;
+        m_accelerationStructureFeatures.accelerationStructure = VK_TRUE;
+        m_featureTiers[static_cast<size_t>(FeatureTier::AccelerationStructure)].bEnabled = true;
+        appendFeatureStruct(&m_accelerationStructureFeatures);
+    }
+
+    if (bRayQueryRequested)
+    {
+        if (!bRayQuerySupported)
+        {
+            throw std::runtime_error(std::string("Device '") + deviceProperties.deviceName + "' exposes " +
+                                     VK_KHR_RAY_QUERY_EXTENSION_NAME +
+                                     " but reports rayQuery = VK_FALSE, so it cannot be enabled");
+        }
+        if (pCallerRayQueryFeatures != nullptr)
+        {
+            VerifyRequestedFeatureFields(
+                m_physicalDevice, deviceProperties.deviceName,
+                *FindVerifiedFeatureSpec(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR),
+                pCallerRayQueryFeatures);
+        }
+        m_rayQueryFeatures.rayQuery = VK_TRUE;
+        m_featureTiers[static_cast<size_t>(FeatureTier::RayQuery)].bEnabled = true;
+        appendFeatureStruct(&m_rayQueryFeatures);
+    }
+
+    if (bRayTracingPipelineRequested)
+    {
+        if (!bRayTracingPipelineSupported)
+        {
+            throw std::runtime_error(std::string("Device '") + deviceProperties.deviceName + "' exposes " +
+                                     VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME +
+                                     " but reports rayTracingPipeline = VK_FALSE, so it cannot be enabled");
+        }
+        if (pCallerRayTracingPipelineFeatures != nullptr)
+        {
+            VerifyRequestedFeatureFields(
+                m_physicalDevice, deviceProperties.deviceName,
+                *FindVerifiedFeatureSpec(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR),
+                pCallerRayTracingPipelineFeatures);
+            m_rayTracingPipelineFeatures = *pCallerRayTracingPipelineFeatures;
+        }
+        m_rayTracingPipelineFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
+        m_rayTracingPipelineFeatures.pNext = nullptr;
+        m_rayTracingPipelineFeatures.rayTracingPipeline = VK_TRUE;
+        m_featureTiers[static_cast<size_t>(FeatureTier::RayTracingPipeline)].bEnabled = true;
+        appendFeatureStruct(&m_rayTracingPipelineFeatures);
+    }
+
     // The heap path needs both: the heap capability and the SPIR-V untyped-pointer capability Slang emits
     // for a function-local `.Handle()`. Requesting one without the other is a caller error rather than a
     // half-enabled path.
@@ -678,23 +1267,6 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
                                  VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME +
                                  " must be requested together; the heap path needs both features");
     }
-    // CreateDevice owns these two feature structs: they are members so they outlive vkCreateDevice, and
-    // they are appended below. A caller that also passes one through vpFeatures would put a duplicate
-    // sType in the pNext chain, which is invalid usage. Refuse it by name rather than relying on the
-    // validation layer to explain a duplicate later.
-    for (const auto* pHeader = reinterpret_cast<const FeatureChainHeader*>(&features2); pHeader != nullptr;
-         pHeader = static_cast<const FeatureChainHeader*>(pHeader->pNext))
-    {
-        if (pHeader->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT ||
-            pHeader->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_UNTYPED_POINTERS_FEATURES_KHR)
-        {
-            throw std::runtime_error(
-                "VkRenderDevice::CreateDevice owns the descriptor-heap feature structs; do not pass "
-                "VkPhysicalDeviceDescriptorHeapFeaturesEXT or VkPhysicalDeviceShaderUntypedPointersFeaturesKHR "
-                "through vpFeatures");
-        }
-    }
-
     // The Vulkan 1.2 array-indexing features the heap path admits. Sampled-image array indexing is already
     // always enabled and required above; the rest are enabled here when the heap is requested and the
     // device reports them (#336). The names stay in this table so the capability line and the verification
@@ -793,22 +1365,26 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
                      { return sName != nullptr && strcmp(sName, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) == 0; }) !=
         vDeviceExtensions.end();
 
-    if (HasDeviceExtension(vSupportedDeviceExtensions, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME))
+    const bool bCooperativeMatrixExtension =
+        HasDeviceExtension(vSupportedDeviceExtensions, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+    bool bCooperativeMatrixSupported = false;
+    if (bCooperativeMatrixExtension)
     {
         VkPhysicalDeviceCooperativeMatrixFeaturesKHR supportedCooperativeMatrix{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
         VkPhysicalDeviceFeatures2 cooperativeMatrixQuery{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
         cooperativeMatrixQuery.pNext = &supportedCooperativeMatrix;
         vkGetPhysicalDeviceFeatures2(m_physicalDevice, &cooperativeMatrixQuery);
-        m_bCooperativeMatrixSupported = supportedCooperativeMatrix.cooperativeMatrix == VK_TRUE;
+        bCooperativeMatrixSupported = supportedCooperativeMatrix.cooperativeMatrix == VK_TRUE;
     }
+    m_featureTiers[static_cast<size_t>(FeatureTier::CooperativeMatrix)].bSupported = bCooperativeMatrixSupported;
 
     if (bCooperativeMatrixRequested)
     {
         // Reaching here means the extension is present, because the check above throws otherwise. The
         // feature is what gates it, and a caller that asked has to hear about a feature that is false here
         // rather than discover it at the first dispatch - the extension case is loud, so this one is too.
-        if (!m_bCooperativeMatrixSupported)
+        if (!bCooperativeMatrixSupported)
         {
             throw std::runtime_error(std::string("Device '") + deviceProperties.deviceName + "' exposes " +
                                      VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME +
@@ -820,9 +1396,8 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         m_cooperativeMatrixFeatures.cooperativeMatrix = VK_TRUE;
         m_cooperativeMatrixFeatures.cooperativeMatrixRobustBufferAccess = VK_FALSE;
         m_cooperativeMatrixFeatures.pNext = nullptr;
-        ExtensionHeader* pLastFeature = reinterpret_cast<ExtensionHeader*>(&features2);
-        while (pLastFeature->pNext != nullptr) pLastFeature = reinterpret_cast<ExtensionHeader*>(pLastFeature->pNext);
-        pLastFeature->pNext = &m_cooperativeMatrixFeatures;
+        appendFeatureStruct(&m_cooperativeMatrixFeatures);
+        m_featureTiers[static_cast<size_t>(FeatureTier::CooperativeMatrix)].bEnabled = true;
 
         // Property sets are fetched *only* here, for a caller that asked for the extension, and deliberately
         // not as part of the always-on support query. Enumerating them can dereference a NULL dispatch entry
@@ -852,13 +1427,13 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
 
     if (bMeshShaderRequested)
     {
-        if (!m_bMeshShaderSupported)
+        if (!bMeshShaderSupported)
         {
             throw std::runtime_error(std::string("Device '") + deviceProperties.deviceName + "' exposes " +
                                      VK_EXT_MESH_SHADER_EXTENSION_NAME +
                                      " but reports meshShader = VK_FALSE, so it cannot be enabled");
         }
-        if (bTaskShaderRequested && !m_bTaskShaderSupported)
+        if (bTaskShaderRequested && !bTaskShaderSupported)
         {
             throw std::runtime_error(std::string("Device '") + deviceProperties.deviceName + "' exposes " +
                                      VK_EXT_MESH_SHADER_EXTENSION_NAME +
@@ -872,17 +1447,45 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         m_meshShaderFeatures.primitiveFragmentShadingRateMeshShader = VK_FALSE;
         m_meshShaderFeatures.meshShaderQueries = VK_FALSE;
         m_meshShaderFeatures.pNext = nullptr;
-        ExtensionHeader* pLastFeature = reinterpret_cast<ExtensionHeader*>(&features2);
-        while (pLastFeature->pNext != nullptr) pLastFeature = reinterpret_cast<ExtensionHeader*>(pLastFeature->pNext);
-        pLastFeature->pNext = &m_meshShaderFeatures;
-        m_bMeshShaderEnabled = true;
-        m_bTaskShaderEnabled = bTaskShaderRequested;
+        appendFeatureStruct(&m_meshShaderFeatures);
+        m_featureTiers[static_cast<size_t>(FeatureTier::MeshShader)].bEnabled = true;
+        m_featureTiers[static_cast<size_t>(FeatureTier::TaskShader)].bEnabled = bTaskShaderRequested;
+    }
+
+    // Verify caller-owned feature structs the device chains unchanged against a fresh physical-device query,
+    // and link them after the device-owned structs. A known struct whose extension was not requested cannot
+    // enable anything and is reported by name; a struct this device does not name is passed through as
+    // before, because its size and fields are not known here.
+    for (void* pFeature : callerFeatures)
+    {
+        const auto* pHeader = reinterpret_cast<const FeatureChainHeader*>(pFeature);
+        if (const VerifiedFeatureStruct* pSpec = FindVerifiedFeatureSpec(pHeader->sType))
+        {
+            if (!isRequested(pSpec->sExtension))
+            {
+                throw std::runtime_error(std::string("Device '") + deviceProperties.deviceName + "': a " +
+                                         pSpec->sName + " was supplied in features, but " + pSpec->sExtension +
+                                         " was not requested; request the extension to enable it.");
+            }
+            VerifyRequestedFeatureFields(m_physicalDevice, deviceProperties.deviceName, *pSpec, pFeature);
+        }
+    }
+    if (!callerFeatures.empty())
+    {
+        // Link the caller's remaining structs through their own pNext fields. This is the one place a
+        // caller struct is modified; request structs the device replaces are never linked.
+        for (size_t i = 0; i < callerFeatures.size(); ++i)
+        {
+            auto* pHeader = reinterpret_cast<FeatureChainHeader*>(callerFeatures[i]);
+            pHeader->pNext = i + 1 < callerFeatures.size() ? callerFeatures[i + 1] : nullptr;
+        }
+        appendFeatureStruct(callerFeatures[0]);
     }
 
     // One line, because which device a run used is what makes a green result mean anything, and whether it
     // can do cooperative matrix is the difference between two branches of the same test. "Enabled" says the
     // caller asked and the feature was set, which is also when property sets were fetched.
-    if (m_bCooperativeMatrixSupported)
+    if (bCooperativeMatrixSupported)
     {
         std::cerr << "[device] " << deviceProperties.deviceName << ": VK_KHR_cooperative_matrix available";
         if (bCooperativeMatrixRequested)
@@ -921,12 +1524,27 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     // Mesh-shader capability, beside the heap line: the mesh stages are on only when the caller requested
     // VK_EXT_mesh_shader, so this prints what the logical device enables rather than every unrequested
     // capability (the `[test device]` line states the supported-but-not-enabled case).
-    if (m_bMeshShaderEnabled)
+    if (m_featureTiers[static_cast<size_t>(FeatureTier::MeshShader)].bEnabled)
     {
         std::cerr << "[device] " << deviceProperties.deviceName << ": " << VK_EXT_MESH_SHADER_EXTENSION_NAME
-                  << " enabled (meshShader=true, taskShader=" << (m_bTaskShaderEnabled ? "true" : "false")
+                  << " enabled (meshShader=true, taskShader="
+                  << (m_featureTiers[static_cast<size_t>(FeatureTier::TaskShader)].bEnabled ? "true" : "false")
                   << ", maxMeshOutputVertices=" << m_meshShaderProperties.maxMeshOutputVertices
                   << ", maxMeshOutputPrimitives=" << m_meshShaderProperties.maxMeshOutputPrimitives << ")" << std::endl;
+    }
+    // The optional feature tiers, one line per device: supported is what the physical device reported,
+    // enabled is what this logical device's chain carries. This is the report a consumer reads before
+    // choosing a shader path, and the `[test device]` line repeats it for the run record.
+    {
+        std::cerr << "[device] " << deviceProperties.deviceName << ": feature tiers:";
+        for (uint8_t i = 0; i < static_cast<uint8_t>(FeatureTier::COUNT); ++i)
+        {
+            const FeatureTier tier = static_cast<FeatureTier>(i);
+            const FeatureTierStatus status = GetFeatureTierStatus(tier);
+            std::cerr << " " << FeatureTierName(tier) << "="
+                      << (!status.bSupported ? "unsupported" : (status.bEnabled ? "enabled" : "supported"));
+        }
+        std::cerr << std::endl;
     }
 
     // Verify every core feature we are about to enable is actually supported. Query into a
@@ -981,10 +1599,35 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     require(supported13.maintenance4, "maintenance4");
     require(supported13.dynamicRendering, "dynamicRendering");
     require(supported13.synchronization2, "synchronization2");
+    // Optional tiers this device enabled because the physical device reported them. Re-checking each
+    // enabled feature is part of the verification the always-on floor gets: enabled means supported, and
+    // an unsupported optional feature stays off rather than being enabled blindly.
+    if (features2.features.shaderInt16 == VK_TRUE) require(supported2.features.shaderInt16, "shaderInt16");
+    if (features12.shaderInt8 == VK_TRUE) require(supported12.shaderInt8, "shaderInt8");
+    if (features12.storageBuffer8BitAccess == VK_TRUE)
+        require(supported12.storageBuffer8BitAccess, "storageBuffer8BitAccess");
+    if (features12.uniformAndStorageBuffer8BitAccess == VK_TRUE)
+        require(supported12.uniformAndStorageBuffer8BitAccess, "uniformAndStorageBuffer8BitAccess");
+    if (features12.shaderBufferInt64Atomics == VK_TRUE)
+        require(supported12.shaderBufferInt64Atomics, "shaderBufferInt64Atomics");
+    if (features12.shaderSharedInt64Atomics == VK_TRUE)
+        require(supported12.shaderSharedInt64Atomics, "shaderSharedInt64Atomics");
+    if (features13.shaderIntegerDotProduct == VK_TRUE)
+        require(supported13.shaderIntegerDotProduct, "shaderIntegerDotProduct");
     // Re-check the mesh features the chain enables against a fresh support query, the same way the heap
     // array-indexing flags above are verified rather than trusted.
-    if (m_bMeshShaderEnabled) require(supportedMeshForVerify.meshShader, "meshShader");
-    if (m_bTaskShaderEnabled) require(supportedMeshForVerify.taskShader, "taskShader");
+    if (m_featureTiers[static_cast<size_t>(FeatureTier::MeshShader)].bEnabled)
+        require(supportedMeshForVerify.meshShader, "meshShader");
+    if (m_featureTiers[static_cast<size_t>(FeatureTier::TaskShader)].bEnabled)
+        require(supportedMeshForVerify.taskShader, "taskShader");
+    // The ray-tracing extensions are verified when their request structs are processed; these checks
+    // re-state that the chain agrees with the support query that gated each one.
+    if (m_featureTiers[static_cast<size_t>(FeatureTier::AccelerationStructure)].bEnabled)
+        require(supportedAccelerationStructure.accelerationStructure, "accelerationStructure");
+    if (m_featureTiers[static_cast<size_t>(FeatureTier::RayQuery)].bEnabled)
+        require(supportedRayQuery.rayQuery, "rayQuery");
+    if (m_featureTiers[static_cast<size_t>(FeatureTier::RayTracingPipeline)].bEnabled)
+        require(supportedRayTracingPipeline.rayTracingPipeline, "rayTracingPipeline");
 
     // Optional rasterization features the render graph's PSODesc can request. Each is enabled only when the
     // physical device reports it and recorded, so a PSODesc declaration that needs a feature this device
@@ -1250,10 +1893,13 @@ void VkRenderDevice::DestroyDevice()
     m_bDepthClampEnabled = false;
     m_bFillModeNonSolidEnabled = false;
     m_bSampleRateShadingEnabled = false;
-    m_bMeshShaderEnabled = false;
-    m_bTaskShaderEnabled = false;
-    m_meshShaderFeatures.meshShader = VK_FALSE;
-    m_meshShaderFeatures.taskShader = VK_FALSE;
+    // Supported stays recorded (the physical device did not change); the logical device's enabled state
+    // does not outlive it. A later CreateDevice resets the whole array before querying again.
+    for (FeatureTierStatus& status : m_featureTiers) status.bEnabled = false;
+    m_meshShaderFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    m_accelerationStructureFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    m_rayQueryFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    m_rayTracingPipelineFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
     m_timestampCapabilities = TimestampCapabilities{};
     m_pfnGetCalibratedTimestamps = nullptr;
     m_calibrationHostDomain = VK_TIME_DOMAIN_MAX_ENUM_KHR;

@@ -21,11 +21,12 @@ namespace Muyo
 /// Reflects one SPIR-V module into a `ShaderReflection`.
 ///
 /// Fills the descriptor bindings, push-constant ranges, input variables, output variables, entry
-/// points (a compute entry point with its workgroup size) and specialization constants the module
-/// declares; the stage flags of the bindings and ranges are the module's stage. The ray-tracing,
-/// input-attachment, resource-decoration, required-feature and required-extension lists stay empty.
-/// Only a failure to create the reflection module throws; a later enumeration that fails leaves its
-/// list empty.
+/// points (a compute entry point with its workgroup size), specialization constants and required
+/// feature names the module declares; the stage flags of the bindings and ranges are the module's
+/// stage. `requiredFeatures` carries the Vulkan feature names the module's SPIR-V capabilities demand
+/// (`rayQuery`, `shaderFloat16`, `shaderInt8`, `storageBuffer8BitAccess`...) in first-seen order; the
+/// ray-tracing, input-attachment, resource-decoration and required-extension lists stay empty. Only a
+/// failure to create the reflection module throws; a later enumeration that fails leaves its list empty.
 /// @param spirvCode Words of the SPIR-V module to reflect.
 /// @return The reflection of that one module.
 /// @throws std::runtime_error if SPIRV-Reflect cannot create its module from the code; the message
