@@ -65,8 +65,14 @@ enum class ResourceUsage : uint8_t
     COLOR_ATTACHMENT,          ///< Color render target.
     DEPTH_STENCIL_ATTACHMENT,  ///< Depth/stencil render target.
     INPUT_ATTACHMENT,          ///< Input attachment read.
-    RESOLVE_ATTACHMENT,        ///< Multisample resolve target.
-    PRESENT,                   ///< Final image an external consumer (the presentation engine) reads.
+                       /// Single-sampled target of a multisample resolve. A use with this role is the `target` of
+                       /// exactly one `ResolveAttachment` on its node and must be declared `WRITE`; the graph validates
+                       /// it against the source's sample count (source multisampled, target single-sampled), format,
+                       /// extent and attachment usage, sets `VkRenderingAttachmentInfo::resolveImageView` and
+                       /// `resolveImageLayout` on the source attachment, and tracks the target's write. A
+                       /// `RESOLVE_ATTACHMENT` use with no pairing is rejected by name.
+    RESOLVE_ATTACHMENT,
+    PRESENT,  ///< Final image an external consumer (the presentation engine) reads.
 
     // Buffers
     UNIFORM_BUFFER,       ///< Uniform buffer.
@@ -318,6 +324,70 @@ inline void ValidateImageSubresourceRange(const ResourceHandle& nodeName, const 
     }
 }
 
+/// How a graphics node's multisample resolve combines the samples of its source attachment.
+///
+/// The graph maps this to `VkResolveModeFlagBits`. A colour source accepts only `AVERAGE` (non-integer colour
+/// formats) or `SAMPLE_ZERO` (integer colour formats); a depth/stencil source accepts any mode the device
+/// reports in `VkPhysicalDeviceDepthStencilResolveProperties::supportedDepthResolveModes` or
+/// `supportedStencilResolveModes`. `MIN` and `MAX` are depth/stencil modes and are rejected for colour by name.
+enum class ResolveMode : uint8_t
+{
+    NONE,         ///< No resolve; legal only for one aspect of a combined depth/stencil source.
+    SAMPLE_ZERO,  ///< The resolved value is sample 0; the only colour mode for an integer format.
+    AVERAGE,      ///< The average of all samples; the only colour mode for a non-integer format.
+    MIN,          ///< The minimum sample value; depth/stencil only.
+    MAX,          ///< The maximum sample value; depth/stencil only.
+    COUNT         ///< Number of values; not a valid value, only the bound for the conversion table.
+};
+
+/// Names a resolve mode, for diagnostics.
+/// @param mode The resolve mode to name.
+/// @return The name used in diagnostics.
+constexpr const char* NameOf(ResolveMode mode)
+{
+    switch (mode)
+    {
+        case ResolveMode::NONE:
+            return "NONE";
+        case ResolveMode::SAMPLE_ZERO:
+            return "SAMPLE_ZERO";
+        case ResolveMode::AVERAGE:
+            return "AVERAGE";
+        case ResolveMode::MIN:
+            return "MIN";
+        case ResolveMode::MAX:
+            return "MAX";
+        case ResolveMode::COUNT:
+            return "(invalid resolve mode)";
+    }
+    return "(unknown resolve mode)";
+}
+
+/// Maps a `ResolveMode` to the Vulkan resolve-mode bit it names.
+/// @param mode The graph's resolve mode.
+/// @return The `VkResolveModeFlagBits` for that mode.
+/// @throws std::invalid_argument when `mode` is not one of the enumerators.
+constexpr VkResolveModeFlagBits ToVkResolveMode(ResolveMode mode)
+{
+    switch (mode)
+    {
+        case ResolveMode::NONE:
+            return VK_RESOLVE_MODE_NONE;
+        case ResolveMode::SAMPLE_ZERO:
+            return VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+        case ResolveMode::AVERAGE:
+            return VK_RESOLVE_MODE_AVERAGE_BIT;
+        case ResolveMode::MIN:
+            return VK_RESOLVE_MODE_MIN_BIT;
+        case ResolveMode::MAX:
+            return VK_RESOLVE_MODE_MAX_BIT;
+        case ResolveMode::COUNT:
+            break;
+    }
+    throw std::invalid_argument("ResolveMode value " + std::to_string(static_cast<int>(mode)) +
+                                " is not one of its enumerators, so it has no Vulkan mapping.");
+}
+
 /// A node's declaration that it uses a resource (the interface passed to RenderGraphBuilder).
 struct ResourceUse
 {
@@ -333,6 +403,29 @@ struct ResourceUse
     /// attaches a per-use view of that single mip and single layer (graph-owned images only); an imported
     /// image still needs a single-mip, single-layer attachment.
     std::optional<ImageSubresourceRange> imageRange = std::nullopt;
+};
+
+/// One multisample resolve a graphics node performs in its dynamic-rendering instance.
+///
+/// `source` names the node's multisampled `COLOR_ATTACHMENT`, `PRESENT` or `DEPTH_STENCIL_ATTACHMENT` use;
+/// `target` names its single-sampled `RESOLVE_ATTACHMENT` use. Both are ordinary `resourceUses` entries, so
+/// their barriers, lifetimes and queue transfers come from the same machinery as every other use; the graph
+/// sets `VkRenderingAttachmentInfo::resolveMode`, `resolveImageView` and `resolveImageLayout` on the source
+/// attachment from this pairing.
+///
+/// A colour source resolves with `mode` only (`stencilMode` must be `NONE`): `AVERAGE` for a non-integer
+/// colour format or `SAMPLE_ZERO` for an integer one (`VUID-VkRenderingAttachmentInfo-imageView-06129` and
+/// `-06130`). A depth-only source resolves with `mode` from the device's `supportedDepthResolveModes` and must
+/// leave `stencilMode` as `NONE`. A combined depth/stencil source resolves with `mode` for depth and/or
+/// `stencilMode` for stencil; the device's `independentResolve` and `independentResolveNone` properties decide
+/// whether the two aspects may use different or partially empty modes (`VUID-VkRenderingInfo-pDepthAttachment-06104`
+/// and `-06105`).
+struct ResolveAttachment
+{
+    ResourceHandle source;  ///< Multisampled rendered attachment use on this node.
+    ResourceHandle target;  ///< Single-sampled resolve target use on this node; `RESOLVE_ATTACHMENT`, `WRITE`.
+    ResolveMode mode = ResolveMode::AVERAGE;  ///< Colour resolve mode, or the depth resolve mode for a depth source.
+    ResolveMode stencilMode = ResolveMode::NONE;  ///< Stencil resolve mode for a combined depth/stencil source.
 };
 
 /// A `ResourceUse` after the graph has resolved it to concrete barrier state.
@@ -355,6 +448,9 @@ struct ResolvedResourceUse
     VkImageLayout imageLayout;  ///< Image layout (images only).
     VkFormat format;            ///< Optional format (validation / pipeline creation).
     VkExtent3D extent;          ///< Optional extent (validation / trace dispatch).
+    /// Image sample count, for images; `VK_SAMPLE_COUNT_1_BIT` for everything else. Used to match the
+    /// graphics pipeline's `PSODesc::multisampleState.sampleCount` and to validate a resolve pairing.
+    VkSampleCountFlagBits sampleCount = VK_SAMPLE_COUNT_1_BIT;
 
     /// Byte range of a buffer resource bound by the heap descriptor, carried through from the
     /// declaration. The barrier path deliberately ignores it - a range is a *binding* claim, not a

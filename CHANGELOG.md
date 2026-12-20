@@ -18,7 +18,48 @@ commit that deprecated it (#87).
 
 ### Added
 
-- **8-bit and integer-dot-product tier kernels and lower-tier coverage (#80, M8).** The four optional
+- **MSAA images, resolve pairing and alpha-to-coverage (#144, M7).** `ImageResourceDesc::sampleCount`
+  (default `VK_SAMPLE_COUNT_1_BIT`) reaches `VkImageCreateInfo::samples`, `IGraphImage::GetImageSampleCount()`,
+  `ResolvedResourceUse::sampleCount`, the transient aliasing class and the transient plan key, so different
+  sample counts never share a slot; `AddResource()` rejects an invalid sample count and a multisampled image
+  with several mip levels (`VUID-VkImageCreateInfo-samples-02257`), and `Build()` queries
+  `vkGetPhysicalDeviceImageFormatProperties2` for every graph-owned image, attachment and resolve view,
+  rejecting an unsupported format/sample-count pair by name. `RenderGraphNodeCreateInfo::resolveAttachments`
+  takes `ResolveAttachment{source, target, mode, stencilMode}` pairs: the source is a multisampled
+  `COLOR_ATTACHMENT`/`PRESENT`/`DEPTH_STENCIL_ATTACHMENT` use and the target a single-sampled
+  `RESOLVE_ATTACHMENT` `WRITE` use. `AddNode()` validates the declaration shape (every `RESOLVE_ATTACHMENT`
+  use must be paired; duplicate/invalid pairings are named), and `Build()`/`Execute()` validate compatibility
+  and device support: source multisampled, target single-sampled, equal format and effective extent, target
+  attachment usage, colour modes (`AVERAGE` non-integer / `SAMPLE_ZERO` integer, `MIN`/`MAX` rejected for
+  colour), depth/stencil modes from `VkRenderDevice::GetDepthStencilResolveProperties()`
+  (`supportedDepthResolveModes`, `supportedStencilResolveModes`, `independentResolve`, `independentResolveNone`),
+  and the M12a/M12b one-mip/one-layer attachment rules on the resolve target. `BeginRendering()` sets
+  `VkRenderingAttachmentInfo::{resolveMode, resolveImageView, resolveImageLayout}` for colour and depth/stencil
+  attachments, uses the depth/stencil layout for a depth target while keeping the colour-attachment stage/access
+  scope fixed-function resolve requires, tracks the target write in the first-write set, and excludes resolve
+  targets from clear-value indexing and blend counts. A combined depth+stencil pipeline now also names
+  `VkPipelineRenderingCreateInfo::stencilAttachmentFormat` (`VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08917`),
+  fixing a latent mismatch the combined-resolve case exposed. Every rendered attachment of a node must share
+  one sample count (`VUID-VkRenderingInfo-multisampledRenderToSingleSampled-06857`) and a graphics pipeline's
+  `PSODesc::multisampleState.sampleCount` must match them (`VUID-vkCmdDraw-multisampledRenderToSingleSampled-07285`/`-07286`/`-07287`);
+  `Build()` reports a mismatch naming the node, the attachment image(s) and the pipeline count, and `Execute()`
+  rechecks a re-pointed import against the count `Build()` compiled. `PSODesc::multisampleState` gains
+  `alphaToCoverageEnable` (pipeline assignment and cache key; tested with a 4x resolve where alpha 0.0 changes
+  the resolved colour) and `VkRenderDevice` exposes `GetDepthStencilResolveProperties()` and reports optional
+  raster features plus depth/stencil resolve modes in the `[test device]` line. Alpha-to-coverage has no
+  `VkPhysicalDeviceFeatures` bit (the struct carries `alphaToOne`, not `alphaToCoverage`), so no query, enable
+  or disabled-feature rejection exists; the field always reaches the pipeline. `muyo_rg` API docs, the
+  RenderGraph guide (new *Multisampling and resolves* section and failure-index rows), `docs/RenderDevice.md`
+  and the `docs/Consumers.md` guarantee row are updated. Tests: device-free sample-count/resolve-mode/shape
+  cases (`src/tests/RenderGraphMSAADescTests.cpp`), transient sample-count aliasing cases, and RADV RDNA2
+  device cases (`src/tests/RenderGraphMSAAResolveTests.cpp`) for 2x and 4x colour resolves sampled by a compute
+  shader (on the dedicated compute queue when present, so the resolved target crosses a queue family) and
+  read back, alpha-to-coverage, every reported depth resolve mode, combined depth/stencil resolve,
+  imported resolve targets, pipeline/attachment sample-count mismatches, resolve compatibility rejections,
+  queried stencil-mask rejection, invalid sample declarations, an unsupported format/sample pair derived from
+  the device, and separate transient blocks. RDNA3/RDNA4 rows are handled at the stack head; sample masks,
+  sample locations and depth bounds remain M13c (#405).
+ **8-bit and integer-dot-product tier kernels and lower-tier coverage (#80, M8).** The four optional
   features M4 already enabled and reported - `shaderInt8`, `storageBuffer8BitAccess`,
   `uniformAndStorageBuffer8BitAccess` and `shaderIntegerDotProduct` - are now exercised end to end. Two
   embedded `glslc`-compiled SPIR-V kernels (`Storage8Words`, `DotProductWords`, both `spirv-val` clean) are
@@ -315,6 +356,18 @@ commit that deprecated it (#87).
 
 ### Changed
 
+- **Breaking: `IGraphImage` gains `GetImageSampleCount()`, and `RESOLVE_ATTACHMENT` uses must be paired
+  (#144 M7).** Adding the pure virtual method makes every external `IGraphImage` implementer add it; the
+  graph allocator's `VkGraphImage` and `TransientImageResource` implement it, and imported images must report
+  the sample count they were created with. A `RESOLVE_ATTACHMENT` use - previously accepted as a barrier-only
+  role and skipped by `BeginRendering` - is now a real resolve target: it must be a `WRITE` image use named in
+  `RenderGraphNodeCreateInfo::resolveAttachments` (a dangling use is rejected at `AddNode()`), and its source,
+  format, extent and sample count are validated at `Build()`/`Execute()`. `Build()` now also rejects a
+  graphics node whose `PSODesc::multisampleState.sampleCount` differs from its rendered attachments, a node
+  whose attachments disagree on sample count, and a graph declaring a format/sample-count pair the device does
+  not support. A combined depth+stencil pipeline now names `stencilAttachmentFormat` in
+  `VkPipelineRenderingCreateInfo`, fixing a latent draw-time format mismatch. `docs/Consumers.md` gains the
+  matching guarantee row.
 - **Breaking: acceleration structures are validated at import, and `IGraphAccelerationStructure` gains
   `GetBackingBufferUsage()` (#400 M6).** Adding the pure virtual method makes every external
   `IGraphAccelerationStructure` implementer add it; the `muyo-renderer` `AccelerationStructure` wrapper

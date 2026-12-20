@@ -224,6 +224,17 @@ public:
     ///         `CreateDevice` enabled it; false before `CreateDevice` runs or on a device without it.
     bool IsSampleRateShadingEnabled() const { return m_bSampleRateShadingEnabled; }
 
+    /// Returns the depth/stencil resolve capabilities queried from the physical device at `CreateDevice`.
+    /// @return The queried `VkPhysicalDeviceDepthStencilResolveProperties`, or a zeroed struct before
+    ///         `CreateDevice` runs. `supportedDepthResolveModes` and `supportedStencilResolveModes` name
+    ///         the legal `VkResolveModeFlagBits` for a depth or stencil attachment, and
+    ///         `independentResolveNone` and `independentResolve` decide whether a combined depth/stencil
+    ///         attachment may use different modes for its two aspects.
+    const VkPhysicalDeviceDepthStencilResolveProperties& GetDepthStencilResolveProperties() const
+    {
+        return m_depthStencilResolveProperties;
+    }
+
     /// Reports whether the selected physical device supports mesh shading.
     /// @return True when the selected physical device exposes `VK_EXT_mesh_shader` and reports
     ///         `VkPhysicalDeviceMeshShaderFeaturesEXT::meshShader`. Queried at device creation, whether
@@ -378,7 +389,9 @@ public:
     /// device. The optional rasterization features `depthClamp`, `fillModeNonSolid` and
     /// `sampleRateShading` are enabled when the physical device reports them; `IsDepthClampEnabled()`,
     /// `IsFillModeNonSolidEnabled()` and `IsSampleRateShadingEnabled()` report the result, which the
-    /// graph uses to reject a `PSODesc` declaration that needs a feature the device lacks.
+    /// graph uses to reject a `PSODesc` declaration that needs a feature the device lacks. The core 1.2
+    /// depth/stencil resolve properties are queried whether or not any resolve is declared, and exposed
+    /// through `GetDepthStencilResolveProperties()`; depth/stencil resolve has no feature bit to enable.
     ///
     /// Requesting `VK_EXT_mesh_shader` enables `meshShader` on the device (the extension is verified to be
     /// reported with the feature, and its limits are queried into `GetMeshShaderProperties()`). The
@@ -801,6 +814,10 @@ private:  // Members
     bool m_bDepthClampEnabled = false;
     bool m_bFillModeNonSolidEnabled = false;
     bool m_bSampleRateShadingEnabled = false;
+    /// Core 1.2 depth/stencil resolve capabilities queried at device creation; there is no feature bit to
+    /// enable, only the resolve modes the selected device supports (VUIDs 06102-06105).
+    VkPhysicalDeviceDepthStencilResolveProperties m_depthStencilResolveProperties{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES};
     /// Optional feature tiers: supported bits are queried at device creation whether or not the caller
     /// requests the extension; enabled bits are set when the requested extension/feature is enabled. The
     /// array is the single source for every tier query and tier-based stage/validation decision.

@@ -34,6 +34,13 @@ struct CompiledRenderGraphNode
     /// Declared depth/stencil clear value, when the node set one; unset keeps the graph's default
     /// `{1.0f, 0}`. Recorded during `Execute` only for a first-write clear of the depth/stencil attachment.
     std::optional<VkClearDepthStencilValue> depthStencilClearValue;
+    /// Multisample resolves the node performs, copied from its declaration. Each entry pairs a rendered
+    /// attachment with its single-sampled resolve target; `BeginRendering` turns it into the source
+    /// attachment's `VkRenderingAttachmentInfo` resolve fields.
+    std::vector<ResolveAttachment> resolveAttachments;
+    /// Sample count every rendered attachment of this node was compiled with; `VK_SAMPLE_COUNT_1_BIT` when
+    /// the node renders to no attachment. `Execute()` rechecks a re-pointed import against it.
+    VkSampleCountFlagBits attachmentSampleCount = VK_SAMPLE_COUNT_1_BIT;
     /// True when the node opted into the dedicated async compute queue.
     bool async = false;
 

@@ -285,6 +285,8 @@ public:
     uint32_t GetImageMipCount() const override { return m_imageInfo.mipLevels; }
     /// @return The created array layer count.
     uint32_t GetImageLayerCount() const override { return m_imageInfo.arrayLayers; }
+    /// @return The created sample count.
+    VkSampleCountFlagBits GetImageSampleCount() const override { return m_imageInfo.samples; }
     /// @return `ResourceKind::IMAGE`.
     ResourceKind GetResourceKind() const override { return ResourceKind::IMAGE; }
     /// @return `VK_OBJECT_TYPE_IMAGE`.

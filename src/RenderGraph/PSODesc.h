@@ -318,9 +318,21 @@ struct BlendState
 /// Multisample state.
 struct MultisampleState
 {
-    uint8_t sampleCount = 1;           ///< Number of samples per pixel; one of 1, 2, 4, 8, 16, 32 or 64.
+    /// Number of samples per pixel; one of 1, 2, 4, 8, 16, 32 or 64. For a graphics node with shaders, the
+    /// graph requires it to equal the sample count of every rendered attachment and rejects a mismatch at
+    /// `Build()` naming the node, the attachment image(s) and this value; `alphaToCoverageEnable` is applied
+    /// with no optional feature bit.
+    uint8_t sampleCount = 1;
     bool sampleShadingEnable = false;  ///< Enable sample shading; requires the device's `sampleRateShading` feature.
     float minSampleShading = 0.0F;     ///< Minimum fraction of sample shading; finite and in [0, 1].
+    /// Generate coverage from the fragment's alpha.
+    ///
+    /// The graph applies this to the pipeline's `VkPipelineMultisampleStateCreateInfo::alphaToCoverageEnable`
+    /// and records it in the pipeline key. Alpha-to-coverage is core Vulkan 1.0 functionality with no
+    /// `VkPhysicalDeviceFeatures` bit (the feature struct carries `alphaToOne`, not `alphaToCoverage`), so
+    /// there is nothing to enable, query or reject; the field reaches the pipeline whenever the declaration
+    /// sets it. Sample masks and sample locations are owned by M13 (#405), not here.
+    bool alphaToCoverageEnable = false;
 };
 
 /// Maps a sample count to the Vulkan sample-count bit it names.
@@ -593,7 +605,7 @@ struct PSODescVulkanState
     /// Topology and primitive restart; zero-filled (`sType == 0`) for a mesh pipeline, which has neither.
     VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
     VkPipelineRasterizationStateCreateInfo rasterization{};  ///< Fill, cull, winding, depth clamp and depth bias.
-    VkPipelineMultisampleStateCreateInfo multisample{};      ///< Sample count and sample shading.
+    VkPipelineMultisampleStateCreateInfo multisample{};      ///< Sample count, sample shading and alpha-to-coverage.
     VkPipelineColorBlendStateCreateInfo colorBlending{};     ///< Per-attachment blend state.
     VkPipelineDepthStencilStateCreateInfo depthStencil{};    ///< Depth test/write/compare and stencil state.
     VertexInputLayout vertexInputLayout{};                   ///< Storage `vertexInput` points into.
@@ -606,9 +618,10 @@ struct PSODescVulkanState
 /// The conversion validates the descriptor's caller-supplied values and its optional feature
 /// prerequisites before any Vulkan call: the blend attachment count is bounded, declarations needing
 /// `depthClamp`, `fillModeNonSolid` or `sampleRateShading` are checked against `featureSupport`, and the
-/// sample count, `minSampleShading`, stencil operations and enum fields are validated. The graph calls
-/// this with the node's name, the device's enabled features and the node's derived stage layout; callers
-/// outside a graph can leave `nodeName` empty and pass the capabilities of their device.
+/// sample count, `minSampleShading`, stencil operations and enum fields are validated. `alphaToCoverageEnable`
+/// is core Vulkan state with no feature bit, so it is converted unconditionally. The graph calls this with
+/// the node's name, the device's enabled features and the node's derived stage layout; callers outside a
+/// graph can leave `nodeName` empty and pass the capabilities of their device.
 ///
 /// A mesh stage layout (`shaderStages` names `VK_SHADER_STAGE_MESH_BIT_EXT` or `VK_SHADER_STAGE_TASK_BIT_EXT`)
 /// produces no vertex input or input assembly: `state.vertexInput` and `state.inputAssembly` stay zero-filled,
@@ -735,7 +748,8 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
         MultisampleStateCIBuilder multisampleBuilder;
         multisampleBuilder.SetRasterizationSamples(ToVkSampleCount(psoDesc.multisampleState.sampleCount))
             .SetSampleShadingEnable(psoDesc.multisampleState.sampleShadingEnable)
-            .SetMinSampleShading(psoDesc.multisampleState.minSampleShading);
+            .SetMinSampleShading(psoDesc.multisampleState.minSampleShading)
+            .SetAlphaToCoverageEnable(psoDesc.multisampleState.alphaToCoverageEnable);
         state.multisample = multisampleBuilder.Build();
 
         state.colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;

@@ -945,6 +945,14 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
 
     VkPhysicalDeviceProperties deviceProperties{};
     vkGetPhysicalDeviceProperties(m_physicalDevice, &deviceProperties);
+    // Core 1.2 depth/stencil resolve has no feature bit to enable: the supported resolve modes and the
+    // independent-resolve flags are properties, queried once beside the device properties. A device whose
+    // supportedDepthResolveModes is zero has no depth resolve at all, which the graph reports by name.
+    {
+        VkPhysicalDeviceProperties2 resolveProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        resolveProperties.pNext = &m_depthStencilResolveProperties;
+        vkGetPhysicalDeviceProperties2(m_physicalDevice, &resolveProperties);
+    }
 
     if (const char* sUnsupported = FindUnsupportedDeviceExtension(vDeviceExtensions, vSupportedDeviceExtensions))
     {
@@ -1546,7 +1554,6 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         }
         std::cerr << std::endl;
     }
-
     // Verify every core feature we are about to enable is actually supported. Query into a
     // dedicated chain: vkGetPhysicalDeviceFeatures2 overwrites the structs it is given with the
     // supported values, so querying the desired chain would silently enable whatever came back.
@@ -1639,6 +1646,21 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     features2.features.depthClamp = supported2.features.depthClamp;
     features2.features.fillModeNonSolid = supported2.features.fillModeNonSolid;
     features2.features.sampleRateShading = supported2.features.sampleRateShading;
+
+    // Optional rasterization features and the core 1.2 depth/stencil resolve properties, on one line after the
+    // optional features have been recorded: a depth/stencil resolve declaration is accepted or rejected by name
+    // from what this device reports, so the run states it. Alpha-to-coverage is core Vulkan functionality with no
+    // feature bit and is not reported.
+    std::cerr << "[device] " << deviceProperties.deviceName
+              << ": optional raster: depthClamp=" << (IsDepthClampEnabled() ? "on" : "off")
+              << ", fillModeNonSolid=" << (IsFillModeNonSolidEnabled() ? "on" : "off")
+              << ", sampleRateShading=" << (IsSampleRateShadingEnabled() ? "on" : "off")
+              << "; depth/stencil resolve: depthModes=0x" << std::hex
+              << static_cast<uint32_t>(m_depthStencilResolveProperties.supportedDepthResolveModes) << " stencilModes=0x"
+              << static_cast<uint32_t>(m_depthStencilResolveProperties.supportedStencilResolveModes) << std::dec
+              << " independentResolve=" << static_cast<uint32_t>(m_depthStencilResolveProperties.independentResolve)
+              << " independentResolveNone="
+              << static_cast<uint32_t>(m_depthStencilResolveProperties.independentResolveNone) << std::endl;
 
     // Handle queue family indices and add them to the device creation info
 

@@ -36,6 +36,13 @@ following while the library and its consumers evolve:
   every use, an in-place refit keeps the imported address, and a structure rebuilt while an in-flight
   execution of the same builder uses it is rejected by name. See *Host-owned acceleration-structure
   contract* below; full graph-owned acceleration structures remain a P2 follow-up.
+- **Multisampling and resolves (M7, #144).** `ImageResourceDesc::sampleCount` declares a multisampled target
+  and reaches the created image and the aliasing class. A node pairs a multisampled rendered attachment with
+  a single-sampled `RESOLVE_ATTACHMENT` target in `resolveAttachments`; the graph sets the dynamic-rendering
+  resolve fields, validates format/sample support and the device's depth/stencil resolve modes at `Build()`,
+  and requires a graphics pipeline's sample count to match its attachments. Alpha-to-coverage is exposed
+  through `PSODesc::multisampleState.alphaToCoverageEnable`. See *Multisampling and resolves* below; sample
+  masks, sample locations and depth bounds remain M13c (#405).
 - **CPU nodes are producers.** They run host-side before any GPU segment is submitted, so they may
   only feed data into the graph; a GPU-to-CPU dependency is rejected. A CPU node creates no pipeline, so it
   must not declare shaders, and neither may a `COPY` node.
@@ -97,9 +104,10 @@ same heap-less fixture. The failure is in the failure index below.
 | Concept | Type | Description |
 | --- | --- | --- |
 | Resource handle | `ResourceHandle` | A stable string name for a resource. |
-| Resource desc | `ResourceDesc` | `BufferResourceDesc` / `ImageResourceDesc`; how a graph-owned resource is allocated. |
+| Resource desc | `ResourceDesc` | `BufferResourceDesc` / `ImageResourceDesc`; how a graph-owned resource is allocated, including an image's `sampleCount`. |
 | Resource use | `ResourceUse` | A node's declaration that it reads/writes a resource (usage, optional buffer range, optional image mip/layer range). |
-| Node | `RenderGraphNodeCreateInfo` | A pass: queue, shaders, resources, PSO, execute callback. |
+| Resolve pairing | `ResolveAttachment` | One multisampled attachment → single-sampled `RESOLVE_ATTACHMENT` target, with colour or depth/stencil resolve modes. |
+| Node | `RenderGraphNodeCreateInfo` | A pass: queue, shaders, resources, resolve pairings, PSO, execute callback. |
 | Builder | `RenderGraphBuilder` | Declares the graph, `Build()` compiles it, `Execute()` runs it. |
 
 ## Public surface
@@ -650,11 +658,14 @@ the resolver returns it as mutable along with the graph-owned resources. `GetBuf
 against the roles the nodes declare: a buffer imported without
 `VK_BUFFER_USAGE_STORAGE_BUFFER_BIT` cannot be used as a `STORAGE_BUFFER`, and `Build()` says so.
 
-An imported **image** answers `GetImageFormat()`, `GetImageExtent()`, `GetImageMipCount()` and
-`GetImageLayerCount()`. Those counts drive every barrier the graph emits for it and the attachment check,
-so they must describe the created image; an attachment use further requires one mip level and one array
-layer, because the graph attaches the view the resource returns (`getView()`). A graph-owned view is
-created by the graph itself, with the `2D`/`2D_ARRAY` type the layer count requires.
+An imported **image** answers `GetImageFormat()`, `GetImageExtent()`, `GetImageMipCount()`,
+`GetImageLayerCount()` and `GetImageSampleCount()`. Those counts drive every barrier the graph emits for it,
+the attachment check and the sample-count checks, so they must describe the created image; an attachment use
+further requires one mip level and one array layer, because the graph attaches the view the resource returns
+(`getView()`). A graph-owned view is created by the graph itself, with the `2D`/`2D_ARRAY` type the layer
+count requires. `GetImageSampleCount()` is also how the graph validates a resolve pairing when the source or
+target is imported; an imported target's usage flags are the host's promise, so the graph does not check its
+attachment usage bits.
 
 An imported **acceleration structure** answers `GetAccelerationStructure()`, `GetDeviceAddress()`,
 `GetBackingBuffer()` and `GetBackingBufferUsage()`. The graph barriers and hands over the backing buffer,
@@ -723,14 +734,16 @@ Nodes with no edges are still scheduled.
   own view through `IGraphImage`, and its declared mip and layer counts drive the barriers. A sampled,
   storage or transfer use of a multi-mip or multi-layer image is supported; sampled and storage uses bind a
   per-use view derived from the use's range. Rendered attachments (`COLOR_ATTACHMENT`,
-  `DEPTH_STENCIL_ATTACHMENT` and `PRESENT`) need one mip level and one array layer: without an `imageRange`
-  the graph attaches the whole-image view, so a multi-mip or multi-layer image is rejected by name; on a
-  graph-owned image a single-mip, single-layer `imageRange` attaches a per-use view of that cell. An
-  imported image still attaches the caller's whole-image view and must therefore be single-mip,
-  single-layer, and a partial range on it is rejected by name (#404 follow-up). `AddNode()` rejects a bad
-  shape by name, and `Build()`/`Execute()` recheck it for a re-pointed imported image. `RESOLVE_ATTACHMENT`
-  and `INPUT_ATTACHMENT` are currently barrier roles only - the graph records no view for them in
-  `VkRenderingInfo` - so this restriction applies to the three rendered roles above.
+  `DEPTH_STENCIL_ATTACHMENT` and `PRESENT`) and resolve targets (`RESOLVE_ATTACHMENT`, recorded as a source
+  attachment's `resolveImageView`) need one mip level and one array layer: without an `imageRange` the graph
+  attaches the whole-image view, so a multi-mip or multi-layer image is rejected by name; on a graph-owned
+  image a single-mip, single-layer `imageRange` attaches a per-use view of that cell. An imported image
+  still attaches the caller's whole-image view and must therefore be single-mip, single-layer, and a partial
+  range on it is rejected by name (#404 follow-up). `AddNode()` rejects a bad shape by name, and
+  `Build()`/`Execute()` recheck it for a re-pointed imported image. `INPUT_ATTACHMENT` remains a barrier role
+  only - the graph records no input-attachment view in `VkRenderingInfo`. A node's rendered attachments must
+  all share one sample count (`VUID-VkRenderingInfo-multisampledRenderToSingleSampled-06857`), which
+  `Build()` checks; a resolve target is single-sampled and is not one of those attachments.
 - **Image subresource ranges** — `ResourceUse::imageRange` selects a mip/array-layer rectangle for
   barriers, per-use views and descriptors; see *Image subresource ranges* above for validation, view
   derivation, coalescing and the whole-image fallback rules.
@@ -743,11 +756,20 @@ Nodes with no edges are still scheduled.
   finite and in [0, 1] because the graph does not enable `VK_EXT_depth_range_unrestricted`, `stencil`
   must be in [0, 255], and a non-zero `stencil` requires a depth+stencil format. A node declares at
   most one depth/stencil attachment, and a combined depth+stencil attachment is recorded as both the
-  depth and stencil attachment so the declared value clears both aspects.
+  depth and stencil attachment so the declared value clears both aspects; a pipeline for it names the
+  format in both `VkPipelineRenderingCreateInfo::depthAttachmentFormat` and `stencilAttachmentFormat`
+  (`VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08917`). A paired resolve sets the source's
+  `resolveMode`, `resolveImageView` and `resolveImageLayout`; resolve targets are not colour attachments,
+  so they do not consume `attachmentClearValues` entry positions or `blendState` attachment counts, and
+  their writes are recorded in the first-write set so a later attachment use of the target loads instead
+  of clearing over the resolved result.
 - **Pipelines and descriptors** — built from the declared shaders, PSO and resource uses; a graphics
   node's stage layout is derived from shader reflection (vertex + fragment, mesh + fragment, or task +
   mesh + fragment), and every active `PSODesc` field is applied to the pipeline and keyed (see *Pipeline
-  state*).
+  state*). A graphics pipeline's `PSODesc::multisampleState.sampleCount` must match its rendered
+  attachments (`VUID-vkCmdDraw-multisampledRenderToSingleSampled-07285`, `-07286` and `-07287`); `Build()`
+  reports a mismatch naming the node, the attachments and the pipeline sample count. Alpha-to-coverage is
+  applied from `PSODesc::multisampleState.alphaToCoverageEnable` and keyed.
 - **Queue scheduling** — see *Async compute* below.
 
 ## Pipeline state
@@ -758,9 +780,12 @@ Vulkan create-info structs (`PSODescVulkanState`), taking a `PSODescFeatureSuppo
 to no optional features; `CreatePipelineFromPSODesc` and the graph call it, so a field the key records
 cannot silently stop reaching the pipeline. The graph fills the support set from the device's
 `IsDepthClampEnabled()`, `IsFillModeNonSolidEnabled()`, `IsSampleRateShadingEnabled()`,
-`IsMeshShaderEnabled()` and `IsTaskShaderEnabled()` queries. The state owns the arrays its create
-infos point into and is non-copyable and non-movable, so a create info cannot be copied away from
-that storage.
+`IsMeshShaderEnabled()` and `IsTaskShaderEnabled()` queries. Alpha-to-coverage needs no feature query:
+Vulkan 1.0 has no `alphaToCoverage` member in `VkPhysicalDeviceFeatures` (it carries `alphaToOne`;
+`alphaToCoverageEnable` is a plain `VkPipelineMultisampleStateCreateInfo` field), so
+`PSODesc::multisampleState.alphaToCoverageEnable` is applied unconditionally and keyed. The state owns the
+arrays its create infos point into and is non-copyable and non-movable, so a create info cannot be copied
+away from that storage.
 
 ### Shader stage layouts
 
@@ -796,7 +821,10 @@ These input rules follow from values Vulkan does not accept as-is:
   64; the conversion maps it to the matching `VkSampleCountFlagBits` and throws `std::invalid_argument`
   for any other value. `sampleShadingEnable` is applied as given, and `minSampleShading` must be finite
   and in [0, 1]; a non-finite value or one outside that range throws `std::invalid_argument` naming the
-  field and value.
+  field and value. For a graphics node with shaders the value must also equal the sample count of every
+  rendered attachment; `Build()` rejects a mismatch by name (see *Multisampling and resolves*).
+- `multisampleState.alphaToCoverageEnable` is applied as given and recorded in the pipeline key. It has no
+  optional device feature to check; alpha-to-coverage is core Vulkan functionality.
 - `blendState.attachmentCount` must equal the number of colour (and present) attachments a graphics
   node **with shaders** declares, and must not exceed `MAX_COLOR_ATTACHMENTS` (8). `Build()` names the
   node, the value and the limit when the count is too high, and names both counts when it does not
@@ -822,6 +850,132 @@ Ray-tracing stages are narrower: `RayTracingPipelineBuilder` gives raygen, miss 
 general group and closest-hit a triangles hit group. Every other stage, including any-hit and
 intersection, is rejected with `std::runtime_error` naming it: this one-stage-per-call builder cannot
 form the multi-stage hit group any-hit or intersection stages need.
+
+### Multisampling and resolves
+
+`ImageResourceDesc::sampleCount` (default `VK_SAMPLE_COUNT_1_BIT`) is the declaration of a multisampled
+image. It reaches `VkImageCreateInfo::samples`, the graph's `IGraphImage::GetImageSampleCount()` and
+`ResolvedResourceUse::sampleCount`, and `TransientMemoryClass`, so two transients with different sample counts
+never share an aliasing slot. A multisampled image must declare `mips = 1`
+(`VUID-VkImageCreateInfo-samples-02257`); `AddResource()` rejects an invalid sample count or a multisampled
+image with several mip levels by name. `Build()` queries
+`vkGetPhysicalDeviceImageFormatProperties2` for every graph-owned image declaration and every attachment and
+resolve use (`VkImageFormatProperties::sampleCounts`), rejecting an unsupported format/sample-count pair by
+name instead of reaching `vkCreateImage`.
+
+A node renders a multisampled target, resolves it and consumes the resolved image with ordinary uses:
+
+<!-- example: msaa_resolve.cpp -->
+```cpp
+#include <vulkan/vulkan.h>
+#include "RenderGraph/RenderGraphBuilder.h"
+#include "RenderGraph/RenderGraphNodeResource.h"
+#include "RenderGraph/RenderGraphResourceDesc.h"
+
+// A 4x colour target and the 1x target it resolves into, both graph-owned.
+Muyo::RenderGraph::ImageResourceDesc MSAAColourTarget()
+{
+    return Muyo::RenderGraph::ImageResourceDesc{
+        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .extent = {1920, 1080},
+        .sampleCount = VK_SAMPLE_COUNT_4_BIT,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        .lifetime = Muyo::RenderGraph::ResourceLifetime::Persistent};
+}
+
+Muyo::RenderGraph::ImageResourceDesc MSAAResolvedTarget()
+{
+    return Muyo::RenderGraph::ImageResourceDesc{
+        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .extent = {1920, 1080},
+        .sampleCount = VK_SAMPLE_COUNT_1_BIT,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        .lifetime = Muyo::RenderGraph::ResourceLifetime::Transient};
+}
+
+// The node attaches the 4x target, names its resolve target and consumes the resolved image afterwards.
+Muyo::RenderGraph::RenderGraphNodeCreateInfo MSAADrawNode()
+{
+    Muyo::RenderGraph::RenderGraphNodeCreateInfo node;
+    node.nodeName = "MSAADraw";
+    node.queueType = Muyo::RenderGraph::QueueType::GRAPHICS;
+    node.resourceUses = {
+        {.handle = "MSAAColour",
+         .io = Muyo::RenderGraph::ResourceIOType::WRITE,
+         .usage = Muyo::RenderGraph::ResourceUsage::COLOR_ATTACHMENT,
+         .kind = Muyo::RenderGraph::ResourceKind::IMAGE},
+        {.handle = "MSAAResolved",
+         .io = Muyo::RenderGraph::ResourceIOType::WRITE,
+         .usage = Muyo::RenderGraph::ResourceUsage::RESOLVE_ATTACHMENT,
+         .kind = Muyo::RenderGraph::ResourceKind::IMAGE},
+    };
+    node.resolveAttachments = {
+        Muyo::RenderGraph::ResolveAttachment{
+            .source = "MSAAColour",
+            .target = "MSAAResolved",
+            .mode = Muyo::RenderGraph::ResolveMode::AVERAGE,
+            .stencilMode = Muyo::RenderGraph::ResolveMode::NONE},
+    };
+    node.shaderNames = {"forward.vert", "forward.frag"};
+    node.psoDesc.rasterState.cullMode = Muyo::RenderGraph::CullMode::NONE;
+    node.psoDesc.blendState.attachmentCount = 1;
+    node.psoDesc.multisampleState.sampleCount = 4;
+    node.psoDesc.multisampleState.alphaToCoverageEnable = false;
+    node.execute = [](Muyo::RenderGraph::RenderGraphNodeContext&) {};
+    return node;
+}
+```
+
+`RenderGraphNodeCreateInfo::resolveAttachments` pairs each multisampled source with a single-sampled target
+and its mode(s). The source is the node's `COLOR_ATTACHMENT`, `PRESENT` or `DEPTH_STENCIL_ATTACHMENT` use; the
+target is a `RESOLVE_ATTACHMENT` `WRITE` use of the node, and both are ordinary `resourceUses` entries, so
+their barriers, lifetimes and queue handovers are tracked like every other resource. Every
+`RESOLVE_ATTACHMENT` use must be paired, and the pairing is validated structurally at `AddNode()` (named
+errors for a missing/mismatched use, duplicate source or target, an invalid mode, or a colour source with
+stencil mode) and for compatibility at `Build()`/`Execute()`:
+
+- the source is multisampled and the target is single-sampled; the two have the same format and effective
+  extent, and a graph-owned target declares the colour or depth/stencil attachment usage bit its source role
+  needs (`VUID-VkRenderingAttachmentInfo-imageView-06861`, `-06864`, `-06865`, and
+  `VUID-VkRenderingInfo-colorAttachmentCount-09476` / `VUID-VkRenderingInfo-pDepthAttachment-09477`);
+- the target obeys the same one-mip, one-layer attachment-view rules as a rendered attachment (M12a/M12b), so
+  a per-use `imageRange` view works for a graph-owned multi-mip/multi-layer target and an imported target
+  must be single-mip, single-layer;
+- a colour source uses `AVERAGE` for a non-integer format or `SAMPLE_ZERO` for an integer one
+  (`VUID-VkRenderingAttachmentInfo-imageView-06129` and `-06130`); `MIN`, `MAX` and `NONE` are rejected for
+  colour;
+- a depth/stencil source uses modes reported by `VkRenderDevice::GetDepthStencilResolveProperties()`
+  (`VkPhysicalDeviceDepthStencilResolveProperties`): `mode` is the depth mode and `stencilMode` is the
+  stencil mode, checked against `supportedDepthResolveModes` and `supportedStencilResolveModes`
+  (`VUID-VkRenderingInfo-pDepthAttachment-06102`, `-06103`). A depth-only format cannot resolve stencil. For a
+  combined depth/stencil attachment both `pDepthAttachment` and `pStencilAttachment` are recorded, so the
+  device's `independentResolve` and `independentResolveNone` properties decide whether the two aspects may
+  use different modes or leave one `NONE` (`VUID-VkRenderingInfo-pDepthAttachment-06104`, `-06105`); a device
+  reporting `supportedDepthResolveModes = 0` rejects depth resolve by name.
+
+At `Execute()`, `BeginRendering` fills the source attachment's `resolveMode`, `resolveImageView` and
+`resolveImageLayout` from the pairing (the target's view is resolved like any per-use attachment view) and
+records the target's write in the already-written set. Fixed-function resolve executes in
+`VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT` with `VK_ACCESS_COLOR_ATTACHMENT_READ_BIT`/`WRITE_BIT` for
+colour and depth/stencil attachments alike (Vulkan specification, "Render Pass Multisample Resolve
+Operations"); a depth/stencil target's layout is `VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL` and a
+colour target's is `VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL`. A resolve target is not a colour attachment:
+it consumes no `attachmentClearValues` position and no `blendState` attachment slot.
+
+Every rendered attachment of one node must share one sample count (`VUID-VkRenderingInfo-multisampledRenderToSingleSampled-06857`).
+`Build()` rejects a mixed set naming the node and both images, and rejects a graphics pipeline whose
+`PSODesc::multisampleState.sampleCount` differs from those attachments naming the node, the attachment
+images and the pipeline count (`VUID-vkCmdDraw-multisampledRenderToSingleSampled-07285`, `-07286`, `-07287`). A
+shaderless graphics node builds no pipeline, so only the attachment agreement applies to it. A re-pointed
+imported attachment is checked again at `Execute()` against the sample count `Build()` compiled for.
+
+`PSODesc::multisampleState.alphaToCoverageEnable` applies alpha-to-coverage to the graphics pipeline and is
+part of its cache key; as noted under *Pipeline state*, it has no optional Vulkan feature bit. Sample masks,
+sample locations and depth bounds stay with M13c (#405).
+
+Because the resolve target is an ordinary `resourceUses` entry, a node on another queue family that reads it
+after the resolve gets the same release/acquire handover and ownership transfer as any other image; the
+colour device case samples the resolved target from the dedicated compute queue when the device has one.
 
 ## Pipeline caching
 
@@ -1510,8 +1664,9 @@ That split is checkable: `[ErrorReporting]` covers the thrown and aborted paths,
 failures are the `CHECK_THROWS_*` cases beside the messages below.
 
 `Build()` validates in this order: cycle → transient lifetimes → image subresource ranges → attachment
-image ranges and mips/layers → heap buffer usage and range requirements → per-execution ring capacity →
-allocation → static descriptor capacity → pipeline/descriptor compilation. A test for a later check
+image ranges and mips/layers → sample-count agreement and pipeline sample-count matching → resolve pairing
+compatibility and device format/sample/resolve-mode support → heap buffer usage and range requirements →
+per-execution ring capacity → allocation → static descriptor capacity → pipeline/descriptor compilation. A test for a later check
 therefore has to satisfy the earlier ones (usually by declaring the resources `Persistent`). Shape errors
 are checked earlier still, by `AddNode()` through `ValidateNodeShape()`; that function is also public, so
 a host can validate a node declaration before it has a builder or device. `AddNode()` checks each image
@@ -1527,7 +1682,9 @@ shader declares an acceleration-structure type (M5, #399). `ImportResource()` va
 structure at the import line, and `Build()` and `Execute()` re-validate every imported AS (present
 handle, backing buffer, backing-buffer usage bits, 256-byte-aligned device address and the identity
 captured at import). `Build()` also checks the stage layout against `PSODescFeatureSupport` while
-converting the pipeline state.
+converting the pipeline state, and validates the graph's MSAA declarations: rendered attachments must share
+one sample count, a graphics pipeline's `sampleCount` must match them, a resolve pairing must be
+compatible, and the device must support every declared/attachment/resolve format/sample-count pair.
 
 | Message contains | Cause | Fix |
 | --- | --- | --- |
@@ -1535,6 +1692,8 @@ converting the pipeline state.
 | `... declares an image with a zero extent` | R2 | Give the image a non-zero `extent`. |
 | `... declares an image with VK_FORMAT_UNDEFINED` | R2 | Choose a real `format`. |
 | `... declares an image with 0 mips and … layers` | R2 | `mips` and `layers` are at least 1. |
+| `... declares an image with an invalid sampleCount value K` | R2 | Use `VK_SAMPLE_COUNT_1_BIT`, 2, 4, 8, 16, 32 or 64. |
+| `... declares a multisampled image (...) with N mip levels` | R2 | Vulkan requires `mips == 1` when `sampleCount` is above 1 (`VUID-VkImageCreateInfo-samples-02257`). |
 | `... declares usage 0` | R3 | Set the Vulkan usage flags the resource needs. |
 | `... declares lifetime Imported, but AddResource …` | lifetime | Use `ImportResource` for a resource the graph does not own. |
 | `` Node 'N' uses resource 'R' which is neither declared … nor imported `` | use | Declare it with `AddResource` or `ImportResource`. |
@@ -1600,6 +1759,22 @@ converting the pipeline state.
 | `` Node 'N' sets depthStencilClearValue.stencil = K, which is above 255 `` | depth clear | Use a stencil clear in [0, 255]. |
 | `` Node 'N' sets depthStencilClearValue.stencil = K on depth attachment 'R' with depth-only format F `` | depth clear | Use stencil `0` on a depth-only format, or declare a depth+stencil format. |
 | `` Node 'N' declares K DEPTH_STENCIL_ATTACHMENT uses; a node renders to at most one depth/stencil attachment `` | attachment | Bind one depth/stencil attachment per node. |
+| `` Node 'N' declares resolveAttachments ... `` | resolve shape | A resolve pairing needs a rendered source use (`COLOR_ATTACHMENT`, `PRESENT` or `DEPTH_STENCIL_ATTACHMENT`), a `RESOLVE_ATTACHMENT` `WRITE` image use as target, distinct sources/targets and a supported `ResolveMode`; only `GRAPHICS` nodes record a rendering instance. |
+| `` Node 'N' declares a RESOLVE_ATTACHMENT use of 'T' without a resolveAttachments entry naming it as a target `` | resolve shape | Pair every `RESOLVE_ATTACHMENT` target with its multisampled source in `resolveAttachments`. |
+| `` Node 'N' resolves attachment 'S' into 'T' ... has sampleCount 1 ... must be multisampled `` | resolve compatibility | Declare the resolve source with `sampleCount` above 1. |
+| `` ... source 'S' has sampleCount N and target 'T' has sampleCount M ... must be single-sampled `` | resolve compatibility | The resolve target must be declared with `sampleCount = VK_SAMPLE_COUNT_1_BIT`; the source is the multisampled attachment (`VUID-VkRenderingAttachmentInfo-imageView-06864`). |
+| `` ... the source format (...) and target format (...) differ ... `` | resolve compatibility | Use the same `VkFormat` for the resolve source and target (`VUID-VkRenderingAttachmentInfo-imageView-06865`). |
+| `` ... the resolve target must cover the same extent as its source `` | resolve compatibility | Give the target the same effective extent (and `imageRange` base mip, if any) as the source. |
+| `` ... target 'T' was declared without VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT ... `` / `` ... without VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT ... `` | resolve compatibility | Declare the resolve target with the attachment bit its source role needs (`VUID-VkRenderingInfo-colorAttachmentCount-09476` / `VUID-VkRenderingInfo-pDepthAttachment-09477`). |
+| `` ... has integer colour format F, whose only colour resolve mode is SAMPLE_ZERO ... `` / `` ... non-integer colour format F, whose only colour resolve mode is AVERAGE ... `` | resolve mode | Use `SAMPLE_ZERO` for integer colour formats and `AVERAGE` for non-integer ones (`VUID-VkRenderingAttachmentInfo-imageView-06130` / `-06129`); do not use `MIN`/`MAX`/`NONE` for colour. |
+| `` ... a depth-only format (...) has no stencil aspect, but stencilMode is ... `` | resolve mode | Leave `stencilMode` as `NONE` for a depth-only resolve source. |
+| `` ... depth resolve mode X is not one of this device's supportedDepthResolveModes ... `` / `` ... stencil resolve mode X is not one of ... supportedStencilResolveModes ... `` | resolve mode | Pick a mode from `GetDepthStencilResolveProperties()` or use a device that supports it (`VUID-VkRenderingInfo-pDepthAttachment-06102` / `-06103`); a device with `supportedDepthResolveModes = 0` reports no depth resolve. |
+| `` ... this device reports independentResolveNone = false ... `` / `` ... independentResolve = false ... `` | resolve mode | For a combined depth/stencil attachment, use the same mode for both aspects (or leave both `NONE`) unless the device reports the matching independent-resolve property (`VUID-VkRenderingInfo-pDepthAttachment-06104` / `-06105`). |
+| `` Node 'N' renders attachment 'A' with sampleCount N (...) and attachment 'B' with sampleCount M (...) `` | attachment samples | All colour, depth and stencil attachments of one dynamic-rendering instance must share one sample count (`VUID-VkRenderingInfo-multisampledRenderToSingleSampled-06857`); give them the same `ImageResourceDesc::sampleCount`. |
+| `` Node 'N' binds a graphics pipeline with PSODesc::multisampleState.sampleCount = K, but its rendered attachment(s) ... use sampleCount N ... `` | pipeline samples | Set `PSODesc::multisampleState.sampleCount` to the attachments' sample count (`VUID-vkCmdDraw-multisampledRenderToSingleSampled-07285`/`-07286`/`-07287`). |
+| `` Node 'N' was compiled for Kx attachments, but its rendered attachments now report sampleCount N ... `` | re-pointed import | A re-pointed imported attachment changed its sample count after `Build()`; re-point it before `Build()` or rebuild the graph. |
+| `` Graph-owned image 'R': format F is not supported ... `` / `` ... does not support sampleCount N (...) ... `` | format/sample | The device does not support that format/usage/sample-count combination (`vkGetPhysicalDeviceImageFormatProperties2`); choose a supported format/sample count or device. |
+| `` Node 'N' resolve source 'S': format F is not supported ... `` / `` ... resolve target 'T': ... `` | format/sample | The source/target format and sample count are unsupported for the attachment role on this device. |
 | `` Node 'N' sets PSODesc::blendState.attachmentCount = K, above MAX_COLOR_ATTACHMENTS (8) `` | blend state | For a graphics node with shaders, set the count to the node's colour attachment count, at most 8. |
 | `` Node 'N' declares K colour attachment(s), but PSODesc::blendState.attachmentCount is M `` | blend state | For a graphics node with shaders, set `attachmentCount` to the number of colour and present attachments the node declares. |
 | `PSODesc::blendState.attachmentCount (...) does not match VkPipelineRenderingCreateInfo::colorAttachmentCount (...)` | blend state | When calling `CreatePipelineFromPSODesc` directly, make the blend count match `renderingInfo.colorAttachmentCount`. |

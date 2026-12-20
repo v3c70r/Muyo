@@ -238,6 +238,14 @@ inline void LogTestDevice(VkRenderDevice& device)
               << ", optional-raster: depthClamp=" << (device.IsDepthClampEnabled() ? "on" : "off")
               << ", fillModeNonSolid=" << (device.IsFillModeNonSolidEnabled() ? "on" : "off")
               << ", sampleRateShading=" << (device.IsSampleRateShadingEnabled() ? "on" : "off")
+              << ", depthResolveModes=0x" << std::hex
+              << static_cast<uint32_t>(device.GetDepthStencilResolveProperties().supportedDepthResolveModes)
+              << ", stencilResolveModes=0x"
+              << static_cast<uint32_t>(device.GetDepthStencilResolveProperties().supportedStencilResolveModes)
+              << std::dec << ", independentResolve="
+              << static_cast<uint32_t>(device.GetDepthStencilResolveProperties().independentResolve)
+              << ", independentResolveNone="
+              << static_cast<uint32_t>(device.GetDepthStencilResolveProperties().independentResolveNone)
               << ", mesh: meshShader=" << (device.IsMeshShaderSupported() ? "supported" : "unsupported")
               << (device.IsMeshShaderEnabled() ? " (enabled)" : " (not enabled)")
               << ", taskShader=" << (device.IsTaskShaderSupported() ? "supported" : "unsupported")

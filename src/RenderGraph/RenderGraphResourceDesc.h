@@ -41,8 +41,16 @@ struct BufferResourceDesc
 /// description carries no memory-usage field.
 struct ImageResourceDesc
 {
-    VkFormat format = VK_FORMAT_UNDEFINED;                    ///< Pixel format.
-    VkExtent2D extent = {0, 0};                               ///< Width x height.
+    VkFormat format = VK_FORMAT_UNDEFINED;  ///< Pixel format.
+    VkExtent2D extent = {0, 0};             ///< Width x height.
+    /// Sample count per pixel. Defaults to `VK_SAMPLE_COUNT_1_BIT`; a value above 1 requires `mips == 1`
+    /// (`VUID-VkImageCreateInfo-samples-02257`), is checked against the device's format/sample support at
+    /// `Build()`, and makes the image's aliasing class differ from a single-sampled image of the same shape.
+    ///
+    /// Rendered attachments of one node must share one sample count, a resolve source must be multisampled
+    /// and its target single-sampled, and a graphics pipeline's `PSODesc::multisampleState.sampleCount` must
+    /// match the attachments; the graph rejects a mismatch by name.
+    VkSampleCountFlagBits sampleCount = VK_SAMPLE_COUNT_1_BIT;
     /// Mip level count. A use without an `imageRange` addresses every level; the graph tracks layout and
     /// hazard state per subresource, coalesces adjacent equal states, and falls back to whole-image barriers
     /// where disjoint tracking is unsafe (#404, M12b). A rendered attachment needs an `imageRange` selecting
@@ -74,7 +82,7 @@ inline VkImageCreateInfo MakeImageCreateInfo(VkPhysicalDevice physicalDevice, co
     imageInfo.extent = {desc.extent.width, desc.extent.height, 1};
     imageInfo.mipLevels = desc.mips;
     imageInfo.arrayLayers = desc.layers;
-    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.samples = desc.sampleCount;
     imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
     imageInfo.usage = EffectiveImageUsageFlags(physicalDevice, desc.format, desc.usage);
     imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -117,6 +125,7 @@ inline bool ResourceMatchesDesc(VkPhysicalDevice physicalDevice, const IGraphRes
                 return graphImage.GetImageFormat() == d.format && extent.width == d.extent.width &&
                        extent.height == d.extent.height && graphImage.GetImageMipCount() == d.mips &&
                        graphImage.GetImageLayerCount() == d.layers &&
+                       graphImage.GetImageSampleCount() == d.sampleCount &&
                        // The persistent path adds SAMPLED_BIT to every image it creates, so an unchanged
                        // declaration must expect that bit too or the matcher would recreate on every
                        // Build (masked in Debug by the allocator reusing the same address; the

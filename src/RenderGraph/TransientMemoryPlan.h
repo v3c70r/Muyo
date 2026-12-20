@@ -49,6 +49,9 @@ struct TransientMemoryClass
     uint32_t mips = 0;
     /// Array layer count, for images. Unused for buffers.
     uint32_t layers = 0;
+    /// Sample count, for images. A multi-sampled image has a different memory layout from a single-sampled
+    /// one of the same format and extent, so two transients with different sample counts never share a slot.
+    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     /// Image usage flags, for images. Unused for buffers.
     VkImageUsageFlags usage = 0;
     /// Memory type bits the device allows for this resource, from its memory requirements.
@@ -67,7 +70,7 @@ struct TransientMemoryClass
         return isImage == other.isImage && memoryTypeBits == other.memoryTypeBits && memoryUsage == other.memoryUsage &&
                (!isImage ||
                 (format == other.format && extent.width == other.extent.width && extent.height == other.extent.height &&
-                 mips == other.mips && layers == other.layers && usage == other.usage));
+                 mips == other.mips && layers == other.layers && samples == other.samples && usage == other.usage));
     }
     /// @param other Class to compare against.
     /// @return A strict weak ordering, so classes can key a map. It orders blocks in the plan
@@ -80,6 +83,7 @@ struct TransientMemoryClass
         if (extent.height != other.extent.height) return extent.height < other.extent.height;
         if (mips != other.mips) return mips < other.mips;
         if (layers != other.layers) return layers < other.layers;
+        if (samples != other.samples) return samples < other.samples;
         if (usage != other.usage) return usage < other.usage;
         if (memoryTypeBits != other.memoryTypeBits) return memoryTypeBits < other.memoryTypeBits;
         return memoryUsage < other.memoryUsage;
