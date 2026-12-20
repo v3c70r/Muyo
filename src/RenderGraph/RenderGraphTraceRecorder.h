@@ -81,14 +81,16 @@ public:
         {
             sink.push_back(MakeBarrier(handle, TraceBarrierKind::Image, barrier.srcStageMask, barrier.dstStageMask,
                                        barrier.srcAccessMask, barrier.dstAccessMask, barrier.oldLayout,
-                                       barrier.newLayout, barrier.srcQueueFamilyIndex, barrier.dstQueueFamilyIndex));
+                                       barrier.newLayout, barrier.srcQueueFamilyIndex, barrier.dstQueueFamilyIndex,
+                                       barrier.subresourceRange.baseMipLevel, barrier.subresourceRange.levelCount,
+                                       barrier.subresourceRange.baseArrayLayer, barrier.subresourceRange.layerCount));
         }
         for (const VkBufferMemoryBarrier2& barrier : barriers.barriers.buffers)
         {
             sink.push_back(MakeBarrier(handle, TraceBarrierKind::Buffer, barrier.srcStageMask, barrier.dstStageMask,
                                        barrier.srcAccessMask, barrier.dstAccessMask, VK_IMAGE_LAYOUT_UNDEFINED,
                                        VK_IMAGE_LAYOUT_UNDEFINED, barrier.srcQueueFamilyIndex,
-                                       barrier.dstQueueFamilyIndex));
+                                       barrier.dstQueueFamilyIndex, 0, 0, 0, 0));
         }
         if (barriers.memory.has_value())
         {
@@ -97,7 +99,7 @@ public:
             sink.push_back(MakeBarrier(ResourceHandle{}, TraceBarrierKind::Memory, barrier.srcStageMask,
                                        barrier.dstStageMask, barrier.srcAccessMask, barrier.dstAccessMask,
                                        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_UNDEFINED, VK_QUEUE_FAMILY_IGNORED,
-                                       VK_QUEUE_FAMILY_IGNORED));
+                                       VK_QUEUE_FAMILY_IGNORED, 0, 0, 0, 0));
         }
     }
 
@@ -125,7 +127,9 @@ private:
     static TraceBarrier MakeBarrier(const ResourceHandle& resource, TraceBarrierKind kind,
                                     VkPipelineStageFlags2 srcStage, VkPipelineStageFlags2 dstStage,
                                     VkAccessFlags2 srcAccess, VkAccessFlags2 dstAccess, VkImageLayout oldLayout,
-                                    VkImageLayout newLayout, uint32_t srcFamily, uint32_t dstFamily)
+                                    VkImageLayout newLayout, uint32_t srcFamily, uint32_t dstFamily,
+                                    uint32_t baseMipLevel, uint32_t levelCount, uint32_t baseArrayLayer,
+                                    uint32_t layerCount)
     {
         return TraceBarrier{.resource = resource,
                             .kind = kind,
@@ -136,7 +140,11 @@ private:
                             .oldLayout = oldLayout,
                             .newLayout = newLayout,
                             .srcFamily = srcFamily,
-                            .dstFamily = dstFamily};
+                            .dstFamily = dstFamily,
+                            .baseMipLevel = baseMipLevel,
+                            .levelCount = levelCount,
+                            .baseArrayLayer = baseArrayLayer,
+                            .layerCount = layerCount};
     }
 
     RenderGraphTrace m_trace;   ///< The trace being filled.

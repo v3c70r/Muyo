@@ -43,13 +43,14 @@ struct ImageResourceDesc
 {
     VkFormat format = VK_FORMAT_UNDEFINED;                    ///< Pixel format.
     VkExtent2D extent = {0, 0};                               ///< Width x height.
-    /// Mip level count. Every barrier the graph emits for the image covers all levels. Attachment roles
-    /// (`COLOR_ATTACHMENT`, `DEPTH_STENCIL_ATTACHMENT` and `PRESENT`) require 1 until per-mip attachment
-    /// views land (#404); `AddNode` rejects a multi-mip attachment by name.
+    /// Mip level count. A use without an `imageRange` addresses every level; the graph tracks layout and
+    /// hazard state per subresource, coalesces adjacent equal states, and falls back to whole-image barriers
+    /// where disjoint tracking is unsafe (#404, M12b). A rendered attachment needs an `imageRange` selecting
+    /// one mip level when this is greater than 1, or `AddNode` rejects it by name; see `ResourceUse`.
     uint32_t mips = 1;
-    /// Array layer count. A graph-owned view is `VK_IMAGE_VIEW_TYPE_2D_ARRAY` when this is greater than 1,
-    /// and every barrier covers all layers. Attachment roles require 1 until per-layer attachment views
-    /// land (#404); `AddNode` rejects a multi-layer attachment by name.
+    /// Array layer count. A graph-owned whole-image view is `VK_IMAGE_VIEW_TYPE_2D_ARRAY` when this is
+    /// greater than 1. A rendered attachment needs an `imageRange` selecting one array layer when this is
+    /// greater than 1, or `AddNode` rejects it by name (#404).
     uint32_t layers = 1;
     VkImageUsageFlags usage = 0;                              ///< Vulkan image usage flags.
     ResourceLifetime lifetime = ResourceLifetime::Transient;  ///< Lifetime relative to the graph.

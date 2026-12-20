@@ -140,6 +140,14 @@ struct TraceBarrier
     VkImageLayout newLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     uint32_t srcFamily = VK_QUEUE_FAMILY_IGNORED;  ///< Source family for a handover, `IGNORED` otherwise.
     uint32_t dstFamily = VK_QUEUE_FAMILY_IGNORED;  ///< Destination family for a handover, `IGNORED` otherwise.
+    /// First mip level an image barrier covers; 0 for a buffer or memory barrier.
+    uint32_t baseMipLevel = 0;
+    /// Number of mip levels an image barrier covers; 0 for a buffer or memory barrier.
+    uint32_t levelCount = 0;
+    /// First array layer an image barrier covers; 0 for a buffer or memory barrier.
+    uint32_t baseArrayLayer = 0;
+    /// Number of array layers an image barrier covers; 0 for a buffer or memory barrier.
+    uint32_t layerCount = 0;
 };
 
 /// A contiguous run of compiled nodes that executes on one queue, as recorded.
@@ -208,8 +216,9 @@ struct RenderGraphTrace
     /// Wire format version of the serialised form. A *format* version, not the library's version: a bump is a
     /// compatibility statement to tools, not to linkers. Version 2 adds `nodes[].gpu`, `queues`, and fills
     /// `capabilities.timings` after query readback (version 1 reserved the timestamp fields and always
-    /// reported `timings: false`).
-    uint32_t schema = 2;
+    /// reported `timings: false`). Version 3 adds each image barrier's subresource range
+    /// (`mip_base`, `mip_count`, `layer_base`, `layer_count`).
+    uint32_t schema = 3;
     uint64_t execution = 0;              ///< Execution counter; engine-lifetime, not per-frame.
     TraceScope scope;                    ///< Device and topology that produced this trace.
     std::vector<TraceNode> nodes;        ///< Every compiled node, in compiled order.

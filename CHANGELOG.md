@@ -73,6 +73,28 @@ commit that deprecated it (#87).
   pipeline-key and barrier cases cover the rules; RADV RDNA2 device cases run a trivial mesh + fragment
   (and task + mesh + fragment) descriptor-heap pipeline with no vertex buffer, consume a GPU-written
   indirect count through `vkCmdDrawMeshTasksIndirectCountEXT`, and reuse the pipeline across `Build()`.
+- **Image subresource ranges, per-use views and per-subresource barrier tracking (#404, M12b).**
+  `ResourceUse::imageRange` (an optional `ImageSubresourceRange` of `baseMip`/`mipCount`/`baseLayer`/`layerCount`)
+  and `ResolvedResourceUse::imageRange` let a use address part of an image; absent addresses the whole image.
+  `ValidateImageSubresourceRange()` is the public, device-free bounds check, and `AddNode()`/`Build()`/`Execute()`
+  validate ranges against declared or imported mip/layer counts by name. Sampled and storage heap descriptors bind
+  a per-use view derived from the range (`2D` for one layer, `2D_ARRAY` for more); the view create info is part of
+  `DescriptorKey`, the whole-image view path is unchanged, and `RenderGraphNodeContext::GetHeapIndex` accepts an
+  optional image range (the use key gains a range suffix) so a node can bind two ranges of one image. Rendered
+  attachments can now select one mip and one layer on a graph-owned image through a graph-created, cached per-use
+  `VkImageView`; an attachment without a range still requires a single-mip/single-layer image, and per-use
+  attachment views on imported images remain rejected by name. Barrier derivation tracks layout, history and
+  hazard state per subresource as disjoint rectangular partitions, splits at use boundaries, coalesces adjacent
+  equal barrier masks into one range, and emits one barrier per distinct state group for a whole-image use;
+  whole-image fallback applies to aliasing hand-overs, host writes and queue-family transfers (documented in
+  `RenderGraph.md`, "Image subresource ranges"), while an imported image's stated layout seeds per-subresource
+  tracking. `RenderGraphTrace` schema 3 adds each image barrier's subresource range to the struct, JSON and text
+  trace. A 4-mip, 2-layer RADV RDNA2 device case samples mip 1 layer 0/1 through distinct per-range descriptors
+  while mip 0 is sampled, attachment cases cover persistent and transient graph-owned images, and cases for a
+  ranged queue-family hand-over and ranged aliased transients assert whole-image barriers; device-free cases
+  cover disjoint tracking, mip/layer coalescing, fallbacks, validation and present ranges. Failure index,
+  `Consumers.md` and the generated API reference are updated. Per-subresource attachment views for imported
+  images remain a follow-up.
 - **`ImageViewTypeForArrayLayers()` for graph-owned image views (#404, M12a).** The helper chooses
   `VK_IMAGE_VIEW_TYPE_2D_ARRAY` when a 2D image has more than one array layer and `VK_IMAGE_VIEW_TYPE_2D`
   for one, so a graph-owned view satisfies `VUID-VkImageViewCreateInfo-imageViewType-04973`; both
@@ -176,6 +198,14 @@ commit that deprecated it (#87).
 
 ### Changed
 
+- **`GetHeapIndex` and `RenderGraphNodeContext::getHeapIndex` carry an optional image range (#404, M12b).**
+  `RenderGraphNodeContext::GetHeapIndex` gains a defaulted third `std::optional<ImageSubresourceRange>`
+  parameter, so existing calls keep compiling; the `getHeapIndex` callback field's type gains the same
+  parameter, so a host that assigns its own callback must update its signature. `ResourceUse` and
+  `ResolvedResourceUse` gain an `imageRange` field (defaults to empty, i.e. the whole image).
+  `RenderGraphTrace` schema 3 adds image barriers' subresource ranges to `TraceBarrier` and its JSON and
+  text forms. A graph-owned rendered attachment with a single-mip/single-layer `imageRange` now attaches a
+  per-use view instead of being rejected; an attachment without a range keeps the M12a rejection.
 - **Mesh feature ownership and stricter node shader lists (#397).** `CreateDevice` now owns the
   `VkPhysicalDeviceMeshShaderFeaturesEXT` it chains when `VK_EXT_mesh_shader` is requested: a
   caller-supplied struct is read for `taskShader` and replaced (two copies, a struct without the

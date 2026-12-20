@@ -184,6 +184,10 @@ TEST_CASE("RenderGraphTrace: JSON carries every schema field and escapes what it
     handover.dstAccess = NameOfAccesses(VK_ACCESS_2_SHADER_READ_BIT);
     handover.srcFamily = 0;
     handover.dstFamily = 1;
+    handover.baseMipLevel = 1;
+    handover.levelCount = 1;
+    handover.baseArrayLayer = 2;
+    handover.layerCount = 2;
     trace.segments[0].barriers.push_back(handover);
 
     const std::string json = ToJson(trace);
@@ -204,6 +208,12 @@ TEST_CASE("RenderGraphTrace: JSON carries every schema field and escapes what it
     CHECK(json.find("\"COLOR_ATTACHMENT_WRITE\"") != std::string::npos);
     CHECK(json.find("\"src_family\":0") != std::string::npos);
     CHECK(json.find("\"dst_family\":1") != std::string::npos);
+    // Schema 3: each image barrier carries the subresource range it covers.
+    CHECK(trace.schema == 3);
+    CHECK(json.find("\"mip_base\":1") != std::string::npos);
+    CHECK(json.find("\"mip_count\":1") != std::string::npos);
+    CHECK(json.find("\"layer_base\":2") != std::string::npos);
+    CHECK(json.find("\"layer_count\":2") != std::string::npos);
     // Structural trace: no query was read back, so `capabilities.timings` is false and the intervals are
     // invalid. A trace delivered through the timing sink after readback reports true instead (#197).
     CHECK(json.find("\"timings\":false") != std::string::npos);
@@ -226,6 +236,10 @@ TEST_CASE("RenderGraphTrace: text, dot and mermaid describe the same trace", "[R
     barrier.dstAccess = "SHADER_READ";
     barrier.srcFamily = 0;
     barrier.dstFamily = 1;
+    barrier.baseMipLevel = 1;
+    barrier.levelCount = 1;
+    barrier.baseArrayLayer = 2;
+    barrier.layerCount = 3;
     trace.segments[0].barriers.push_back(barrier);
 
     const std::string text = ToText(trace);
@@ -234,6 +248,8 @@ TEST_CASE("RenderGraphTrace: text, dot and mermaid describe the same trace", "[R
     CHECK(text.find("timings=unavailable") != std::string::npos);
     // A handover shows both families, which is the fact a reviewer checks by eye.
     CHECK(text.find("family 0->1") != std::string::npos);
+    // An image barrier shows the subresource range it covers, so two ranges of one image are distinguishable.
+    CHECK(text.find("mips [1, 2) layers [2, 5)") != std::string::npos);
 
     const TraceGraph graph = ToGraph(trace);
     CHECK(graph.nodes.size() == trace.segments.size());

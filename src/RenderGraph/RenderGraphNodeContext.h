@@ -57,8 +57,9 @@ struct RenderGraphNodeContext
     /// arena; the host owns the layout and the bytes.
     std::function<RenderGraphRootSlice(size_t, size_t)> allocateRoot;
     /// Resolve a graph-declared resource to its descriptor-heap index for this node, if the service
-    /// registered the use.
-    std::function<std::optional<uint32_t>(const ResourceHandle&, ResourceUsage)> getHeapIndex;
+    /// registered the use. The third argument is the use's `imageRange`, or nothing for a whole-image use.
+    std::function<std::optional<uint32_t>(const ResourceHandle&, ResourceUsage, std::optional<ImageSubresourceRange>)>
+        getHeapIndex;
 
     /// Non-null for every GPU node. The executor uploads and binds the heaps once per segment command
     /// buffer, before any render pass starts (B1b-5b-4).
@@ -109,13 +110,21 @@ struct RenderGraphNodeContext
     }
 
     /// Looks up the heap index a resource use of this node was given.
-    /// @param handle The resource the use names.
-    /// @param usage  The usage that tells the uses of one resource apart.
+    ///
+    /// A node may use one image several times with the same role over different subresource ranges - two
+    /// mips on separate sampled descriptors, for example. The range identifies which use is meant, and must
+    /// be the range the use declared: pass nothing for a whole-image use. A use that declared an explicit
+    /// range equal to the whole image may be looked up with either spelling.
+    ///
+    /// @param handle     The resource the use names.
+    /// @param usage      The usage that tells the uses of one resource apart.
+    /// @param imageRange The use's `imageRange`, or nothing for a whole-image or non-image use.
     /// @return The heap index for a use, if this node registered it.
-    std::optional<uint32_t> GetHeapIndex(const ResourceHandle& handle, ResourceUsage usage) const
+    std::optional<uint32_t> GetHeapIndex(const ResourceHandle& handle, ResourceUsage usage,
+                                         std::optional<ImageSubresourceRange> imageRange = std::nullopt) const
     {
         if (!getHeapIndex) return std::nullopt;
-        return getHeapIndex(handle, usage);
+        return getHeapIndex(handle, usage, imageRange);
     }
 
     /// Record opaque root data for this node. Offsets are host-defined; the graph only bounds them by

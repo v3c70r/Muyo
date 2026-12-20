@@ -2,10 +2,13 @@
 // Internal to muyo_rg: implementation detail, not part of the public surface. See docs/RenderGraph.md.
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "RenderGraphNodeResource.h"
@@ -35,6 +38,11 @@ inline constexpr VkAccessFlags2 kHostAccessBits = VK_ACCESS_2_HOST_READ_BIT | VK
 /// domain, which is what a release barrier's first scope must cover; host accesses are excluded because a
 /// cross-family release barrier cannot name HOST. `alias*` carries the previous occupant's last-use scope
 /// when the resource aliases a slot the previous occupant used (#366).
+///
+/// `bWholeImageFallback` records that this resource's disjoint subresource tracking is unsafe - an aliasing
+/// hand-over, a host write, or an image crossing a queue family - so every use of it stays whole-image even
+/// when the use declares a range (#404, M12b). For an image tracked per subresource, this per-resource state
+/// is the whole-image fallback state; the live layout/hazard state lives in `SubresourceStateMap` instead.
 struct BarrierPriorState
 {
     bool bSeen = false;             ///< A GPU use of this resource has been recorded in this execution.
@@ -75,6 +83,15 @@ struct BarrierPriorState
     VkPipelineStageFlags2 aliasStages = VK_PIPELINE_STAGE_2_NONE;
     VkAccessFlags2 aliasAccess = 0;
     /// @}
+
+    /// True when every use of this resource must stay whole-image even when the use declares an image range:
+    /// disjoint subresource tracking is unsafe for an aliasing hand-over, a host write, or a queue-family
+    /// handover. Seeded by `SeedAliasHandover`, `ApplyHostWrites` and the builder's fallback set.
+    bool bWholeImageFallback = false;
+
+    /// @param other State to compare.
+    /// @return True when every recorded field is equal; used to coalesce adjacent subresource partitions.
+    bool operator==(const BarrierPriorState& other) const = default;
 };
 
 /// The masks, layouts and queue-family indices one barrier between two uses needs.
@@ -92,15 +109,44 @@ struct BarrierMasks
     bool bNeeded = false;                                       ///< Whether a barrier has to be recorded at all.
     uint32_t srcQueueFamily = VK_QUEUE_FAMILY_IGNORED;          ///< Producer family for an ownership acquire.
     uint32_t dstQueueFamily = VK_QUEUE_FAMILY_IGNORED;          ///< Consumer family for an ownership acquire.
+    /// @param other Masks to compare.
+    /// @return True when both describe the same barrier; used to coalesce adjacent subresource ranges.
+    bool operator==(const BarrierMasks& other) const = default;
 };
+
+/// One rectangular partition of an image's mip/layer space and the access state recorded for it.
+struct ImageSubresourcePartition
+{
+    uint32_t baseMipLevel = 0;     ///< First mip level in the rectangle.
+    uint32_t mipLevelCount = 0;    ///< Mip levels in the rectangle.
+    uint32_t baseArrayLayer = 0;   ///< First array layer in the rectangle.
+    uint32_t arrayLayerCount = 0;  ///< Array layers in the rectangle.
+    BarrierPriorState prior;       ///< Recorded state for every subresource inside the rectangle.
+};
+
+/// Per-image subresource state recorded during one execution (#404, M12b).
+///
+/// `partitions` is a disjoint rectangular cover of the image's mip/layer space. A use intersects the
+/// partitions it touches; only those are barriered and advanced, and adjacent partitions with identical
+/// state are merged. An image with no entry here is still on the whole-image path.
+struct ImageSubresourceState
+{
+    std::vector<ImageSubresourcePartition> partitions;  ///< Disjoint rectangular cover, in mip/layer order.
+};
+
+/// Per-resource per-subresource state for one execution, parallel to the whole-image `BarrierPriorState` map.
+///
+/// The flat map stays the state for buffers, acceleration structures and every whole-image fallback resource;
+/// an image whose entry exists here is tracked per subresource, and its flat entry is only the initial seed.
+using SubresourceStateMap = std::unordered_map<ResourceHandle, ImageSubresourceState>;
 
 /// Build the subresource range a whole-image barrier covers.
 ///
-/// M12a tracks image layout and access per image rather than per subresource, so every barrier a use
-/// derives covers the image's whole mip and array-layer extent. Using the real counts matters: a range
-/// hard-coded to mip 0 and layer 0 left every other mip and layer in its previous layout, so a transfer or
-/// shader touching one of them used it in the wrong layout (#404). M12b adds optional per-use ranges and
-/// will replace this whole-image range where a use states one.
+/// Every barrier a use derives without an `imageRange` covers the image's whole mip and array-layer extent,
+/// and so does every use of a resource on the whole-image fallback (#404). Using the real counts matters: a
+/// range hard-coded to mip 0 and layer 0 left every other mip and layer in its previous layout, so a
+/// transfer or shader touching one of them used it in the wrong layout. M12b's ranged uses derive a narrower
+/// range through the subresource path instead.
 ///
 /// @param aspect      Aspect mask for the image's format.
 /// @param mipLevels   Mip level count the image was created with; at least 1.
@@ -123,6 +169,375 @@ inline VkImageSubresourceRange WholeImageSubresourceRange(VkImageAspectFlags asp
                                    .levelCount = mipLevels,
                                    .baseArrayLayer = 0,
                                    .layerCount = arrayLayers};
+}
+
+/// @param range       A mip/layer range.
+/// @param mipLevels   Mip level count of the image; at least 1.
+/// @param arrayLayers Array layer count of the image; at least 1.
+/// @return True when the range covers exactly every mip level and every array layer.
+inline bool IsWholeImageSubresourceRange(const ImageSubresourceRange& range, uint32_t mipLevels, uint32_t arrayLayers)
+{
+    return range.baseMip == 0 && range.mipCount == mipLevels && range.baseLayer == 0 && range.layerCount == arrayLayers;
+}
+
+/// @param aspect Aspect mask for the image's format.
+/// @param range  A mip/layer range within the image.
+/// @return The Vulkan range covering the same levels and layers.
+inline VkImageSubresourceRange MakeImageSubresourceRange(VkImageAspectFlags aspect, const ImageSubresourceRange& range)
+{
+    return VkImageSubresourceRange{.aspectMask = aspect,
+                                   .baseMipLevel = range.baseMip,
+                                   .levelCount = range.mipCount,
+                                   .baseArrayLayer = range.baseLayer,
+                                   .layerCount = range.layerCount};
+}
+
+/// @param range       A mip/layer range.
+/// @param mipLevels   Mip level count of the image.
+/// @param arrayLayers Array layer count of the image.
+/// @return True when the range is non-empty and lies inside the image's mip/layer extent.
+inline bool IsImageSubresourceRangeValid(const ImageSubresourceRange& range, uint32_t mipLevels, uint32_t arrayLayers)
+{
+    if (range.mipCount == 0 || range.layerCount == 0 || mipLevels == 0 || arrayLayers == 0) return false;
+    if (range.baseMip >= mipLevels || range.baseLayer >= arrayLayers) return false;
+    if (static_cast<uint64_t>(range.baseMip) + range.mipCount > mipLevels) return false;
+    if (static_cast<uint64_t>(range.baseLayer) + range.layerCount > arrayLayers) return false;
+    return true;
+}
+
+/// Resolve the mip/layer range a use covers, expanding an absent range to the whole image.
+///
+/// The builder validates declared ranges with the node name at `AddNode()`, `Build()` and `Execute()`; this
+/// is the internal safety net for the barrier derivation, so a hand-built use or a changed imported image's
+/// counts cannot emit a barrier over subresources the image does not have.
+///
+/// @param use         The use to resolve.
+/// @param mipLevels   Mip level count of the image; at least 1.
+/// @param arrayLayers Array layer count of the image; at least 1.
+/// @return The effective range: the declared range, or mips `[0, mipLevels)` and layers `[0, arrayLayers)`.
+/// @throws std::runtime_error if the image reports no levels/layers, or the declared range is empty or out of
+///         bounds.
+inline ImageSubresourceRange ResolveEffectiveImageRange(const ResolvedResourceUse& use, uint32_t mipLevels,
+                                                        uint32_t arrayLayers)
+{
+    if (!use.imageRange.has_value())
+    {
+        if (mipLevels == 0 || arrayLayers == 0)
+        {
+            throw std::runtime_error("Image '" + use.handle + "' reports " + std::to_string(mipLevels) +
+                                     " mip level(s) and " + std::to_string(arrayLayers) +
+                                     " array layer(s); a barrier needs at least one of each.");
+        }
+        return ImageSubresourceRange{.baseMip = 0, .mipCount = mipLevels, .baseLayer = 0, .layerCount = arrayLayers};
+    }
+    const ImageSubresourceRange& range = *use.imageRange;
+    if (!IsImageSubresourceRangeValid(range, mipLevels, arrayLayers))
+    {
+        const uint64_t nMipEnd = static_cast<uint64_t>(range.baseMip) + range.mipCount;
+        const uint64_t nLayerEnd = static_cast<uint64_t>(range.baseLayer) + range.layerCount;
+        throw std::runtime_error("Image '" + use.handle + "' is used with imageRange mips [" +
+                                 std::to_string(range.baseMip) + ", " + std::to_string(nMipEnd) + ") and layers [" +
+                                 std::to_string(range.baseLayer) + ", " + std::to_string(nLayerEnd) +
+                                 "), outside the image's " + std::to_string(mipLevels) + " mip level(s) and " +
+                                 std::to_string(arrayLayers) + " array layer(s).");
+    }
+    return range;
+}
+
+/// @param partition A tracked subresource rectangle.
+/// @param useRange  The effective range of a use.
+/// @return True when the partition lies entirely inside `useRange`; false when it is disjoint or outside.
+inline bool IsSubresourcePartitionInside(const ImageSubresourcePartition& partition,
+                                         const ImageSubresourceRange& useRange)
+{
+    return partition.baseMipLevel >= useRange.baseMip &&
+           partition.baseMipLevel + partition.mipLevelCount <= useRange.baseMip + useRange.mipCount &&
+           partition.baseArrayLayer >= useRange.baseLayer &&
+           partition.baseArrayLayer + partition.arrayLayerCount <= useRange.baseLayer + useRange.layerCount;
+}
+
+/// Split tracked partitions at the boundaries of a use range, so every partition is wholly inside or outside it.
+///
+/// An empty partition list is first filled with one partition covering the whole image, seeded from the flat
+/// state. Splitting is rectangular: a partition straddling the use along both axes becomes up to five pieces,
+/// all inheriting the same prior state. That is what lets a use over mips 1..2 of a 4-mip image advance only
+/// those mips while leaving mips 0 and 3 in their previous state.
+///
+/// @param partitions  Partitions to split in place; must be disjoint.
+/// @param mipLevels   Mip level count of the image; at least 1.
+/// @param arrayLayers Array layer count of the image; at least 1.
+/// @param useRange    Effective mip/layer range of the use.
+/// @param seedState   Flat state a new whole-image partition starts from when `partitions` is empty.
+inline void SplitSubresourcePartitions(std::vector<ImageSubresourcePartition>& partitions, uint32_t mipLevels,
+                                       uint32_t arrayLayers, const ImageSubresourceRange& useRange,
+                                       const BarrierPriorState& seedState)
+{
+    if (partitions.empty())
+    {
+        partitions.push_back(ImageSubresourcePartition{.baseMipLevel = 0,
+                                                       .mipLevelCount = mipLevels,
+                                                       .baseArrayLayer = 0,
+                                                       .arrayLayerCount = arrayLayers,
+                                                       .prior = seedState});
+    }
+    const uint32_t nUseMip0 = useRange.baseMip;
+    const uint32_t nUseMip1 = useRange.baseMip + useRange.mipCount;
+    const uint32_t nUseLayer0 = useRange.baseLayer;
+    const uint32_t nUseLayer1 = useRange.baseLayer + useRange.layerCount;
+
+    std::vector<ImageSubresourcePartition> split;
+    split.reserve(partitions.size() * 2);
+    for (const ImageSubresourcePartition& part : partitions)
+    {
+        const uint32_t nMip0 = std::max(part.baseMipLevel, nUseMip0);
+        const uint32_t nMip1 = std::min(part.baseMipLevel + part.mipLevelCount, nUseMip1);
+        const uint32_t nLayer0 = std::max(part.baseArrayLayer, nUseLayer0);
+        const uint32_t nLayer1 = std::min(part.baseArrayLayer + part.arrayLayerCount, nUseLayer1);
+        if (nMip0 >= nMip1 || nLayer0 >= nLayer1)
+        {
+            split.push_back(part);
+            continue;
+        }
+        const auto add = [&split, &part](uint32_t nBaseMip, uint32_t nMips, uint32_t nBaseLayer, uint32_t nLayers)
+        {
+            if (nMips == 0 || nLayers == 0) return;
+            split.push_back(ImageSubresourcePartition{.baseMipLevel = nBaseMip,
+                                                      .mipLevelCount = nMips,
+                                                      .baseArrayLayer = nBaseLayer,
+                                                      .arrayLayerCount = nLayers,
+                                                      .prior = part.prior});
+        };
+        // Mips before and after the overlap, across the partition's whole layer extent.
+        add(part.baseMipLevel, nMip0 - part.baseMipLevel, part.baseArrayLayer, part.arrayLayerCount);
+        add(nMip1, part.baseMipLevel + part.mipLevelCount - nMip1, part.baseArrayLayer, part.arrayLayerCount);
+        // Within the overlapping mip rows, the layers on either side of the overlap.
+        add(nMip0, nMip1 - nMip0, part.baseArrayLayer, nLayer0 - part.baseArrayLayer);
+        add(nMip0, nMip1 - nMip0, nLayer1, part.baseArrayLayer + part.arrayLayerCount - nLayer1);
+        // The overlap itself.
+        add(nMip0, nMip1 - nMip0, nLayer0, nLayer1 - nLayer0);
+    }
+    partitions = std::move(split);
+}
+
+/// Merge adjacent partitions that carry identical state, keeping the partition list bounded.
+///
+/// Adjacent rectangles along mips (same layer range) and along layers (same mip range) are merged whenever
+/// their `BarrierPriorState` is equal. Merging is repeated until neither axis changes anything, so a whole
+/// image that returns to one uniform state collapses back to a single partition.
+///
+/// @param partitions Partitions to coalesce in place; must be disjoint.
+inline void CoalesceSubresourcePartitions(std::vector<ImageSubresourcePartition>& partitions)
+{
+    const auto mergeAlongMips = [&partitions]() -> bool
+    {
+        std::sort(partitions.begin(), partitions.end(),
+                  [](const ImageSubresourcePartition& a, const ImageSubresourcePartition& b)
+                  {
+                      if (a.baseArrayLayer != b.baseArrayLayer) return a.baseArrayLayer < b.baseArrayLayer;
+                      if (a.arrayLayerCount != b.arrayLayerCount) return a.arrayLayerCount < b.arrayLayerCount;
+                      if (a.baseMipLevel != b.baseMipLevel) return a.baseMipLevel < b.baseMipLevel;
+                      return a.mipLevelCount < b.mipLevelCount;
+                  });
+        std::vector<ImageSubresourcePartition> merged;
+        bool bChanged = false;
+        for (const ImageSubresourcePartition& part : partitions)
+        {
+            if (!merged.empty())
+            {
+                ImageSubresourcePartition& last = merged.back();
+                if (last.prior == part.prior && last.baseArrayLayer == part.baseArrayLayer &&
+                    last.arrayLayerCount == part.arrayLayerCount &&
+                    last.baseMipLevel + last.mipLevelCount == part.baseMipLevel)
+                {
+                    last.mipLevelCount += part.mipLevelCount;
+                    bChanged = true;
+                    continue;
+                }
+            }
+            merged.push_back(part);
+        }
+        partitions = std::move(merged);
+        return bChanged;
+    };
+    const auto mergeAlongLayers = [&partitions]() -> bool
+    {
+        std::sort(partitions.begin(), partitions.end(),
+                  [](const ImageSubresourcePartition& a, const ImageSubresourcePartition& b)
+                  {
+                      if (a.baseMipLevel != b.baseMipLevel) return a.baseMipLevel < b.baseMipLevel;
+                      if (a.mipLevelCount != b.mipLevelCount) return a.mipLevelCount < b.mipLevelCount;
+                      if (a.baseArrayLayer != b.baseArrayLayer) return a.baseArrayLayer < b.baseArrayLayer;
+                      return a.arrayLayerCount < b.arrayLayerCount;
+                  });
+        std::vector<ImageSubresourcePartition> merged;
+        bool bChanged = false;
+        for (const ImageSubresourcePartition& part : partitions)
+        {
+            if (!merged.empty())
+            {
+                ImageSubresourcePartition& last = merged.back();
+                if (last.prior == part.prior && last.baseMipLevel == part.baseMipLevel &&
+                    last.mipLevelCount == part.mipLevelCount &&
+                    last.baseArrayLayer + last.arrayLayerCount == part.baseArrayLayer)
+                {
+                    last.arrayLayerCount += part.arrayLayerCount;
+                    bChanged = true;
+                    continue;
+                }
+            }
+            merged.push_back(part);
+        }
+        partitions = std::move(merged);
+        return bChanged;
+    };
+    while (mergeAlongMips() || mergeAlongLayers())
+    {
+    }
+    std::sort(partitions.begin(), partitions.end(),
+              [](const ImageSubresourcePartition& a, const ImageSubresourcePartition& b)
+              {
+                  if (a.baseMipLevel != b.baseMipLevel) return a.baseMipLevel < b.baseMipLevel;
+                  return a.baseArrayLayer < b.baseArrayLayer;
+              });
+}
+
+/// Check that a partition list is a disjoint cover of the image's mip/layer space.
+///
+/// A mismatch means the image's counts changed while an execution was recording, which no valid execution
+/// does; rejected by name rather than emitting a barrier over an untracked or nonexistent subresource.
+///
+/// @param handle      Image handle, for the diagnostic.
+/// @param partitions  Partitions to check.
+/// @param mipLevels   Mip level count the image currently reports.
+/// @param arrayLayers Array layer count the image currently reports.
+/// @throws std::runtime_error if any partition lies outside the image or the partitions do not cover every
+///         subresource exactly once.
+inline void ValidateSubresourcePartitionCoverage(const ResourceHandle& handle,
+                                                 const std::vector<ImageSubresourcePartition>& partitions,
+                                                 uint32_t mipLevels, uint32_t arrayLayers)
+{
+    uint64_t nCovered = 0;
+    for (const ImageSubresourcePartition& part : partitions)
+    {
+        if (part.mipLevelCount == 0 || part.arrayLayerCount == 0 ||
+            static_cast<uint64_t>(part.baseMipLevel) + part.mipLevelCount > mipLevels ||
+            static_cast<uint64_t>(part.baseArrayLayer) + part.arrayLayerCount > arrayLayers)
+        {
+            throw std::runtime_error("Subresource state for image '" + handle +
+                                     "' holds a partition outside the image's " + std::to_string(mipLevels) +
+                                     " mip level(s) and " + std::to_string(arrayLayers) +
+                                     " array layer(s); the image's counts changed during the execution.");
+        }
+        nCovered += static_cast<uint64_t>(part.mipLevelCount) * part.arrayLayerCount;
+    }
+    if (nCovered != static_cast<uint64_t>(mipLevels) * arrayLayers)
+    {
+        throw std::runtime_error("Subresource state for image '" + handle + "' covers " + std::to_string(nCovered) +
+                                 " of the image's " + std::to_string(static_cast<uint64_t>(mipLevels) * arrayLayers) +
+                                 " subresources; the image's mip/layer counts changed during the execution.");
+    }
+}
+
+/// One coalesced barrier range and the masks it carries.
+struct SubresourceBarrierGroup
+{
+    uint32_t baseMipLevel = 0;     ///< First mip level covered.
+    uint32_t mipLevelCount = 0;    ///< Mip levels covered.
+    uint32_t baseArrayLayer = 0;   ///< First array layer covered.
+    uint32_t arrayLayerCount = 0;  ///< Array layers covered.
+    BarrierMasks masks;            ///< Masks every subresource in the range needs.
+};
+
+/// Coalesce subresource barrier groups that need identical masks into the fewest rectangular ranges.
+///
+/// Groups are partitioned by their complete `BarrierMasks` (stage, access, layouts and queue families) and
+/// adjacent rectangles within one class are merged along mips and layers. Two mips with different old
+/// layouts, or a mip that needs no barrier beside one that does, therefore stay separate barriers.
+///
+/// @param groups Groups needing a barrier, in partition order.
+/// @return The coalesced groups, in deterministic mip/layer order.
+inline std::vector<SubresourceBarrierGroup> CoalesceSubresourceBarrierGroups(
+    std::vector<SubresourceBarrierGroup> groups)
+{
+    std::vector<SubresourceBarrierGroup> result;
+    std::vector<bool> done(groups.size(), false);
+    for (size_t i = 0; i < groups.size(); ++i)
+    {
+        if (done[i]) continue;
+        std::vector<SubresourceBarrierGroup> same;
+        for (size_t j = i; j < groups.size(); ++j)
+        {
+            if (done[j] || !(groups[j].masks == groups[i].masks)) continue;
+            done[j] = true;
+            same.push_back(groups[j]);
+        }
+        // Merge along mips, then layers, until neither axis changes anything.
+        bool bChanged = true;
+        while (bChanged)
+        {
+            bChanged = false;
+            std::sort(same.begin(), same.end(),
+                      [](const SubresourceBarrierGroup& a, const SubresourceBarrierGroup& b)
+                      {
+                          if (a.baseArrayLayer != b.baseArrayLayer) return a.baseArrayLayer < b.baseArrayLayer;
+                          if (a.arrayLayerCount != b.arrayLayerCount) return a.arrayLayerCount < b.arrayLayerCount;
+                          if (a.baseMipLevel != b.baseMipLevel) return a.baseMipLevel < b.baseMipLevel;
+                          return a.mipLevelCount < b.mipLevelCount;
+                      });
+            std::vector<SubresourceBarrierGroup> merged;
+            for (const SubresourceBarrierGroup& group : same)
+            {
+                if (!merged.empty())
+                {
+                    SubresourceBarrierGroup& last = merged.back();
+                    if (last.baseArrayLayer == group.baseArrayLayer && last.arrayLayerCount == group.arrayLayerCount &&
+                        last.baseMipLevel + last.mipLevelCount == group.baseMipLevel)
+                    {
+                        last.mipLevelCount += group.mipLevelCount;
+                        bChanged = true;
+                        continue;
+                    }
+                }
+                merged.push_back(group);
+            }
+            same = std::move(merged);
+            std::sort(same.begin(), same.end(),
+                      [](const SubresourceBarrierGroup& a, const SubresourceBarrierGroup& b)
+                      {
+                          if (a.baseMipLevel != b.baseMipLevel) return a.baseMipLevel < b.baseMipLevel;
+                          if (a.mipLevelCount != b.mipLevelCount) return a.mipLevelCount < b.mipLevelCount;
+                          if (a.baseArrayLayer != b.baseArrayLayer) return a.baseArrayLayer < b.baseArrayLayer;
+                          return a.arrayLayerCount < b.arrayLayerCount;
+                      });
+            merged.clear();
+            for (const SubresourceBarrierGroup& group : same)
+            {
+                if (!merged.empty())
+                {
+                    SubresourceBarrierGroup& last = merged.back();
+                    if (last.baseMipLevel == group.baseMipLevel && last.mipLevelCount == group.mipLevelCount &&
+                        last.baseArrayLayer + last.arrayLayerCount == group.baseArrayLayer)
+                    {
+                        last.arrayLayerCount += group.arrayLayerCount;
+                        bChanged = true;
+                        continue;
+                    }
+                }
+                merged.push_back(group);
+            }
+            same = std::move(merged);
+        }
+        result.insert(result.end(), same.begin(), same.end());
+    }
+    std::sort(result.begin(), result.end(),
+              [](const SubresourceBarrierGroup& a, const SubresourceBarrierGroup& b)
+              {
+                  if (a.baseMipLevel != b.baseMipLevel) return a.baseMipLevel < b.baseMipLevel;
+                  if (a.baseArrayLayer != b.baseArrayLayer) return a.baseArrayLayer < b.baseArrayLayer;
+                  if (a.mipLevelCount != b.mipLevelCount) return a.mipLevelCount < b.mipLevelCount;
+                  return a.arrayLayerCount < b.arrayLayerCount;
+              });
+    return result;
 }
 
 /// Derive the barrier between a resource's last recorded access and the next use.
@@ -466,6 +881,33 @@ struct UseBarriers
     std::optional<VkMemoryBarrier2> memory;  ///< Set for an in-family acceleration-structure use.
 };
 
+/// Build the image barrier for one use over one subresource range.
+///
+/// Shared by the whole-image path (`DeriveUseBarriers` expands the range to the image's real extent) and the
+/// per-subresource path (`DeriveBarrierBatch` supplies one coalesced range per distinct state group), so the
+/// masks and family indices cannot diverge between the two.
+///
+/// @param masks The masks `DeriveBarrierMasks` produced for the state this range is in.
+/// @param image The image handle.
+/// @param range The subresource range the barrier covers.
+/// @return The image memory barrier.
+inline VkImageMemoryBarrier2 BuildImageUseBarrier(const BarrierMasks& masks, VkImage image,
+                                                  const VkImageSubresourceRange& range)
+{
+    VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = masks.srcStage;
+    barrier.dstStageMask = masks.dstStage;
+    barrier.srcAccessMask = masks.srcAccess;
+    barrier.dstAccessMask = masks.dstAccess;
+    barrier.oldLayout = masks.oldLayout;
+    barrier.newLayout = masks.newLayout;
+    barrier.srcQueueFamilyIndex = masks.srcQueueFamily;
+    barrier.dstQueueFamilyIndex = masks.dstQueueFamily;
+    barrier.image = image;
+    barrier.subresourceRange = range;
+    return barrier;
+}
+
 /// Build the barrier(s) a use needs, **including which kind of barrier it takes**.
 ///
 /// The routing is the point. An acceleration structure with a queue handover pending has to be a buffer barrier
@@ -498,18 +940,8 @@ inline UseBarriers DeriveUseBarriers(const ResolvedResourceUse& use, const Barri
     {
         case ResourceKind::IMAGE:
         {
-            VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-            barrier.srcStageMask = masks.srcStage;
-            barrier.dstStageMask = masks.dstStage;
-            barrier.srcAccessMask = masks.srcAccess;
-            barrier.dstAccessMask = masks.dstAccess;
-            barrier.oldLayout = masks.oldLayout;
-            barrier.newLayout = masks.newLayout;
-            barrier.srcQueueFamilyIndex = masks.srcQueueFamily;
-            barrier.dstQueueFamilyIndex = masks.dstQueueFamily;
-            barrier.image = image;
-            barrier.subresourceRange = WholeImageSubresourceRange(aspect, mipLevels, arrayLayers);
-            out.barriers.images.push_back(barrier);
+            out.barriers.images.push_back(
+                BuildImageUseBarrier(masks, image, WholeImageSubresourceRange(aspect, mipLevels, arrayLayers)));
             return out;
         }
         case ResourceKind::BUFFER:
@@ -556,8 +988,8 @@ inline UseBarriers DeriveUseBarriers(const ResolvedResourceUse& use, const Barri
 ///
 /// Present is the one layout whose consumer is outside the graph, so its barrier cannot be emitted at the
 /// start of a consumer the way every other use's is; `Execute` records it after the node's render pass.
-/// The barrier addresses the image's whole mip and array-layer extent, for the same reason every other
-/// image barrier does: the graph tracks one layout and one access state per image.
+/// The barrier addresses the image's whole mip and array-layer extent, which is what a present use without
+/// an `imageRange` covers.
 ///
 /// Free and device-free like `DeriveBarrierMasks`, so the range it covers can be asserted without a device.
 ///
@@ -570,7 +1002,17 @@ inline UseBarriers DeriveUseBarriers(const ResolvedResourceUse& use, const Barri
 ///         reads through no pipeline.
 /// @throws std::runtime_error if `mipLevels` or `arrayLayers` is 0.
 inline VkImageMemoryBarrier2 DerivePresentTransitionBarrier(VkImage image, VkImageAspectFlags aspect,
-                                                            uint32_t mipLevels, uint32_t arrayLayers)
+                                                            uint32_t mipLevels, uint32_t arrayLayers);
+
+/// Build the post-node transition to `PRESENT_SRC_KHR` for one present target and one subresource range.
+///
+/// A `PRESENT` use with an `imageRange` transitions only the range it attached; a whole-image present use
+/// transitions the whole image through the overload above.
+///
+/// @param image The present target's image, or a sentinel in a device-free test.
+/// @param range The subresource range the present target covers, aspect included.
+/// @return The barrier from `COLOR_ATTACHMENT_OPTIMAL` to `PRESENT_SRC_KHR`.
+inline VkImageMemoryBarrier2 DerivePresentTransitionBarrierForRange(VkImage image, const VkImageSubresourceRange& range)
 {
     VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -583,8 +1025,14 @@ inline VkImageMemoryBarrier2 DerivePresentTransitionBarrier(VkImage image, VkIma
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image;
-    barrier.subresourceRange = WholeImageSubresourceRange(aspect, mipLevels, arrayLayers);
+    barrier.subresourceRange = range;
     return barrier;
+}
+
+inline VkImageMemoryBarrier2 DerivePresentTransitionBarrier(VkImage image, VkImageAspectFlags aspect,
+                                                            uint32_t mipLevels, uint32_t arrayLayers)
+{
+    return DerivePresentTransitionBarrierForRange(image, WholeImageSubresourceRange(aspect, mipLevels, arrayLayers));
 }
 
 /// Record a CPU node's writes in the access state.
@@ -597,17 +1045,27 @@ inline VkImageMemoryBarrier2 DerivePresentTransitionBarrier(VkImage image, VkIma
 /// An aliasing hand-over source seeded on the resource is deliberately left in place: the first GPU use still
 /// has to wait for the previous slot occupant as well as for the host write.
 ///
-/// @param uses   The CPU node's uses, in declaration order.
-/// @param states The recorded access state per resource, updated in place.
+/// A host write addresses the whole resource, so it also forces whole-image fallback: any per-subresource
+/// state already recorded is discarded and later uses of the resource stay whole-image. Images have no host
+/// write path in this engine (both `HOST_WRITE` on an image and a CPU node's `WRITE` of an image are
+/// rejected); the rule is stated here so the state transition is correct if one is ever added.
+///
+/// @param uses               The CPU node's uses, in declaration order.
+/// @param states             The recorded access state per resource, updated in place.
+/// @param pSubresourceStates Optional per-subresource state; an entry for a host-written resource is
+///                           erased because the write covers every subresource.
 inline void ApplyHostWrites(const std::vector<ResolvedResourceUse>& uses,
-                            std::unordered_map<ResourceHandle, BarrierPriorState>& states)
+                            std::unordered_map<ResourceHandle, BarrierPriorState>& states,
+                            SubresourceStateMap* pSubresourceStates = nullptr)
 {
     for (const auto& use : uses)
     {
         if (!IsWrite(use.io)) continue;
         BarrierPriorState& state = states[use.handle];
+        if (pSubresourceStates != nullptr) pSubresourceStates->erase(use.handle);
         state.bWrittenByHost = true;
         state.bSeen = false;
+        state.bWholeImageFallback = true;
         // The host write is the pending writer: the first GPU use takes the `bWrittenByHost` branch, and a
         // later reader after that first use still needs a barrier whose source names the host. Prior GPU
         // history belongs to content the host write has just overwritten.
@@ -627,6 +1085,10 @@ inline void ApplyHostWrites(const std::vector<ResolvedResourceUse>& uses,
 /// so a fresh image still transitions from its own `UNDEFINED` layout rather than inheriting the old
 /// occupant's (#366). Free and device-free so the derivation can be asserted without a device.
 ///
+/// An aliasing hand-over is whole-resource memory reuse, not a subresource hand-over, so seeding it also sets
+/// `bWholeImageFallback`: every use of the resource stays whole-image even when it declares an image range.
+/// The builder marks the predecessor of a slot hand-over the same way.
+///
 /// @param state  The access state to seed.
 /// @param stages The previous occupant's last-use stages.
 /// @param access The previous occupant's last-use access mask.
@@ -634,6 +1096,7 @@ inline void SeedAliasHandover(BarrierPriorState& state, VkPipelineStageFlags2 st
 {
     state.aliasStages = stages;
     state.aliasAccess = access;
+    state.bWholeImageFallback = true;
 }
 
 /// Seed the access state for an imported image whose layout the caller stated at `ImportResource`.
@@ -646,6 +1109,11 @@ inline void SeedAliasHandover(BarrierPriorState& state, VkPipelineStageFlags2 st
 /// execution, so nothing here can name their scope. The caller's external wait (a semaphore or fence) is
 /// what orders those writes, and this barrier only changes the layout when one is needed. `lastIo` is READ
 /// so the first use is judged on its own access/layout, not against a fabricated write.
+///
+/// The stated layout applies to every mip level and array layer, so per-subresource tracking is valid from
+/// it: the first use, whole-image or ranged, seeds its partitions with this state, and each subresource then
+/// transitions from the stated layout independently. This is why an imported image is not forced onto the
+/// whole-image fallback; only aliasing hand-overs, host writes and queue transfers are.
 ///
 /// @param state         The access state to seed.
 /// @param currentLayout The layout the image is in when the execution begins; not `UNDEFINED`.
@@ -761,6 +1229,9 @@ struct BarrierTarget
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;  ///< Set for an image use.
     uint32_t mipLevels = 1;                                 ///< Mip level count for an image use.
     uint32_t arrayLayers = 1;                               ///< Array layer count for an image use.
+    /// True when this resource must stay on the whole-image fallback even if a use declares an image range:
+    /// aliasing hand-overs, host writes and queue-family hand-overs. Distinct for each use of the resource.
+    bool bWholeImageOnly = false;
 };
 
 /// Receives each use's barriers as they are derived, with the resource name they belong to.
@@ -788,62 +1259,172 @@ public:
 /// the assembly is observable without a device, which is what #160 asked for: dropping an append used to leave the
 /// suite green, because nothing looked at the batch that was about to be recorded.
 ///
+/// When `pSubresourceStates` is supplied, an image use that declares an `imageRange` (or an image already
+/// tracked there) is derived per subresource: the recorded partitions are split at the use's boundaries, each
+/// touched partition derives its own masks from its own state, adjacent partitions that need identical masks
+/// coalesce into one barrier range, and only the touched partitions advance. A whole-image declaration keeps
+/// the flat path. A resource for which `BarrierTarget::bWholeImageOnly` is set, or whose flat state has
+/// `bWholeImageFallback`, stays on the flat whole-image path and emits a whole-image barrier even when the
+/// use declares a range; that is the documented conservative fallback for aliasing hand-overs, host writes
+/// and queue transfers.
+///
 /// @tparam ResolveTarget Callable `BarrierTarget(const ResourceHandle&)`; the graph passes a resolver over the
 ///         resource table, a test passes one returning sentinel handles.
-/// @param uses            The node's uses, in declaration order.
-/// @param states          The recorded access state per resource, updated in place.
-/// @param queueFamily     Queue family the node is being recorded on.
-/// @param supportedStages Stage bits this device enables.
-/// @param resolveTarget   Maps a handle to the handles its barrier addresses.
-/// @param pObserver       Optional observer told about each use's barriers, with the resource name they belong to.
+/// @param uses              The node's uses, in declaration order.
+/// @param states            The recorded whole-image access state per resource, updated in place.
+/// @param queueFamily       Queue family the node is being recorded on.
+/// @param supportedStages   Stage bits this device enables.
+/// @param resolveTarget     Maps a handle to the handles its barrier addresses.
+/// @param pObserver         Optional observer told about each use's barriers, with the resource name they belong to.
+/// @param pSubresourceStates Optional per-subresource image state; null keeps the whole-image path for every
+///                          image use, which is what existing device-free callers rely on.
 /// @return The barriers, with one memory barrier carrying the union of the in-family AS uses.
+/// @throws std::runtime_error if a use sets `imageRange` on a non-image, an image range is empty or outside the
+///         image's counts, or a whole-image fallback is requested for an image that already has per-subresource
+///         state recorded.
 template <typename ResolveTarget>
 BarrierBatch DeriveBarrierBatch(const std::vector<ResolvedResourceUse>& uses,
                                 std::unordered_map<ResourceHandle, BarrierPriorState>& states, uint32_t queueFamily,
                                 VkPipelineStageFlags2 supportedStages, ResolveTarget resolveTarget,
-                                BarrierObserver* pObserver = nullptr)
+                                BarrierObserver* pObserver = nullptr, SubresourceStateMap* pSubresourceStates = nullptr)
 {
     BarrierBatch batch;
 
+    const auto appendUseBarriers = [&batch, pObserver](const ResourceHandle& handle, const UseBarriers& useBarriers)
+    {
+        // Reported before being merged into the batch: the batch has no names and the memory barrier is a
+        // union, so a consumer that wants "this resource needed this barrier" has to be told here.
+        if (pObserver != nullptr)
+        {
+            pObserver->OnUseBarriers(handle, useBarriers);
+        }
+        batch.images.insert(batch.images.end(), useBarriers.barriers.images.begin(), useBarriers.barriers.images.end());
+        batch.buffers.insert(batch.buffers.end(), useBarriers.barriers.buffers.begin(),
+                             useBarriers.barriers.buffers.end());
+        if (useBarriers.memory.has_value())
+        {
+            // One memory barrier per batch carries the union: it is device-wide already, so merging changes
+            // nothing it orders.
+            if (!batch.memory.has_value())
+            {
+                batch.memory = VkMemoryBarrier2{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+            }
+            batch.memory->srcStageMask |= useBarriers.memory->srcStageMask;
+            batch.memory->srcAccessMask |= useBarriers.memory->srcAccessMask;
+            batch.memory->dstStageMask |= useBarriers.memory->dstStageMask;
+            batch.memory->dstAccessMask |= useBarriers.memory->dstAccessMask;
+        }
+    };
+
     for (const auto& use : uses)
     {
-        BarrierPriorState& prior = states[use.handle];
-        const BarrierMasks masks = DeriveBarrierMasks(prior, use, queueFamily, supportedStages);
-
-        if (masks.bNeeded)
+        if (use.imageRange.has_value() && use.kind != ResourceKind::IMAGE)
         {
-            const BarrierTarget target = resolveTarget(use.handle);
-            const UseBarriers useBarriers = DeriveUseBarriers(use, masks, target.image, target.buffer, target.aspect,
-                                                              target.mipLevels, target.arrayLayers);
+            throw std::runtime_error("Resource '" + use.handle +
+                                     "' sets imageRange, but a non-image has no mip levels or array layers.");
+        }
 
-            // Reported before being merged into the batch: the batch has no names and the memory barrier is a
-            // union, so a consumer that wants "this resource needed this barrier" has to be told here.
-            if (pObserver != nullptr)
+        BarrierPriorState& prior = states[use.handle];
+
+        // Decide whether this use takes the per-subresource path. A use with no range on an image with no
+        // recorded partitions stays on the flat whole-image path, exactly as before M12b.
+        bool bSubresource = false;
+        bool bTargetResolved = false;
+        BarrierTarget target{};
+        ImageSubresourceRange effectiveRange{};
+
+        if (use.kind == ResourceKind::IMAGE && pSubresourceStates != nullptr)
+        {
+            const auto it = pSubresourceStates->find(use.handle);
+            const bool bHasPartitions = it != pSubresourceStates->end() && !it->second.partitions.empty();
+            if (bHasPartitions || use.imageRange.has_value())
             {
-                pObserver->OnUseBarriers(use.handle, useBarriers);
-            }
-
-            batch.images.insert(batch.images.end(), useBarriers.barriers.images.begin(),
-                                useBarriers.barriers.images.end());
-            batch.buffers.insert(batch.buffers.end(), useBarriers.barriers.buffers.begin(),
-                                 useBarriers.barriers.buffers.end());
-
-            if (useBarriers.memory.has_value())
-            {
-                // One memory barrier per batch carries the union: it is device-wide already, so merging changes
-                // nothing it orders.
-                if (!batch.memory.has_value())
+                target = resolveTarget(use.handle);
+                bTargetResolved = true;
+                const bool bForceWholeImage = target.bWholeImageOnly || prior.bWholeImageFallback;
+                if (bForceWholeImage)
                 {
-                    batch.memory = VkMemoryBarrier2{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+                    if (bHasPartitions)
+                    {
+                        throw std::runtime_error(
+                            "Resource '" + use.handle +
+                            "' requires whole-image barrier semantics, but per-subresource state was already recorded "
+                            "for it. A whole-image fallback must hold from the resource's first use in the "
+                            "execution; aliasing hand-overs, host writes and queue transfers are the fallback "
+                            "cases.");
+                    }
+                    if (target.bWholeImageOnly) prior.bWholeImageFallback = true;
                 }
-                batch.memory->srcStageMask |= useBarriers.memory->srcStageMask;
-                batch.memory->srcAccessMask |= useBarriers.memory->srcAccessMask;
-                batch.memory->dstStageMask |= useBarriers.memory->dstStageMask;
-                batch.memory->dstAccessMask |= useBarriers.memory->dstAccessMask;
+                else
+                {
+                    effectiveRange = ResolveEffectiveImageRange(use, target.mipLevels, target.arrayLayers);
+                    if (bHasPartitions ||
+                        !IsWholeImageSubresourceRange(effectiveRange, target.mipLevels, target.arrayLayers))
+                    {
+                        bSubresource = true;
+                    }
+                }
             }
         }
 
-        prior = RecordAccess(prior, use, supportedStages);
+        if (!bSubresource)
+        {
+            const BarrierMasks masks = DeriveBarrierMasks(prior, use, queueFamily, supportedStages);
+            if (masks.bNeeded)
+            {
+                const BarrierTarget resolved = bTargetResolved ? target : resolveTarget(use.handle);
+                const UseBarriers useBarriers =
+                    DeriveUseBarriers(use, masks, resolved.image, resolved.buffer, resolved.aspect, resolved.mipLevels,
+                                      resolved.arrayLayers);
+                appendUseBarriers(use.handle, useBarriers);
+            }
+            prior = RecordAccess(prior, use, supportedStages);
+            continue;
+        }
+
+        ImageSubresourceState& tracking = (*pSubresourceStates)[use.handle];
+        if (tracking.partitions.empty())
+        {
+            tracking.partitions.push_back(ImageSubresourcePartition{.baseMipLevel = 0,
+                                                                    .mipLevelCount = target.mipLevels,
+                                                                    .baseArrayLayer = 0,
+                                                                    .arrayLayerCount = target.arrayLayers,
+                                                                    .prior = prior});
+        }
+        ValidateSubresourcePartitionCoverage(use.handle, tracking.partitions, target.mipLevels, target.arrayLayers);
+        SplitSubresourcePartitions(tracking.partitions, target.mipLevels, target.arrayLayers, effectiveRange, prior);
+
+        std::vector<SubresourceBarrierGroup> needed;
+        for (ImageSubresourcePartition& part : tracking.partitions)
+        {
+            if (!IsSubresourcePartitionInside(part, effectiveRange)) continue;
+            const BarrierMasks masks = DeriveBarrierMasks(part.prior, use, queueFamily, supportedStages);
+            if (masks.bNeeded)
+            {
+                needed.push_back(SubresourceBarrierGroup{.baseMipLevel = part.baseMipLevel,
+                                                         .mipLevelCount = part.mipLevelCount,
+                                                         .baseArrayLayer = part.baseArrayLayer,
+                                                         .arrayLayerCount = part.arrayLayerCount,
+                                                         .masks = masks});
+            }
+            part.prior = RecordAccess(part.prior, use, supportedStages);
+        }
+
+        UseBarriers useBarriers;
+        for (const SubresourceBarrierGroup& group : CoalesceSubresourceBarrierGroups(std::move(needed)))
+        {
+            const ImageSubresourceRange range{.baseMip = group.baseMipLevel,
+                                              .mipCount = group.mipLevelCount,
+                                              .baseLayer = group.baseArrayLayer,
+                                              .layerCount = group.arrayLayerCount};
+            useBarriers.barriers.images.push_back(
+                BuildImageUseBarrier(group.masks, target.image, MakeImageSubresourceRange(target.aspect, range)));
+        }
+        if (!useBarriers.barriers.images.empty())
+        {
+            appendUseBarriers(use.handle, useBarriers);
+        }
+        CoalesceSubresourcePartitions(tracking.partitions);
     }
 
     return batch;

@@ -207,11 +207,18 @@ public:
     /// The Vulkan image handle.
     /// @return The Vulkan image handle.
     virtual VkImage getImage() const = 0;
-    /// The image's view, as the graph and the heap descriptors use it.
-    /// @return The image's view.
+    /// The image's whole-image view, as an attachment use without an `imageRange` attaches it.
+    ///
+    /// A sampled or storage use with a partial `imageRange` does not use this handle: the graph derives a
+    /// per-use view create info from `GetImageViewCreateInfo` for the descriptor, and a graph-owned rendered
+    /// attachment with a partial range gets a view created through `IGraphResourceAllocator::CreateImageView`.
+    /// @return The image's whole-image view.
     virtual VkImageView getView() const = 0;
-    /// The create info of the view, for descriptor-heap writes that need its description.
-    /// @return The create-info used for the view, for descriptor-heap writes that need its description.
+    /// The create info of the whole-image view, as the descriptor-heap and per-use view paths read it.
+    ///
+    /// The graph narrows `subresourceRange` and chooses `viewType` from this description when a use declares
+    /// an `imageRange`; the view must therefore be a 2D or 2D-array view for a partial range to be usable.
+    /// @return The create-info used for the whole-image view.
     virtual const VkImageViewCreateInfo& GetImageViewCreateInfo() const = 0;
     /// The image's format.
     /// @return The image's format.

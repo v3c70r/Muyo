@@ -288,6 +288,10 @@ std::string RenderSegments(const RenderGraphTrace& trace)
                                             AppendJsonString(barrierSink, barrier.dstAccess);
                                             barrierSink += ",\"src_family\":" + std::to_string(barrier.srcFamily);
                                             barrierSink += ",\"dst_family\":" + std::to_string(barrier.dstFamily);
+                                            barrierSink += ",\"mip_base\":" + std::to_string(barrier.baseMipLevel);
+                                            barrierSink += ",\"mip_count\":" + std::to_string(barrier.levelCount);
+                                            barrierSink += ",\"layer_base\":" + std::to_string(barrier.baseArrayLayer);
+                                            barrierSink += ",\"layer_count\":" + std::to_string(barrier.layerCount);
                                             barrierSink += '}';
                                         });
                         // Present in every trace; invalid so a reader cannot mistake "unmeasured" for
@@ -714,6 +718,13 @@ std::string ToText(const RenderGraphTrace& trace)
             out += "  " + std::string(NameOf(barrier.kind));
             out += "  " + barrier.srcStage + "/" + barrier.dstStage;
             out += "  " + barrier.srcAccess + "->" + barrier.dstAccess;
+            if (barrier.kind == TraceBarrierKind::Image && (barrier.levelCount > 0 || barrier.layerCount > 0))
+            {
+                out += "  mips [" + std::to_string(barrier.baseMipLevel) + ", " +
+                       std::to_string(barrier.baseMipLevel + barrier.levelCount) + ") layers [" +
+                       std::to_string(barrier.baseArrayLayer) + ", " +
+                       std::to_string(barrier.baseArrayLayer + barrier.layerCount) + ")";
+            }
             if (barrier.srcFamily != VK_QUEUE_FAMILY_IGNORED || barrier.dstFamily != VK_QUEUE_FAMILY_IGNORED)
             {
                 out += "  family " + std::to_string(barrier.srcFamily) + "->" + std::to_string(barrier.dstFamily);
