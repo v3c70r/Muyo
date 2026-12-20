@@ -107,6 +107,48 @@ const char* FeatureTierName(FeatureTier tier);
 /// @return The matching tier, or nothing when the name is not an optional tier this device models.
 std::optional<FeatureTier> FindFeatureTier(const std::string& sFeatureName);
 
+/// One queue family the physical device reports, as `CreateDevice` discovered it.
+///
+/// Recorded whether or not the family is used, so a topology report can state every family instead of
+/// only the ones Muyo happens to select. A device's families differ between drivers - RADV REMBRANDT
+/// exposes three (graphics, compute+transfer, sparse-only), AMDVLK four including a transfer-only family,
+/// llvmpipe one - and a report that named only the selected families could not tell them apart.
+struct QueueFamilyTopology
+{
+    uint32_t index = 0;               ///< Family index as reported by the physical device.
+    VkQueueFlags flags = 0;           ///< `VkQueueFamilyProperties::queueFlags`.
+    uint32_t queueCount = 0;          ///< `VkQueueFamilyProperties::queueCount`.
+    uint32_t timestampValidBits = 0;  ///< `VkQueueFamilyProperties::timestampValidBits`.
+};
+
+/// Which transfer-capable queue `CreateDevice` selected for `QueueType::COPY` work.
+///
+/// The selection is by queue flags, never by family index (RDNA2 and RDNA3/RDNA4 number their
+/// families differently): a transfer-only family first, then a second queue on a transfer-capable
+/// non-graphics family, then the graphics queue as the fallback. The mode is reported by
+/// `GetTransferQueueMode()` and in the topology line.
+enum class TransferQueueMode : uint8_t
+{
+    /// No transfer-capable queue separate from graphics was available; COPY work runs on the graphics
+    /// queue, as it did before M11. This is the single-family topology (llvmpipe) and any device whose
+    /// non-graphics families expose only one queue.
+    GraphicsFallback,
+    /// A second queue (index 1) on a transfer-capable family without graphics support - family 1
+    /// (compute+transfer, four queues) on all three RADV rows. Compute uses queue 0 of that family and
+    /// transfer queue 1, so the two queues share a family but not a queue: ordering between them needs
+    /// an execution dependency wait rather than a queue-family ownership transfer.
+    NonGraphicsQueue,
+    /// A queue on a transfer-only family (no graphics or compute bit; AMDVLK exposes one). The queue can
+    /// run transfer work only, so it cannot be the compute queue as well.
+    TransferOnlyFamily,
+};
+
+/// Names a transfer-queue selection mode.
+/// @param mode Mode to name.
+/// @return A stable lower-case name for diagnostics: `graphics-fallback`, `non-graphics-queue` or
+///         `transfer-only-family`.
+const char* TransferQueueModeName(TransferQueueMode mode);
+
 /// Owns the Vulkan instance, the logical device with its queues and command pools, and submits work.
 ///
 /// `Initialize` creates the instance and selects a physical device. `CreateDevice` creates the logical
@@ -554,6 +596,55 @@ public:
     /// Returns a reference to the stored compute queue handle.
     /// @return The compute queue, or `VK_NULL_HANDLE` when no compute family exists.
     VkQueue& GetComputeQueue() { return m_computeQueue; }
+    /// Returns a reference to the transfer-capable queue selected for COPY work.
+    /// @return The transfer queue. In `TransferQueueMode::GraphicsFallback` this is the graphics queue
+    ///         handle, so it is never null after `CreateDevice`.
+    VkQueue& GetTransferQueue() { return m_transferQueue; }
+
+    /// Returns the queue family that runs transfer work.
+    /// @return The selected transfer family index. In `TransferQueueMode::GraphicsFallback` this is
+    ///         `GetGraphicsQueueFamily()`: transfer work runs on the graphics queue. Unlike
+    ///         `GetComputeQueueFamily()` this never returns `UINT32_MAX`, because the graphics fallback
+    ///         is always available once a graphics family exists.
+    uint32_t GetTransferQueueFamily() const { return m_transferQueueFamily; }
+    /// Returns the index of the transfer queue within `GetTransferQueueFamily()`.
+    /// @return Queue index; 1 for `TransferQueueMode::NonGraphicsQueue` (queue 0 is the compute queue),
+    ///         0 for a transfer-only family and 0 for the graphics fallback.
+    uint32_t GetTransferQueueIndex() const { return m_transferQueueIndex; }
+    /// Reports which transfer-capable queue `CreateDevice` selected.
+    /// @return The selected mode. Before `CreateDevice` this is `GraphicsFallback`.
+    TransferQueueMode GetTransferQueueMode() const { return m_transferQueueMode; }
+    /// Reports whether COPY work runs on a queue other than the graphics queue.
+    /// @return True for `NonGraphicsQueue` and `TransferOnlyFamily`; false for `GraphicsFallback`.
+    ///
+    /// This is the query a caller uses to choose `QueueType::COPY` uploads/readbacks that overlap
+    /// graphics work: on a fallback device they still run correctly, but serialised on the graphics
+    /// queue. Derived from the queue handles, so a future topology that selects a second queue in the
+    /// graphics family also reports true.
+    bool HasAsyncTransferQueue() const
+    {
+        return m_transferQueue != VK_NULL_HANDLE && m_transferQueue != m_graphicsQueue;
+    }
+    /// Reports whether the selected transfer queue belongs to a transfer-only family.
+    /// @return True only for `TransferQueueMode::TransferOnlyFamily` - a family with no graphics or
+    ///         compute capability. On RADV family 1 is compute+transfer, so this is false there even
+    ///         though `HasAsyncTransferQueue()` is true: the transfer queue is asynchronous to graphics
+    ///         but shares a family with compute.
+    bool IsTransferQueueDedicated() const { return m_transferQueueMode == TransferQueueMode::TransferOnlyFamily; }
+    /// Returns every queue family the physical device reported, in family-index order.
+    /// @return The recorded families, or empty before `CreateDevice`.
+    const std::vector<QueueFamilyTopology>& GetQueueFamilyTopology() const { return m_queueFamilyTopology; }
+    /// Reports whether `VK_KHR_maintenance10`'s `maintenance10` feature was enabled.
+    /// @return True when the device enabled `maintenance10` at `CreateDevice`.
+    ///
+    /// A transfer queue on a family without graphics capability may not copy depth or stencil image
+    /// aspects unless `maintenance10` is enabled (`VUID-vkCmdCopyImageToBuffer-commandBuffer-10216` and
+    /// its siblings). When the selected transfer queue is on such a family and the physical device
+    /// exposes the extension and feature, `CreateDevice` enables it on the device's own behalf rather
+    /// than requiring every host to request it. A device without it keeps its transfer queue for buffer,
+    /// colour and compute work; the graph schedules a COPY node that copies a depth/stencil aspect on
+    /// the graphics queue instead (see `RenderGraphQueueFamilies`).
+    bool IsMaintenance10Enabled() const { return m_bMaintenance10Enabled; }
 
     /// Returns the index of the queue family selected for graphics.
     /// @return The graphics family index selected by `CreateDevice`.
@@ -642,6 +733,10 @@ public:
     VkCommandBuffer AllocateComputeCommandBuffer();
     /// @param[in,out] commandBuffer Buffer to free; left null on return. A null handle is ignored.
     void FreeComputeCommandBuffer(VkCommandBuffer& commandBuffer);
+    /// @return A command buffer from the transfer pool (on the selected transfer family).
+    VkCommandBuffer AllocateTransferCommandBuffer();
+    /// @param[in,out] commandBuffer Buffer to free; left null on return. A null handle is ignored.
+    void FreeTransferCommandBuffer(VkCommandBuffer& commandBuffer);
 
     /// @return A command buffer for resources that live for the process, from the main pool.
     VkCommandBuffer AllocateStaticPrimaryCommandbuffer();
@@ -756,6 +851,7 @@ private:  // Private structures
         IMMEDIATE_CMD_POOL,
         PER_FRAME_CMD_POOL,
         COMPUTE_CMD_POOL,
+        TRANSFER_CMD_POOL,
         NUM_CMD_POOLS
     };
 
@@ -813,6 +909,7 @@ private:  // Members
         int nGraphicsQueueFamily = -1;
         int nPresentQueneFamily = -1;
         int nComputeQueueFamily = -1;
+        int nTransferQueueFamily = -1;
         bool isComplete() { return nGraphicsQueueFamily >= 0 && nPresentQueneFamily >= 0 && nComputeQueueFamily >= 0; }
     } m_queueFamilyIndices;
 
@@ -820,6 +917,14 @@ private:  // Members
     VkQueue m_graphicsQueue = VK_NULL_HANDLE;
     VkQueue m_presentQueue = VK_NULL_HANDLE;
     VkQueue m_computeQueue = VK_NULL_HANDLE;
+    VkQueue m_transferQueue = VK_NULL_HANDLE;
+    /// Selected transfer family and queue index; see `GetTransferQueueMode()`. Always valid after
+    /// `CreateDevice` because the graphics fallback is always available.
+    uint32_t m_transferQueueFamily = UINT32_MAX;
+    uint32_t m_transferQueueIndex = 0;
+    TransferQueueMode m_transferQueueMode = TransferQueueMode::GraphicsFallback;
+    /// Every queue family reported by the physical device at the last successful `CreateDevice`.
+    std::vector<QueueFamilyTopology> m_queueFamilyTopology;
     VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;
     /// Name of the device this process first picked. A re-created instance re-finds it by name, so a
     /// re-initialisation cannot silently move to a different device mid-process (#141).
@@ -856,6 +961,13 @@ private:  // Members
     /// Set when the heap path enabled `shaderStorageBufferArrayNonUniformIndexing`; queried by
     /// `IsShaderStorageBufferArrayNonUniformIndexingEnabled` and recorded in the capacity line.
     bool m_bShaderStorageBufferArrayNonUniformIndexingEnabled = false;
+    /// True when the non-graphics transfer queue required `VK_KHR_maintenance10` and the device enabled
+    /// its `maintenance10` feature; see `IsMaintenance10Enabled()`.
+    bool m_bMaintenance10Enabled = false;
+    /// Device-owned maintenance10 feature struct, chained when the device enables it for a non-graphics
+    /// transfer queue.
+    VkPhysicalDeviceMaintenance10FeaturesKHR m_maintenance10Features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_10_FEATURES_KHR};
 
     /// Optional core rasterization features enabled when the physical device reports them. The graph
     /// validates `PSODesc` declarations against these at Build, so a declaration that needs a feature the

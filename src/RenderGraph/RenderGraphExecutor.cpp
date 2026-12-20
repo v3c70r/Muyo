@@ -70,6 +70,15 @@ RenderGraphExecutor::RenderGraphExecutor(VkRenderDevice* renderDevice, uint32_t 
     {
         m_timelines.push_back(QueueTimeline{renderDevice->GetComputeQueue(), CreateTimelineSemaphore(m_device), 1});
     }
+    // The transfer queue is a third distinct queue on RADV: family 1 queue 1, alongside compute at family 1
+    // queue 0. It gets its own timeline even though it shares a family with compute, because two queues in
+    // one family have no implicit order; the plan's same-family dependencies wait on this value.
+    const VkQueue transferQueue = renderDevice->GetTransferQueue();
+    if (transferQueue != VK_NULL_HANDLE && transferQueue != renderDevice->GetGraphicsQueue() &&
+        transferQueue != renderDevice->GetComputeQueue())
+    {
+        m_timelines.push_back(QueueTimeline{transferQueue, CreateTimelineSemaphore(m_device), 1});
+    }
 }
 
 RenderGraphExecutor::~RenderGraphExecutor()
@@ -89,6 +98,7 @@ RenderGraphExecutor::~RenderGraphExecutor()
 VkCommandBuffer RenderGraphExecutor::AllocateCommandBufferForType(QueueType type) const
 {
     if (type == QueueType::COMPUTE) return m_renderDevice->AllocateComputeCommandBuffer();
+    if (type == QueueType::COPY) return m_renderDevice->AllocateTransferCommandBuffer();
     return m_renderDevice->AllocateReusablePrimaryCommandbuffer();
 }
 
@@ -98,6 +108,10 @@ void RenderGraphExecutor::FreeCommandBufferForType(QueueType type, VkCommandBuff
     if (type == QueueType::COMPUTE)
     {
         m_renderDevice->FreeComputeCommandBuffer(cmdBuf);
+    }
+    else if (type == QueueType::COPY)
+    {
+        m_renderDevice->FreeTransferCommandBuffer(cmdBuf);
     }
     else
     {
@@ -123,8 +137,9 @@ RenderGraphExecutor::QueueTimeline& RenderGraphExecutor::TimelineFor(QueueType t
     {
         if (timeline.queue == queue) return timeline;
     }
-    // GetQueueForType only ever returns the graphics or the compute queue, and the constructor creates a
-    // timeline for each distinct one, so this is unreachable unless a queue key is added without one.
+    // GetQueueForType only ever returns the graphics, compute or transfer queue, and the constructor
+    // creates a timeline for each distinct one, so this is unreachable unless a queue key is added without
+    // one.
     std::cerr << "[FATAL]: RenderGraphExecutor has no timeline for the queue a segment requested" << std::endl;
     std::abort();
 }
@@ -214,6 +229,7 @@ void RenderGraphExecutor::Submit(const RenderGraphExecutionPlan& plan, const Exe
     InFlightSlot& slot = m_slots[executionSlot.index];
     const std::vector<RenderGraphQueueSegment>& segments = plan.segments;
     const std::vector<RenderGraphQueueTransfer>& transfers = plan.transfers;
+    const std::vector<RenderGraphQueueDependency>& dependencies = plan.dependencies;
 
     // Submit what the caller recorded into, not the slot's own list: they are the same handles
     // when AcquireSlot's result is passed straight back, and using the caller's copy means a
@@ -326,6 +342,32 @@ void RenderGraphExecutor::Submit(const RenderGraphExecutionPlan& plan, const Exe
                 }
             }
         }
+        // A same-family queue dependency is an execution-order wait on the producer's timeline value, with
+        // no ownership release/acquire: the two queues share a family, so ownership never changed.
+        for (const auto& dependency : dependencies)
+        {
+            if (dependency.consumer != s) continue;
+            const VkSemaphoreSubmitInfo producerInfo =
+                MakeSemaphoreSubmitInfo(segmentTimelines[dependency.producer], segmentValues[dependency.producer]);
+            bool bAlreadyWaited = false;
+            for (const VkSemaphoreSubmitInfo& existing : waitInfos)
+            {
+                if (existing.semaphore == producerInfo.semaphore && existing.value == producerInfo.value)
+                {
+                    bAlreadyWaited = true;
+                    break;
+                }
+            }
+            if (!bAlreadyWaited)
+            {
+                waitInfos.push_back(producerInfo);
+                if (pObserver != nullptr)
+                {
+                    pObserver->OnSegmentWait(s, segments[dependency.producer].queueType,
+                                             segmentValues[dependency.producer], TraceWaitReason::Timeline);
+                }
+            }
+        }
 
         // This segment's own completion value.
         signalInfos.push_back(MakeSemaphoreSubmitInfo(segmentTimelines[s], segmentValues[s]));
@@ -408,6 +450,7 @@ bool RenderGraphExecutor::IsSlotComplete(uint32_t slotIndex) const
 VkQueue RenderGraphExecutor::GetQueueForType(QueueType type) const
 {
     if (type == QueueType::COMPUTE) return m_renderDevice->GetComputeQueue();
+    if (type == QueueType::COPY) return m_renderDevice->GetTransferQueue();
     return m_renderDevice->GetGraphicsQueue();
 }
 }  // namespace Muyo::RenderGraph

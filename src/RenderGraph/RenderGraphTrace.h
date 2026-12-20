@@ -42,6 +42,10 @@ struct TraceTimestamps
 {
     uint32_t validBitsGraphics = 0;  ///< `VkQueueFamilyProperties::timestampValidBits`; 0 means no timings at all.
     uint32_t validBitsCompute = 0;   ///< Same for the compute family; 0 means that lane is unmeasurable.
+    /// Same for the transfer family; 0 means the transfer lane is unmeasurable. On the RADV rows the
+    /// transfer queue shares family 1 with compute, so this equals `validBitsCompute`; a transfer-only
+    /// family reports its own bits and the graphics fallback reports the graphics bits.
+    uint32_t validBitsTransfer = 0;
     double periodNs = 0.0;           ///< `timestampPeriod`: nanoseconds per timestamp tick.
     /// True when compute and graphics timestamps share one clock domain: one queue family, or calibrated
     /// timestamps enabled with a successful sample for this execution.
@@ -62,6 +66,11 @@ struct TraceScope
     std::string deviceName;          ///< `VkPhysicalDeviceProperties::deviceName`.
     uint32_t graphicsFamily = 0;     ///< Queue family running graphics work.
     uint32_t computeFamily = 0;      ///< Queue family running async compute work.
+    /// Queue family running COPY work. Equal to `graphicsFamily` on a single-family device or in the
+    /// graphics fallback; equal to `computeFamily` on the RADV rows (family 1, queue 1); a distinct
+    /// transfer-only family where one exists. Defaults to 0 so a hand-built trace scope that predates M11
+    /// maps COPY segments to the graphics family, matching the single-family fallback.
+    uint32_t transferFamily = 0;
     bool bDedicatedCompute = false;  ///< False when there is one family, so no async compute at all.
     uint32_t inFlightCount = 1;      ///< Executions that may be in flight at once.
     TraceTimestamps timestamps;      ///< What can be timed on these queues.
@@ -103,8 +112,9 @@ enum class TraceWaitReason : uint8_t
 /// Why one segment must run after another.
 enum class TraceEdgeKind : uint8_t
 {
-    Transfer,    ///< A resource is handed over across a queue-family boundary.
-    QueueOrder,  ///< Both segments submit to the same queue, so program order already orders them.
+    Transfer,         ///< A resource is handed over across a queue-family boundary.
+    QueueOrder,       ///< Both segments submit to the same queue, so program order already orders them.
+    QueueDependency,  ///< Two queues in the same family share a resource: a timeline wait, no hand-over.
 };
 
 /// An ordering constraint between two segments, **with its cause**.
@@ -217,8 +227,9 @@ struct RenderGraphTrace
     /// compatibility statement to tools, not to linkers. Version 2 adds `nodes[].gpu`, `queues`, and fills
     /// `capabilities.timings` after query readback (version 1 reserved the timestamp fields and always
     /// reported `timings: false`). Version 3 adds each image barrier's subresource range
-    /// (`mip_base`, `mip_count`, `layer_base`, `layer_count`).
-    uint32_t schema = 3;
+    /// (`mip_base`, `mip_count`, `layer_base`, `layer_count`). Version 4 adds the transfer queue's
+    /// family and timestamp valid bits, and `queue-dependency` edges for same-family queue waits.
+    uint32_t schema = 4;
     uint64_t execution = 0;              ///< Execution counter; engine-lifetime, not per-frame.
     TraceScope scope;                    ///< Device and topology that produced this trace.
     std::vector<TraceNode> nodes;        ///< Every compiled node, in compiled order.

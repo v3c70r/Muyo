@@ -130,32 +130,56 @@ Re-verifying that stride rule on the RDNA3/RDNA4 hosts (where `imageDescriptorSi
 
 | Row | Device / host | Driver, Mesa, API | Loader / VVL | Descriptor sizes (S/I/B/AS) | Run record |
 | --- | --- | --- | --- | --- | --- |
-| RDNA2 | `AMD Radeon Graphics (RADV REMBRANDT)` / `qgu-z13`, Radeon 680M | RADV, Mesa 26.3.1 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 64 / 16 / 16 | **Measured on the M7 stack head (M12b+M4+M5+M6+M9+M7, 2026-12-20), Debug / Release / Debug+RT / Release+RT:** `tests` 1802 assertions / 137 cases; `rg_tests` 112 cases (111 passed, 1 skipped) / 2836 assertions in all four; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages; skip is the pre-existing `maxResourceHeapSize` case. The MSAA cases ran on 2x/4x RGBA8 colour resolves (resolved target sampled from the dedicated compute queue), alpha-to-coverage, every reported depth resolve mode (`supportedDepthResolveModes=0x2f`), a combined `D32_SFLOAT_S8_UINT` resolve and the queried stencil mask (`supportedStencilResolveModes=0x2d`, `independentResolve=1`, `independentResolveNone=1`); `D24_UNORM_S8_UINT` reports unsupported. Earlier: batch-2 stack head (M12b+M4+M5+M6+M9, 2026-12-19) `tests` 1714/130, `rg_tests` 99 cases / 2234 assertions; M9 alone at `325700f` `tests` 1395/114, `rg_tests` 74 cases / 1413 assertions (RT 1414). |
-| RDNA3 | `AMD Radeon 740M Graphics (RADV PHOENIX2)` / `qgu-mini-builder` | RADV, Mesa 26.3.1 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 32 / 16 / 16 | **Measured on the batch-2 stack head (M12b+M4+M5+M6+M9, `c304cc3`, 2026-12-19), headless Debug:** `tests` 1714 assertions / 130 cases; `rg_tests` 99 cases (98 passed, 1 skipped) / 2233 assertions; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages; skip is `maxResourceHeapSize`; mesh, task, ray-query, RT-pipeline, AS and cooperative-matrix tiers supported. Earlier: 2026-12-18 `d636ee7` row (`tests` 1012/95; `rg_tests` 49+2 / 656) and `325700f` stack (1395/114; 73 cases / 1409). |
-| RDNA4 | `AMD Radeon AI PRO R9700 (RADV GFX1201)` / `qgu-big-brain`, GPU0 (`0000:03:00.0`) | RADV, Mesa 26.3.2 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 32 / 16 / 16 | **Measured on the batch-2 stack head (M12b+M4+M5+M6+M9, `c304cc3`, 2026-12-19), headless Debug, GPU0 only (`DRI_PRIME=pci-0000_03_00_0!`, GPU1 untouched):** `tests` 1714 assertions / 130 cases; `rg_tests` 99 cases (98 passed, 1 skipped) / 2233 assertions; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages; skip is `maxResourceHeapSize`; mesh, task, ray-query, RT-pipeline, AS and cooperative-matrix tiers supported. Earlier: 2026-12-18 `d636ee7` row (`tests` 1012/95; `rg_tests` 49+2 / 656) and `325700f` stack (1395/114; 73 cases / 1409). |
+| RDNA2 | `AMD Radeon Graphics (RADV REMBRANDT)` / `qgu-z13`, Radeon 680M | RADV, Mesa 26.3.1 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 64 / 16 / 16 | **Measured on the M11 stack head (M12b+M4+M5+M6+M9+M8+M7+M13a+M13b+M11, 2026-12-20), Debug / Release / Debug+RT / Release+RT:** `tests` 2213 assertions / 159 cases; `rg_tests` 133 cases (130 passed, 3 skipped) / 3374 assertions in all four; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages. Skips: the pre-existing `maxResourceHeapSize` case plus M11's two topology rows (`dedicated transfer-only family` and `single-family fallback`, both skipped loudly on RADV). M11 topology: `non-graphics-queue`, family 1 queue 1, `maintenance10=enabled`, `validBitsTransfer=64`. The MSAA cases ran on 2x/4x RGBA8 colour resolves (resolved target sampled from the dedicated compute queue), alpha-to-coverage, every reported depth resolve mode (`supportedDepthResolveModes=0x2f`), a combined `D32_SFLOAT_S8_UINT` resolve and the queried stencil mask (`supportedStencilResolveModes=0x2d`, `independentResolve=1`, `independentResolveNone=1`); `D24_UNORM_S8_UINT` reports unsupported. Earlier: M7 stack head `tests` 1802/137, `rg_tests` 112 (111/1 skipped) / 2836; batch-2 stack head `tests` 1714/130, `rg_tests` 99 / 2234; M9 alone at `325700f` `tests` 1395/114, `rg_tests` 74 / 1413 (RT 1414). |
+| RDNA3 | `AMD Radeon 740M Graphics (RADV PHOENIX2)` / `qgu-mini-builder` | RADV, Mesa 26.3.1 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 32 / 16 / 16 | **Measured on the batch-3 stack head (M8+M7+M13a+M13b+M11, `89b51ac`, 2026-12-20), headless Debug:** `tests` 2213 assertions / 159 cases; `rg_tests` 133 cases (130 passed, 3 skipped) / 3373 assertions; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages; skips are `maxResourceHeapSize` plus M11's two topology rows; `VK_LAYER_KHRONOS_profiles` was available (M8 lower-tier cases ran); mesh, task, ray-query, RT-pipeline, AS, cooperative-matrix, independentBlend/logicOp/dualSrcBlend/depthBiasClamp and vertexInputDynamicState tiers supported. M11 topology: families 0 (graphics+compute+transfer, 1 queue), 1 (compute+transfer, 4 queues), 2 and 3 (`[none]`, 1 queue each, ts=64), 4 (sparse, 1 queue, ts=0) - `non-graphics-queue`, family 1 queue 1, `maintenance10=enabled`, `validBitsTransfer=64`. Earlier: batch-2 `c304cc3` (`tests` 1714/130; `rg_tests` 99 (98+1) / 2233), 2026-12-18 `d636ee7` (`tests` 1012/95; `rg_tests` 49+2 / 656) and `325700f` stack (1395/114; 73 cases / 1409). |
+| RDNA4 | `AMD Radeon AI PRO R9700 (RADV GFX1201)` / `qgu-big-brain`, GPU0 (`0000:03:00.0`) | RADV, Mesa 26.3.2 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 32 / 16 / 16 | **Measured on the batch-3 stack head (M8+M7+M13a+M13b+M11, `89b51ac`, 2026-12-20), headless Debug, GPU0 only (`DRI_PRIME=pci-0000_03_00_0!`, GPU1 untouched):** `tests` 2213 assertions / 159 cases; `rg_tests` 133 cases (129 passed, 4 skipped) / 3320 assertions; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages; skips are `maxResourceHeapSize`, M11's two topology rows and the M8 profiles-layer case (`VK_LAYER_KHRONOS_profiles` is not available from this host's loader/SDK, so the lower-tier profiles case self-skipped loudly and its assertions are absent: 3320 vs 3373); mesh, task, ray-query, RT-pipeline, AS, cooperative-matrix, independentBlend/logicOp/dualSrcBlend/depthBiasClamp and vertexInputDynamicState tiers supported. M11 topology: families 0 (graphics+compute+transfer, 1 queue), 1 (compute+transfer, 4 queues), 2 and 3 (`[none]`, 1 queue each, ts=64), 4 (sparse, 1 queue, ts=0) - `non-graphics-queue`, family 1 queue 1, `maintenance10=enabled`, `validBitsTransfer=64`. Earlier: batch-2 `c304cc3` (`tests` 1714/130; `rg_tests` 99 (98+1) / 2233), 2026-12-18 `d636ee7` (`tests` 1012/95; `rg_tests` 49+2 / 656) and `325700f` stack (1395/114; 73 cases / 1409). |
 
 The RDNA3 and RDNA4 rows above are their last measurements on those hosts (batch-2 stack head);
-the M7 rows for them are recorded when the stack head is run there, and the RDNA2 row is the M7
-hardware evidence in this change.
+the M7/M13 rows for them are recorded when the stack head is run there, and the RDNA2 row is the
+M7/M13/M11 hardware evidence in this change.
 
-The single default and RT RDNA2 skip is `Descriptor heap: a failed Initialize leaves the service shut down`
-(the device's `maxResourceHeapSize` is too large to exceed with a `uint32_t` `ringSlots`). The earlier
-RT-only `DescriptorHeapService: AS direct decision follows the queried descriptor size` skip was removed by
-M4's runtime tiers and M5's root-data representation. The two `VUID-vkWaitForFences-pFences-parameter`
-messages are deliberate: one provoked validation error from the `Debug callback: a validation error aborts in
-every build configuration` case, printed once as `[ERROR]` and once in the `[FATAL]` abort report.
+The three RDNA2 skips are the pre-existing `Descriptor heap: a failed Initialize leaves the service shut
+down` case (the device's `maxResourceHeapSize` is too large to exceed with a `uint32_t` `ringSlots`) and
+M11's two topology rows: `RenderGraph transfer queue: a dedicated transfer-only family row skips loudly
+when absent` (RADV has no transfer-only family) and `RenderGraph transfer queue: single-family fallback
+runs COPY on the graphics queue` (RADV has an asynchronous transfer queue). The earlier RT-only
+`DescriptorHeapService: AS direct decision follows the queried descriptor size` skip was removed by M4's
+runtime tiers and M5's root-data representation. The two `VUID-vkWaitForFences-pFences-parameter`
+messages are deliberate: one provoked validation error from the `Debug callback: a validation error aborts
+in every build configuration` case, printed once as `[ERROR]` and once in the `[FATAL]` abort report.
 
-The RDNA2 device lines recorded from the M13b `rg_tests` run (Debug, 2026-12-20); M4 adds a `feature tiers:`
+**M11 topology rows (2026-12-20).** The full device case only needs the shaderless COPY/graphics path, so it
+was also run under the other two ICDs on this host to exercise the two modes RADV does not provide, with
+`Device topology` + `RenderGraph transfer queue` as the filter:
+
+- **llvmpipe** (`LLVM 21.1.8, 256 bits`, Mesa 26.3.1): 10 cases (7 passed, 3 skipped) / 109 assertions;
+  one family `0[graphics+compute+transfer+sparse]x2(ts=64)`, transfer `0/queue0 mode=graphics-fallback`
+  (COPY on the graphics queue). The single-family fallback case ran and passed here; the same-family and
+  dedicated-transfer-only rows skipped loudly.
+- **AMDVLK** (`AMD open-source driver 2025.Q2.1 (LLPC)`, API 1.4.313): 10 cases (7 passed, 3 skipped) / 149
+  assertions; families 0 (8 queues), 1 compute+transfer (8), 2 transfer-only (1); transfer
+  `2/queue0 mode=transfer-only-family`. The dedicated-transfer-only row ran and passed; the depth-aspect
+  COPY case fell back to the graphics queue because AMDVLK exposes no `maintenance10`; the same-family and
+  transfer-timing rows skipped loudly (`validBitsTransfer=0`, because query-pool commands cannot run on a
+  transfer-only family). AMDVLK remains excluded from the heap support matrix; this is topology evidence for
+  the transfer selection only.
+
+On RDNA2, RDNA3 and RDNA4 the measured family 1 is compute+transfer with four queues, so all three take
+`NonGraphicsQueue` (queue 1); none exposes a transfer-only family.
+
+The RDNA2 device lines recorded on the M11 stack head (Debug, 2026-12-20); the main line reports every
+family, the compute selection, the transfer family/queue/mode and `maintenance10`; M4 adds a `feature tiers:`
 line to every `[test device]` record, M7 adds the depth/stencil resolve fields to it and the
 optional-raster/depth-resolve `[device]` line, and M13b adds `vertexInputDynamicState` to the feature tiers
 and to the `[heap test device]` capability line:
 
 ```text
-[test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA, loader=1.4.363) - validation: layer=enabled, messenger=installed, heap: descriptorHeap=supported (not enabled), shaderStorageBufferArrayNonUniformIndexing=not enabled, optional-raster: depthClamp=on, fillModeNonSolid=on, sampleRateShading=on, independentBlend=on, logicOp=on, dualSrcBlend=on, depthBiasClamp=on, depthResolveModes=0x2f, stencilResolveModes=0x2d, independentResolve=1, independentResolveNone=1, mesh: meshShader=supported (not enabled), taskShader=supported (not enabled), timestamps: validBits gfx=64 compute=64, period=10 ns, calibrated=supported/not-requested, shared-clock=no, families graphics=0, compute=1 (dedicated compute family present, the COMPUTE segment runs on it)
+[test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA, loader=1.4.363) - validation: layer=enabled, messenger=installed, heap: descriptorHeap=supported (not enabled), shaderStorageBufferArrayNonUniformIndexing=not enabled, optional-raster: depthClamp=on, fillModeNonSolid=on, sampleRateShading=on, independentBlend=on, logicOp=on, dualSrcBlend=on, depthBiasClamp=on, depthResolveModes=0x2f, stencilResolveModes=0x2d, independentResolve=1, independentResolveNone=1, maintenance10=enabled, mesh: meshShader=supported (not enabled), taskShader=supported (not enabled), timestamps: validBits gfx=64 compute=64 transfer=64, period=10 ns, calibrated=supported/not-requested, shared-clock=no, graphics-family=0, families: 0[graphics+compute+transfer+sparse]x1(ts=64); 1[compute+transfer+sparse]x4(ts=64); 2[sparse]x1(ts=0); compute=1 (dedicated compute family, COMPUTE segments run on it); transfer=1/queue1 mode=non-graphics-queue (async transfer queue, COPY runs on it)
 [test device] AMD Radeon Graphics (RADV REMBRANDT) feature tiers: meshShader=supported/not-enabled, taskShader=supported/not-enabled, accelerationStructure=supported/not-enabled, rayQuery=supported/not-enabled, rayTracingPipeline=supported/not-enabled, storageBuffer16BitAccess=supported+enabled, uniformAndStorageBuffer16BitAccess=supported+enabled, shaderFloat16=supported+enabled, shaderInt16=supported+enabled, shaderInt8=supported+enabled, storageBuffer8BitAccess=supported+enabled, uniformAndStorageBuffer8BitAccess=supported+enabled, shaderIntegerDotProduct=supported+enabled, shaderBufferInt64Atomics=supported+enabled, shaderSharedInt64Atomics=supported+enabled, cooperativeMatrix=unsupported, vertexInputDynamicState=supported/not-enabled
 [device] AMD Radeon Graphics (RADV REMBRANDT): optional raster: depthClamp=on, fillModeNonSolid=on, sampleRateShading=on, independentBlend=on, logicOp=on, dualSrcBlend=on, depthBiasClamp=on; depth/stencil resolve: depthModes=0x2f stencilModes=0x2d independentResolve=1 independentResolveNone=1
-[heap test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA) - validation: layer enabled, messenger=installed; heap: descriptorHeap=supported (enabled), shaderStorageBufferArrayNonUniformIndexing=supported (enabled); mesh: VK_EXT_mesh_shader=supported (enabled), taskShader=supported (not enabled), vertexInputDynamicState=supported (enabled), maxMeshOutputVertices=256, maxMeshOutputPrimitives=256; limits: maxStorageBufferRange=4294967295, maxUniformBufferRange=4294967295, maxPushDataSize=256
+[heap test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA) - validation: layer enabled, messenger=installed; heap: descriptorHeap=supported (enabled), shaderStorageBufferArrayNonUniformIndexing=supported (enabled); mesh: VK_EXT_mesh_shader=supported (enabled), taskShader=supported (not enabled), vertexInputDynamicState=supported (enabled), maxMeshOutputVertices=256, maxMeshOutputPrimitives=256; limits: maxStorageBufferRange=4294967295, maxUniformBufferRange=4294967295, maxPushDataSize=256; maintenance10=enabled; families: 0[graphics+compute+transfer+sparse]x1(ts=64); 1[compute+transfer+sparse]x4(ts=64); 2[sparse]x1(ts=0); compute=1 (dedicated compute family, COMPUTE segments run on it); transfer=1/queue1 mode=non-graphics-queue (async transfer queue, COPY runs on it)
 [heap test device] AMD Radeon Graphics (RADV REMBRANDT) feature tiers: meshShader=supported+enabled, taskShader=supported/not-enabled, accelerationStructure=supported/not-enabled, rayQuery=supported/not-enabled, rayTracingPipeline=supported/not-enabled, storageBuffer16BitAccess=supported+enabled, uniformAndStorageBuffer16BitAccess=supported+enabled, shaderFloat16=supported+enabled, shaderInt16=supported+enabled, shaderInt8=supported+enabled, storageBuffer8BitAccess=supported+enabled, uniformAndStorageBuffer8BitAccess=supported+enabled, shaderIntegerDotProduct=supported+enabled, shaderBufferInt64Atomics=supported+enabled, shaderSharedInt64Atomics=supported+enabled, cooperativeMatrix=unsupported, vertexInputDynamicState=supported+enabled
+[heap structured probe] 3 records x 61 words matched the uploaded bytes exactly (record stride 448; offsets 0/16/20/24/48/60/64/320/416/432)
 ```
 
 For RDNA3 and RDNA4 the recorded device-line fields are `AMD Radeon 740M Graphics (RADV PHOENIX2)` /
@@ -338,6 +362,18 @@ The rules a caller meets:
   exists only when you pass a `surface`. For compute, a dedicated compute-only family is preferred
   and any compute-capable family - usually the graphics one - is the fallback; `IsComputeQueueDedicated()`
   says which happened.
+- **Transfer queue (M11, #403).** A transfer-capable queue is selected **by queue flags, never by family
+  index**, in this order: a transfer-only family (no graphics or compute bit; AMDVLK exposes one), then a
+  second queue on a transfer-capable **non-graphics** family (RADV family 1 on RDNA2/RDNA3/RDNA4: compute
+  is queue 0, transfer is queue 1), then the graphics queue as the fallback. `GetTransferQueueMode()` names
+  the selected mode (`graphics-fallback`, `non-graphics-queue`, `transfer-only-family`),
+  `HasAsyncTransferQueue()` is true when COPY work runs on a queue other than the graphics queue, and
+  `IsTransferQueueDedicated()` is true only for a transfer-only family. All three modes are reported in
+  the `[test device]` topology line together with every queue family's flags, queue count and timestamp
+  bits. A non-graphics transfer queue may not copy depth/stencil image aspects unless
+  `VK_KHR_maintenance10`'s `maintenance10` feature is enabled; `CreateDevice` enables it when the physical
+  device reports it, and the graph otherwise schedules a depth/stencil-aspect COPY node on the graphics
+  queue. `IsMaintenance10Enabled()` reports what was enabled.
 - **Calibrated timestamps is request-only.** The device enables no calibrated-timestamps extension on
   your behalf; when you request one it resolves the matching entry point and reports whether the device
   and a host time domain are calibrateable through `GetTimestampCapabilities()`. A dedicated-compute
@@ -368,7 +404,13 @@ return "unsupported" before `CreateDevice`:
 | `IsRayTracingSupported()` | the runtime RT-pipeline support answer; it no longer reflects a compile-time `FEATURE_RAY_TRACING` build flag |
 | `GetFeatureTierStatus(tier)` | not a predicate: returns `{bSupported, bEnabled}` for the optional feature tier |
 | `IsComputeQueueDedicated()` | a compute-capable family exists and differs from the graphics family |
+| `GetTransferQueueMode()` | not a predicate: returns `GraphicsFallback`, `NonGraphicsQueue` or `TransferOnlyFamily` |
+| `HasAsyncTransferQueue()` | the selected transfer queue is a queue other than the graphics queue (modes 2 and 3 above) |
+| `IsTransferQueueDedicated()` | the transfer queue is on a transfer-only family (mode 3); false on RADV family 1, which is compute+transfer |
+| `GetQueueFamilyTopology()` | not a predicate: every queue family with index, flags, queue count and `timestampValidBits` |
+| `IsMaintenance10Enabled()` | `CreateDevice` enabled `VK_KHR_maintenance10`'s `maintenance10` feature, needed for depth/stencil aspect copies on a non-graphics transfer queue |
 | `GetTimestampCapabilities()` | not a predicate: returns `validBitsGraphics`, `validBitsCompute`, `periodNs`, `bTimestampComputeAndGraphics`, `bCalibratedTimestampsSupported` / `bCalibratedTimestampsEnabled` and `bSharedClockDomain` |
+| `GetTimestampCapabilities()` (transfer fields) | returns `validBitsTransfer` for the selected transfer family as well as `validBitsGraphics`/`validBitsCompute`; a transfer-only family reports 0 because query-pool commands need a graphics, compute, video or optical-flow queue; `bSharedClockDomain` is true only when every lane is on one family or calibrated timestamps is enabled |
 
 `GetDescriptorHeapProperties()` returns the heap sizes and limits, and `GetDescriptorSize(type)` the
 implementation's host write size for a descriptor type. `GetCooperativeMatrixProperties()` returns
@@ -463,8 +505,12 @@ allocated against the device must be shut down before it as well.
 `GetGraphicsQueue()` is always valid after `CreateDevice`. `GetComputeQueue()` is
 `VK_NULL_HANDLE` when the device has no compute-capable family, and `GetPresentQueue()` when no
 surface was supplied. `GetImmediateQueue()` is the queue one-shot work is submitted on; it is the
-graphics queue. The family indices are `GetGraphicsQueueFamily()` and `GetComputeQueueFamily()` -
-the latter `UINT32_MAX` when there is none.
+graphics queue. `GetTransferQueue()` is always valid after `CreateDevice`; it is the graphics queue
+handle in the fallback mode and the selected transfer queue otherwise. The family indices are
+`GetGraphicsQueueFamily()`, `GetComputeQueueFamily()` - the latter `UINT32_MAX` when there is none - and
+`GetTransferQueueFamily()`, which is the graphics family in the fallback. `GetTransferQueueIndex()` is
+the queue index inside that family: 1 for RADV family 1 (queue 0 is compute), 0 for a transfer-only family
+or the fallback.
 
 `CreateCommandPools()` creates the pools the allocation helpers use:
 
@@ -474,6 +520,7 @@ the latter `UINT32_MAX` when there is none.
 | `AllocateReusablePrimaryCommandbuffer()` | per-frame | a frame's or a tick's work |
 | `AllocateComputeCommandBuffer()` | compute (only with a compute family) | work submitted to the compute queue |
 | `AllocateImmediateCommandBuffer()` | transient | the one-shot buffer `ExecuteImmediateCommand` uses |
+| `AllocateTransferCommandBuffer()` | transfer | work submitted to the selected transfer queue |
 
 Each returns a **primary** command buffer that is not yet recording, and each has a `Free…` partner
 that takes the handle by reference and must be called before `DestroyCommandPools()`. Every `Free*`
@@ -535,6 +582,41 @@ void PrepareForUpload(Muyo::VkRenderDevice& device, VkImage image)
   `RenderGraphExecuteInfo` (see [RenderGraph.md](RenderGraph.md)) or `vkQueueSubmit2` itself.
 
 Both abort through `VK_ASSERT` if the submission fails.
+
+## Transfer queue and async upload/readback
+
+Vulkan exposes uploads as transfer commands on a queue, and M11 gives the device a transfer-capable queue
+to put them on without hard-coding a topology. The selected mode is reported rather than implied:
+
+| Mode | Selected by | RADV RDNA2/RDNA3/RDNA4 | llvmpipe | AMDVLK |
+| --- | --- | --- | --- | --- |
+| `TransferOnlyFamily` | a family with `VK_QUEUE_TRANSFER_BIT` and neither graphics nor compute | not present | not present | family 2, queue 0 |
+| `NonGraphicsQueue` | a second queue (index 1) on a transfer-capable family without graphics | family 1, queue 1 (family 1 also hosts compute at queue 0) | not present | not first (transfer-only wins) |
+| `GraphicsFallback` | neither of the above | not used | single family 0, queue 0 | not used |
+
+On the RADV rows the transfer queue and the compute queue share family 1 but are two different queues,
+so they have **no implicit execution order**. A resource used by an async compute segment and then by a
+COPY segment stays in one family (no ownership release/acquire) but the executor emits a timeline wait on
+the producer segment (`RenderGraphQueueDependency`); a resource crossing between the graphics family and
+the transfer family gets the release/acquire hand-over and a timeline wait (`RenderGraphQueueTransfer`).
+The two are separate entries in the plan, so a same-family wait is never mistaken for an ownership
+transfer.
+
+A transfer-only family cannot execute query-pool commands
+(`VUID-vkCmdResetQueryPool-commandBuffer-cmdpool`), so `TimestampCapabilities::validBitsTransfer` is 0 there
+even when the family advertises timestamp bits: the graph records no queries on that lane and its intervals
+stay invalid rather than zero. Compute+transfer (RADV family 1) and graphics-fallback lanes are timed
+normally and report `validBitsTransfer` alongside the graphics and compute bits.
+
+Uploads and readbacks use the graph's COPY node path: a `QueueType::COPY` node records `vkCmdCopyBuffer`,
+`vkCmdCopyImageToBuffer` or its inverse on the selected transfer queue, the graph supplies the layout,
+ownership and hazard barriers, and `Execute(RenderGraphExecuteInfo)` submits without waiting so the caller
+can continue and wait on its own timeline or fence. That is the non-stalling steady-state path: it never
+calls `vkQueueWaitIdle`. The graph's `SetData` on an `IGraphBuffer` remains a setup-time helper (it records
+a staging copy through `ExecuteImmediateCommand`, which waits), and a streaming caller should stage through
+a COPY node instead. `docs/RenderGraph.md`, "Transfer queue, async upload and readback", has the graph-side
+contract, including cross-execution ownership and the maintenance10 depth/stencil fallback; the renderer's
+streaming integration is a follow-up.
 
 ## Memory
 

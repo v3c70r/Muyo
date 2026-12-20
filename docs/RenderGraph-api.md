@@ -94,6 +94,7 @@ Immutable between builds: `Execute()` only reads it. The definition carries ever
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1aa323f88a8e2e4844a62b41dcff28e69d"></a> `bool dynamicVertexInput` | True when the node's graphics pipeline leaves vertex input dynamic (`VERTEX_INPUT` in the effective [PSODesc::dynamicStates](#structmuyo11rendergraph11psodesc1a2988dcb577d0975b9c80678ee3bd1521) list); `BeginRendering` sets the declared bindings and attributes with `vkCmdSetVertexInputEXT` before the node's work.<br><br>False for a node without a graphics pipeline or one whose declaration does not list `VERTEX_INPUT`. |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1a0e026b30780de98398a4ee7ad924cb38"></a> `std::vector<VkVertexInputBindingDescription> vertexInputBindings` | Vertex input bindings `BeginRendering` sets when [dynamicVertexInput](#structmuyo11rendergraph11compiledrendergraphnode1aa323f88a8e2e4844a62b41dcff28e69d) is true. |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1a578803419f7650448b1d36bfb73332c6"></a> `std::vector<VkVertexInputAttributeDescription> vertexInputAttributes` | Vertex input attributes `BeginRendering` sets when [dynamicVertexInput](#structmuyo11rendergraph11compiledrendergraphnode1aa323f88a8e2e4844a62b41dcff28e69d) is true. |
+| <a id="structmuyo11rendergraph11compiledrendergraphnode1aa703028414345dba645ba29ffc0da385"></a> `bool bCopyRequiresGraphicsQueue` | True when this is a COPY node that transfers a depth or stencil image aspect.<br><br>A non-graphics transfer queue cannot perform that copy without `maintenance10`; the plan routes such a node to the graphics queue when the device did not enable it. |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1a33d6aefe1554727d1ee22343efcb0a46"></a> `VkPipeline pipeline` | Compiled pipeline, or `VK_NULL_HANDLE` for CPU nodes.<br><br>Every graph pipeline is created with `VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT` and `layout = VK_NULL_HANDLE` (B1b). |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1ad0fb5a0ed684f7820bd4706345837e62"></a> `bool bOwnsPipeline` | True when this node owns [pipeline](#structmuyo11rendergraph11compiledrendergraphnode1a33d6aefe1554727d1ee22343efcb0a46).<br><br>False for a pipeline reused from the builder's pipeline cache: [Destroy()](#structmuyo11rendergraph11compiledrendergraphnode1a17e4a6b157c0c1facbc430cac7082db9) must then leave it alive, because another node or the next Build still uses it. |
 | <a id="structmuyo11rendergraph11compiledrendergraphnode1a7f16700bcf154ce9c8cd586df3630b64"></a> `bool isRayTracing` | True when this node dispatches a ray tracing pipeline. |
@@ -161,25 +162,6 @@ A callback that validates a loaded shader's reflection before its module is crea
 
 The whole version as one comparable integer (`MUYO_RG_VERSION`), in Vulkan's layout.
 
-<a id="namespacemuyo11rendergraph1a70fd291994ae131ed226a58fbd775eba"></a>
-### `QueueType Muyo::RenderGraph::GetQueueKey(QueueType type, bool bAsync)`
-
-Resolve which queue a node's work runs on.
-
-Only an explicitly-marked async compute node uses the dedicated async compute queue; everything else (including non-async compute) follows the graphics queue.
-
-| Parameter | Description |
-| --- | --- |
-| `type` | Queue the node declared. |
-| `bAsync` | Whether the node opted into the async compute queue. |
-
-**Returns** — The queue key the node is scheduled on.
-
-<a id="namespacemuyo11rendergraph1a223cd3162203f3f1a5467469d68e7205"></a>
-### `enum class ResourceKind`
-
-The concrete Vulkan object kind behind a resource handle.
-
 <a id="namespacemuyo11rendergraph1a331fc4542a0e3b74d1422a314138e731"></a>
 ### `constexpr const char * VERSION_STRING`
 
@@ -205,6 +187,11 @@ Free rather than a member of the private `HWInfo` so it can be exercised against
 Stable string name identifying a resource, node or imported object in the graph.
 
 The same name used in `AddResource` / `ImportResource` is how nodes refer to it in their [ResourceUse](#structmuyo11rendergraph11resourceuse) lists.
+
+<a id="namespacemuyo11rendergraph1a223cd3162203f3f1a5467469d68e7205"></a>
+### `enum class ResourceKind`
+
+The concrete Vulkan object kind behind a resource handle.
 
 <a id="namespacemuyo1a913c4aea39407f0160fe8cca83684b1a"></a>
 ### `ShaderReflection Muyo::FetchShaderReflection(const SpirvCode &spirvCode)`
@@ -242,23 +229,6 @@ True when one of `vSupportedLayers` is the layer named `sName`.
 
 **Returns** — True when an entry's name equals `sName`.
 
-<a id="namespacemuyo11rendergraph1a052dcd6b4d94382e0c5f35b4c8ee182e"></a>
-### `enum class ResourceIOType`
-
-Whether a node reads or writes a resource. Drives barrier generation.
-
-<a id="namespacemuyo11rendergraph1ae966909a7d515498d03f48081ecce629"></a>
-### `uint32_t Muyo::RenderGraph::GetQueueFamilyForQueueType(QueueType queueType, const RenderGraphQueueFamilies &families)`
-
-Resolves a queue type to the Vulkan queue family it runs on.
-
-| Parameter | Description |
-| --- | --- |
-| `queueType` | A resolved queue key (as returned by [GetQueueKey](#namespacemuyo11rendergraph1a70fd291994ae131ed226a58fbd775eba)). |
-| `families` | Queue family indices for this device. |
-
-**Returns** — The Vulkan queue family the key runs on. Compute uses the compute family; graphics, ray tracing and CPU work follow the graphics family.
-
 <a id="namespacemuyo11rendergraph1a76abf889e764b0b6778bfba70f6b0341"></a>
 ### `enum class VertexInputMode`
 
@@ -274,6 +244,11 @@ Returns the name of the instance extension a debug messenger needs.
 **Returns** — `VK_EXT_DEBUG_UTILS_EXTENSION_NAME`, the instance extension a debug messenger needs.
 
 The device does not enable it by itself; this names it for a host that chooses to (#58).
+
+<a id="namespacemuyo11rendergraph1a052dcd6b4d94382e0c5f35b4c8ee182e"></a>
+### `enum class ResourceIOType`
+
+Whether a node reads or writes a resource. Drives barrier generation.
 
 <a id="namespacemuyo1ac572fe2588bda1aa6770f8fa828e79e6"></a>
 ### `bool Muyo::HasDeviceExtension(const std::vector<VkExtensionProperties> &vSupportedExtensions, const char *sName)`
@@ -352,6 +327,21 @@ Maps [VertexInputMode](#namespacemuyo11rendergraph1a76abf889e764b0b6778bfba70f6b
 
 - `std::invalid_argument` — when `mode` is not one of its enumerators.
 
+<a id="namespacemuyo11rendergraph1a820bd1730f6cb92736a56e7fbba49e98"></a>
+### `QueueType Muyo::RenderGraph::GetQueueKey(QueueType type, bool bAsync, bool bAsyncTransferQueue=false)`
+
+Resolve which queue a node's work runs on.
+
+An explicitly-marked async compute node uses the compute queue key. A COPY node uses the transfer queue key when the device selected an asynchronous transfer queue (`bAsyncTransferQueue`); without one it follows the graphics queue, keeping the single-family fallback's existing schedule. Everything else (including non-async compute) follows the graphics queue.
+
+| Parameter | Description |
+| --- | --- |
+| `type` | Queue the node declared. |
+| `bAsync` | Whether the node opted into the async compute queue. |
+| `bAsyncTransferQueue` | Whether COPY work has a queue distinct from the graphics queue. |
+
+**Returns** — The queue key the node is scheduled on.
+
 <a id="namespacemuyo1a317a697367584431d738c02131a5535f"></a>
 ### `const char * Muyo::FindUnsupportedDeviceExtension(const std::vector<const char *> &vRequestedExtensions, const std::vector<VkExtensionProperties> &vSupportedExtensions)`
 
@@ -395,13 +385,6 @@ The device layer reads shader files because both the pipeline-state builder and 
 
 - `std::runtime_error` — when the file cannot be opened, read, or is not a whole number of words.
 
-<a id="namespacemuyo11rendergraph1a2c900990bb8eddcde6c32292a4d55e03"></a>
-### `enum class ResourceUsage`
-
-The semantic role of a resource within a node.
-
-Together with [ResourceIOType](#namespacemuyo11rendergraph1a052dcd6b4d94382e0c5f35b4c8ee182e) this selects a `UsagePolicy` (barrier stage/access/layout), and for graphics nodes it also determines how the resource is bound (attachment, vertex buffer...).
-
 <a id="namespacemuyo1aaf2ea8359085b13323135a3483441e0b"></a>
 ### `VkResult Muyo::setDebugUtilsObjectName(VkDevice device, VkInstance instance, uint64_t objectHandle, VkObjectType objectType, const std::string &sName)`
 
@@ -418,6 +401,25 @@ Both handles are explicit, so a process with several devices names an object on 
 | `sName` | The name to attach. |
 
 **Returns** — The Vulkan result, or `VK_ERROR_EXTENSION_NOT_PRESENT` when the instance has no `vkSetDebugUtilsObjectNameEXT`.
+
+<a id="namespacemuyo11rendergraph1a2c900990bb8eddcde6c32292a4d55e03"></a>
+### `enum class ResourceUsage`
+
+The semantic role of a resource within a node.
+
+Together with [ResourceIOType](#namespacemuyo11rendergraph1a052dcd6b4d94382e0c5f35b4c8ee182e) this selects a `UsagePolicy` (barrier stage/access/layout), and for graphics nodes it also determines how the resource is bound (attachment, vertex buffer...).
+
+<a id="namespacemuyo11rendergraph1ae966909a7d515498d03f48081ecce629"></a>
+### `uint32_t Muyo::RenderGraph::GetQueueFamilyForQueueType(QueueType queueType, const RenderGraphQueueFamilies &families)`
+
+Resolves a queue type to the Vulkan queue family it runs on.
+
+| Parameter | Description |
+| --- | --- |
+| `queueType` | A resolved queue key (as returned by [GetQueueKey](#namespacemuyo11rendergraph1a820bd1730f6cb92736a56e7fbba49e98)). |
+| `families` | Queue family indices for this device. |
+
+**Returns** — The Vulkan queue family the key runs on. Compute uses the compute family; COPY uses the transfer family when one is recorded (otherwise the graphics family); graphics, ray tracing and CPU work follow the graphics family.
 
 <a id="namespacemuyo1aa3100ddae3b89b5f74e13c5b70c0d9c4"></a>
 ### `enum class FeatureTier`
@@ -514,6 +516,18 @@ Ends the innermost debug-utils label on a queue.
 | `device` | Device that owns `queue`. |
 | `queue` | Queue whose label is closed. |
 
+<a id="namespacemuyo11rendergraph1a4a0ca13d6f28be840110705132183448"></a>
+### `uint32_t Muyo::RenderGraph::GetQueueIndexForQueueType(QueueType queueType, const RenderGraphQueueFamilies &families)`
+
+Resolves a queue type to the queue index inside its family.
+
+| Parameter | Description |
+| --- | --- |
+| `queueType` | A resolved queue key. |
+| `families` | Queue family indices for this device. |
+
+**Returns** — The queue index. Graphics, compute and ray tracing use queue 0 (the compute family's first queue); COPY uses `families.transferQueueIndex`, which is 1 when the transfer queue is the second queue of a family that also hosts the compute queue.
+
 <a id="namespacemuyo1afc9dd11f9b133c38784f8b764cfc1710"></a>
 ### `ICaptureTool & Muyo::GetCaptureTool()`
 
@@ -542,13 +556,6 @@ Does nothing when the device has no `vkCmdBeginDebugUtilsLabelEXT` entry point.
 | `name` | Label text; consumed by the call. |
 | `color` | Unused; the label is colourless. |
 
-<a id="namespacemuyo11rendergraph1a0a148527089b6dc70843c55aa2e36a98"></a>
-### `enum class TraceBarrierKind`
-
-Which kind of barrier a recorded barrier is.
-
-An enum rather than a `const char*` because the first version used a bare pointer, and comparing it with `==` against a literal silently compared two `const char*` values from different translation units - which is exactly the kind of quiet false negative this record exists to prevent.
-
 <a id="namespacemuyo1a2cc25571b19b7b79d9672de9a3698f75"></a>
 ### `void Muyo::endMarker(VkDevice device, VkCommandBuffer cmd)`
 
@@ -558,6 +565,21 @@ Ends the innermost debug-utils label on a command buffer.
 | --- | --- |
 | `device` | Device that owns `cmd`. |
 | `cmd` | Command buffer whose label is closed. |
+
+<a id="namespacemuyo11rendergraph1ac270bf311dd19428c272679c30b30e74"></a>
+### `bool Muyo::RenderGraph::AreQueueTypesSameQueue(QueueType a, QueueType b, const RenderGraphQueueFamilies &families)`
+
+Reports whether two queue keys submit to the exact same Vulkan queue.
+
+Same family is not enough: compute and transfer share family 1 on RADV but submit to queue 0 and queue 1, and two different queues in one family have no implicit execution order. Their ordering needs a timeline wait ([RenderGraphQueueDependency](#structmuyo11rendergraph11rendergraphqueuedependency)), not a queue-family ownership transfer.
+
+| Parameter | Description |
+| --- | --- |
+| `a` | First queue key. |
+| `b` | Second queue key. |
+| `families` | Queue family indices for this device. |
+
+**Returns** — True when both keys resolve to the same family and queue index.
 
 <a id="namespacemuyo11rendergraph1aef5f7330ff673d4f39014d1e39758a57"></a>
 ### `bool Muyo::RenderGraph::IsValidSampleCount(VkSampleCountFlagBits sampleCount)`
@@ -570,10 +592,12 @@ Reports whether a value names one of Vulkan's seven sample counts.
 
 **Returns** — True when `sampleCount` is one of `VK_SAMPLE_COUNT_1_BIT` through `VK_SAMPLE_COUNT_64_BIT`; false for zero, a multi-bit mask or any value outside the enumeration.
 
-<a id="namespacemuyo11rendergraph1a6443bc81845189d9ed242f04d3efcf0e"></a>
-### `enum class TraceWaitReason`
+<a id="namespacemuyo11rendergraph1a0a148527089b6dc70843c55aa2e36a98"></a>
+### `enum class TraceBarrierKind`
 
-Why a segment waits.
+Which kind of barrier a recorded barrier is.
+
+An enum rather than a `const char*` because the first version used a bare pointer, and comparing it with `==` against a literal silently compared two `const char*` values from different translation units - which is exactly the kind of quiet false negative this record exists to prevent.
 
 <a id="namespacemuyo1ab4db704046772ec36c42e855f35f9b30"></a>
 ### `void Muyo::VKAssertFailed(VkResult result, const std::source_location &location)`
@@ -609,10 +633,10 @@ Returns the Vulkan feature name a tier reports.
 
 **Returns** — The Vulkan feature name (`rayQuery`, `shaderFloat16`...), or `"(unknown feature tier)"` for an out-of-range value.
 
-<a id="namespacemuyo11rendergraph1aa532a767789c61949b1da4040e242bb7"></a>
-### `enum class TraceEdgeKind`
+<a id="namespacemuyo11rendergraph1a6443bc81845189d9ed242f04d3efcf0e"></a>
+### `enum class TraceWaitReason`
 
-Why one segment must run after another.
+Why a segment waits.
 
 <a id="namespacemuyo11rendergraph1ab54f763d37390d0213834068d576d7a1"></a>
 ### `bool Muyo::RenderGraph::ResourceMatchesDesc(VkPhysicalDevice physicalDevice, const IGraphResource &resource, const ResourceDesc &desc)`
@@ -640,10 +664,19 @@ Finds an optional feature tier by the Vulkan feature name it reports.
 
 **Returns** — The matching tier, or nothing when the name is not an optional tier this device models.
 
-<a id="namespacemuyo11rendergraph1a71093d1913e92fdc97b197f44f941863"></a>
-### `using ResourceVersion = uint64_t`
+<a id="namespacemuyo11rendergraph1ac8432e728373d4bf8754ea31b11d6894"></a>
+### `uint64_t Muyo::RenderGraph::GetQueueIdentity(QueueType queueType, const RenderGraphQueueFamilies &families)`
 
-Monotonic version counter used to track resource writes across nodes.
+Identifies the exact Vulkan queue a key resolves to, as one integer.
+
+Used where a value must distinguish two queues in one family - the transient aliasing domain, for example: two transients whose uses run on queue 0 and queue 1 of family 1 cannot share a memory slot, because the graph orders an alias hand-over within one queue and the executor would not insert a wait for an aliased pair.
+
+| Parameter | Description |
+| --- | --- |
+| `queueType` | A resolved queue key. |
+| `families` | Queue family indices for this device. |
+
+**Returns** — `(family << 32) \| queueIndex`.
 
 <a id="namespacemuyo11rendergraph1a166fd83510c2a94a44b6d0a9ada92b5e"></a>
 ### `constexpr VkEnum Muyo::RenderGraph::ToVkIndexed(Enum value, const std::array<VkEnum, N> &table, const char *typeName)`
@@ -672,6 +705,43 @@ The bounds check is a runtime check and not an `assert`, per AGENTS section 3: t
 
 - `std::invalid_argument` — when `value` is not one of the enumerators.
 
+<a id="namespacemuyo11rendergraph1a71093d1913e92fdc97b197f44f941863"></a>
+### `using ResourceVersion = uint64_t`
+
+Monotonic version counter used to track resource writes across nodes.
+
+<a id="namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511"></a>
+### `void Muyo::VK_ASSERT(VkResult result, const std::source_location &location=std::source_location::current())`
+
+Assert that a Vulkan call succeeded, in **every** build configuration.
+
+Deliberately not `assert`: `NDEBUG` removes asserts, so a release build would ignore the failure and continue with whatever the call left behind - a null handle, an unallocated buffer - and the symptom would surface somewhere unrelated, with no diagnostic. Reports the failing result and the call site (obtained by default from `std::source_location::current()`), then aborts.
+
+Aborting rather than throwing keeps the ~70 call sites free of exception-safety requirements; every failure it guards (device or memory creation) is unrecoverable anyway. A function rather than a macro so qualified calls such as `Muyo::VK_ASSERT(...)` keep working.
+
+| Parameter | Description |
+| --- | --- |
+| `result` | Result of the Vulkan call. |
+| `location` | Call site, supplied by the default argument. |
+
+<a id="namespacemuyo11rendergraph1aa532a767789c61949b1da4040e242bb7"></a>
+### `enum class TraceEdgeKind`
+
+Why one segment must run after another.
+
+<a id="namespacemuyo11rendergraph1a10bdbfde8c7b21a5c631686463049fcf"></a>
+### `uint64_t Muyo::RenderGraph::HashSpirv(const std::vector<uint32_t> &code)`
+
+Hashes the SPIR-V words of a shader.
+
+| Parameter | Description |
+| --- | --- |
+| `code` | Shader SPIR-V words. |
+
+**Returns** — A word-wise FNV-1a hash identifying the shader content.
+
+This is the same function (and the same offset basis) the pipeline key uses for its shader hashes. It must stay so: changing either the iteration order or the constant changes every pipeline key and turns a shared cache into a cold one. The module cache and the pipeline cache therefore agree on what "the same shader" means.
+
 <a id="classmuyo11rendergraph11compiledrendergraph"></a>
 ### `class Muyo::RenderGraph::CompiledRenderGraph`
 
@@ -689,33 +759,6 @@ Owns the per-node GPU objects and the metadata an executor needs. It is immutabl
 | <a id="classmuyo11rendergraph11compiledrendergraph1a676d5691551138ce0ae6e75e5ae66ef6"></a> `const RenderGraphExecutionPlan & GetExecutionPlan() const` | The scheduling plan for the current nodes.<br><br>Returns: The plan. Read-only during execution. |
 | <a id="classmuyo11rendergraph11compiledrendergraph1a197a05767806ff713d3374f4b0684729"></a> `void Destroy(VkDevice device)` | Destroy every node's GPU objects and clear the node list.<br><br>Safe to call repeatedly.<br><br>Parameters: `device` - Device the objects were created on. |
 
-<a id="namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511"></a>
-### `void Muyo::VK_ASSERT(VkResult result, const std::source_location &location=std::source_location::current())`
-
-Assert that a Vulkan call succeeded, in **every** build configuration.
-
-Deliberately not `assert`: `NDEBUG` removes asserts, so a release build would ignore the failure and continue with whatever the call left behind - a null handle, an unallocated buffer - and the symptom would surface somewhere unrelated, with no diagnostic. Reports the failing result and the call site (obtained by default from `std::source_location::current()`), then aborts.
-
-Aborting rather than throwing keeps the ~70 call sites free of exception-safety requirements; every failure it guards (device or memory creation) is unrecoverable anyway. A function rather than a macro so qualified calls such as `Muyo::VK_ASSERT(...)` keep working.
-
-| Parameter | Description |
-| --- | --- |
-| `result` | Result of the Vulkan call. |
-| `location` | Call site, supplied by the default argument. |
-
-<a id="namespacemuyo11rendergraph1a10bdbfde8c7b21a5c631686463049fcf"></a>
-### `uint64_t Muyo::RenderGraph::HashSpirv(const std::vector<uint32_t> &code)`
-
-Hashes the SPIR-V words of a shader.
-
-| Parameter | Description |
-| --- | --- |
-| `code` | Shader SPIR-V words. |
-
-**Returns** — A word-wise FNV-1a hash identifying the shader content.
-
-This is the same function (and the same offset basis) the pipeline key uses for its shader hashes. It must stay so: changing either the iteration order or the constant changes every pipeline key and turns a shared cache into a cold one. The module cache and the pipeline cache therefore agree on what "the same shader" means.
-
 <a id="namespacemuyo11rendergraph1ab1968e9c8bb69040af7aab78e82afe35"></a>
 ### `constexpr bool Muyo::RenderGraph::IsWrite(ResourceIOType io)`
 
@@ -726,19 +769,6 @@ This is the same function (and the same offset basis) the pipeline key uses for 
 **Returns** — Whether the access writes the resource.
 
 One place instead of five: every check that asks "is this a write" has to answer the same way, and adding `HOST_WRITE` (#152) is the demonstration - the transient-lifetime validation counted writes by listing the enumerators, so a host write stopped being a write the moment a new one appeared.
-
-<a id="namespacemuyo11rendergraph1a57789d5a5cffe523a0524e5b565423e5"></a>
-### `constexpr const char * Muyo::RenderGraph::NameOf(ResourceIOType io)`
-
-Names an IO type, for diagnostics.
-
-| Parameter | Description |
-| --- | --- |
-| `io` | The IO type to name. |
-
-**Returns** — The name used in diagnostics.
-
-A switch with no default on purpose: adding a value becomes a warning here rather than a message that prints a number.
 
 <a id="namespacemuyo11rendergraph1a626d238ba25511527fc8cb2e6cdeafd9"></a>
 ### `constexpr VkPrimitiveTopology Muyo::RenderGraph::ToVkInputAssembly(PrimitiveTopology topology)`
@@ -754,6 +784,26 @@ Maps [PrimitiveTopology](#namespacemuyo11rendergraph1a65b8bfb4fc5d12472ae7554e31
 **Throws**
 
 - `std::invalid_argument` — when `topology` is not one of its enumerators.
+
+<a id="namespacemuyo11rendergraph1a57789d5a5cffe523a0524e5b565423e5"></a>
+### `constexpr const char * Muyo::RenderGraph::NameOf(ResourceIOType io)`
+
+Names an IO type, for diagnostics.
+
+| Parameter | Description |
+| --- | --- |
+| `io` | The IO type to name. |
+
+**Returns** — The name used in diagnostics.
+
+A switch with no default on purpose: adding a value becomes a warning here rather than a message that prints a number.
+
+<a id="namespacemuyo1aea9cda4bd3e6220ed10fad5826d1c427"></a>
+### `enum class TransferQueueMode`
+
+Which transfer-capable queue `CreateDevice` selected for `QueueType::COPY` work.
+
+The selection is by queue flags, never by family index (RDNA2 and RDNA3/RDNA4 number their families differently): a transfer-only family first, then a second queue on a transfer-capable non-graphics family, then the graphics queue as the fallback. The mode is reported by `GetTransferQueueMode()` and in the topology line.
 
 <a id="namespacemuyo1a79743688b2f8ddec457973058321e386"></a>
 ### `void Muyo::FatalError(std::string message, const std::source_location &location=std::source_location::current())`
@@ -803,18 +853,16 @@ The same idea as [FatalError](#namespacemuyo1a79743688b2f8ddec457973058321e386),
 | `message` | What failed. |
 | `location` | Call site, supplied by the default argument. |
 
-<a id="namespacemuyo11rendergraph1a43ed0482495fba69d5df20d4fab18bd5"></a>
-### `const char * Muyo::RenderGraph::NameOf(ResourceKind kind)`
+<a id="namespacemuyo1ababff615e6aa2c113e9453437c64b570"></a>
+### `const char * Muyo::TransferQueueModeName(TransferQueueMode mode)`
 
-Names a resource kind, for diagnostics.
+Names a transfer-queue selection mode.
 
 | Parameter | Description |
 | --- | --- |
-| `kind` | A resource kind. |
+| `mode` | Mode to name. |
 
-**Returns** — Its lower-case name, for diagnostics.
-
-An overload of [NameOf](#namespacemuyo11rendergraph1a57789d5a5cffe523a0524e5b565423e5) rather than a second `NameOfKind`, because every diagnostic that names a kind wants the same word and the existing overloads already cover a usage and an IO type.
+**Returns** — A stable lower-case name for diagnostics: `graphics-fallback`, `non-graphics-queue` or `transfer-only-family`.
 
 <a id="namespacemuyo11rendergraph1a07f1cc7992e03f85897df7708ca27d8b"></a>
 ### `std::unique_ptr<IGraphResource> Muyo::RenderGraph::AllocateResource(const ResourceDesc &desc, IGraphResourceAllocator &allocator, VkPhysicalDevice physicalDevice, const ResourceHandle &handle)`
@@ -831,6 +879,19 @@ The graph does not know whether the result is VMA-backed, and that is the point 
 | `handle` | Name to allocate under; used as the debug name. |
 
 **Returns** — The allocated resource.
+
+<a id="namespacemuyo11rendergraph1a43ed0482495fba69d5df20d4fab18bd5"></a>
+### `const char * Muyo::RenderGraph::NameOf(ResourceKind kind)`
+
+Names a resource kind, for diagnostics.
+
+| Parameter | Description |
+| --- | --- |
+| `kind` | A resource kind. |
+
+**Returns** — Its lower-case name, for diagnostics.
+
+An overload of [NameOf](#namespacemuyo11rendergraph1a57789d5a5cffe523a0524e5b565423e5) rather than a second `NameOfKind`, because every diagnostic that names a kind wants the same word and the existing overloads already cover a usage and an IO type.
 
 <a id="namespacemuyo11rendergraph1a4fbf1a6cb7d3939acaa9d4adb1bebef5"></a>
 ### `constexpr VkPolygonMode Muyo::RenderGraph::ToVkPolygonMode(FillMode fillMode)`
@@ -1004,6 +1065,21 @@ Both checks exist because neither is caught where the mistake is made: an out-of
 
 - `std::runtime_error` — if the range is zero-sized, out of bounds, or misaligned.
 
+<a id="namespacemuyo11rendergraph1a7930b62faf9c4c2dec297da668935ac4"></a>
+### `constexpr VkStencilOp Muyo::RenderGraph::ToVkStencilOp(uint8_t stencilOp)`
+
+Maps a `VkStencilOp` value stored in [StencilOpState](#structmuyo11rendergraph11stencilopstate) to the Vulkan enumerator.
+
+| Parameter | Description |
+| --- | --- |
+| `stencilOp` | Stencil operation value. |
+
+**Returns** — The `VkStencilOp` it names.
+
+**Throws**
+
+- `std::invalid_argument` — when `stencilOp` is not one of the `VkStencilOp` enumerators.
+
 <a id="namespacemuyo11rendergraph1a78155a74e34b88f19ccf49b76fbed7d6"></a>
 ### `RenderGraphTrace Muyo::RenderGraph::TracePlan(const RenderGraphExecutionPlan &plan, std::span<const TraceNodeView> nodes, const TraceScope &scope)`
 
@@ -1029,21 +1105,6 @@ Names an edge kind for a serialised trace.
 | `kind` | Kind to name. |
 
 **Returns** — The name used in serialised traces, e.g. `transfer`.
-
-<a id="namespacemuyo11rendergraph1a7930b62faf9c4c2dec297da668935ac4"></a>
-### `constexpr VkStencilOp Muyo::RenderGraph::ToVkStencilOp(uint8_t stencilOp)`
-
-Maps a `VkStencilOp` value stored in [StencilOpState](#structmuyo11rendergraph11stencilopstate) to the Vulkan enumerator.
-
-| Parameter | Description |
-| --- | --- |
-| `stencilOp` | Stencil operation value. |
-
-**Returns** — The `VkStencilOp` it names.
-
-**Throws**
-
-- `std::invalid_argument` — when `stencilOp` is not one of the `VkStencilOp` enumerators.
 
 <a id="namespacemuyo11rendergraph1ac8e47abde1fbdca245454d37f4f7b34a"></a>
 ### `const char * Muyo::RenderGraph::NameOf(TraceBarrierKind kind)`
@@ -1089,29 +1150,10 @@ Names a queue type for a serialised trace.
 
 **Returns** — The name used in serialised traces, e.g. `compute`.
 
-<a id="namespacemuyo11rendergraph1a92b0830e8b579fb48a58e98e6eb044f2"></a>
-### `std::string Muyo::RenderGraph::NameOfPipelineStages(VkPipelineStageFlags2 stages)`
+<a id="namespacemuyo11rendergraph1ad2f11e588ad2398e9dedf5084f7d1ef9"></a>
+### `using RenderGraphNodeCallback = std::function<void(RenderGraphNodeContext &)>`
 
-Render a stage mask as names, joined by `\|`, with `NONE` for an empty mask.
-
-An unrecognised bit renders as `0x…` rather than disappearing, so a new stage is visible in a trace instead of silently missing from it.
-
-| Parameter | Description |
-| --- | --- |
-| `stages` | Stage mask to render. |
-
-**Returns** — A name such as `COLOR_ATTACHMENT_OUTPUT` or `EARLY_FRAGMENT\|LATE_FRAGMENT`.
-
-<a id="namespacemuyo11rendergraph1aacc19cd32b7d579aeed06873ed6e9a43"></a>
-### `std::string Muyo::RenderGraph::NameOfAccesses(VkAccessFlags2 accesses)`
-
-Render an access mask as names, joined by `\|`, with `NONE` for an empty mask.
-
-| Parameter | Description |
-| --- | --- |
-| `accesses` | Access mask to render. |
-
-**Returns** — A name such as `SHADER_READ`, with unrecognised bits rendered as `0x…`.
+Callback a node provides to record its GPU or host work.
 
 <a id="namespacemuyo11rendergraph1ab903d14465aa006956b1b7a74ff83b0e"></a>
 ### `void Muyo::RenderGraph::ValidateImageSubresourceRange(const ResourceHandle &nodeName, const ResourceHandle &handle, const ImageSubresourceRange &range, uint32_t mipLevels, uint32_t arrayLayers)`
@@ -1132,15 +1174,34 @@ Free and device-free, like [ValidateBufferRange](#namespacemuyo11rendergraph1aa3
 
 - `std::runtime_error` — if the range covers no mip levels or array layers, or extends past the image's mip-level or array-layer count.
 
-<a id="namespacemuyo11rendergraph1ad2f11e588ad2398e9dedf5084f7d1ef9"></a>
-### `using RenderGraphNodeCallback = std::function<void(RenderGraphNodeContext &)>`
+<a id="namespacemuyo11rendergraph1a92b0830e8b579fb48a58e98e6eb044f2"></a>
+### `std::string Muyo::RenderGraph::NameOfPipelineStages(VkPipelineStageFlags2 stages)`
 
-Callback a node provides to record its GPU or host work.
+Render a stage mask as names, joined by `\|`, with `NONE` for an empty mask.
+
+An unrecognised bit renders as `0x…` rather than disappearing, so a new stage is visible in a trace instead of silently missing from it.
+
+| Parameter | Description |
+| --- | --- |
+| `stages` | Stage mask to render. |
+
+**Returns** — A name such as `COLOR_ATTACHMENT_OUTPUT` or `EARLY_FRAGMENT\|LATE_FRAGMENT`.
 
 <a id="namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea"></a>
 ### `constexpr uint32_t MAX_COLOR_ATTACHMENTS`
 
 Maximum number of color attachments a node can declare.
+
+<a id="namespacemuyo11rendergraph1aacc19cd32b7d579aeed06873ed6e9a43"></a>
+### `std::string Muyo::RenderGraph::NameOfAccesses(VkAccessFlags2 accesses)`
+
+Render an access mask as names, joined by `\|`, with `NONE` for an empty mask.
+
+| Parameter | Description |
+| --- | --- |
+| `accesses` | Access mask to render. |
+
+**Returns** — A name such as `SHADER_READ`, with unrecognised bits rendered as `0x…`.
 
 <a id="namespacemuyo11rendergraph1ac22afcb9ea526693d531ac61db6e6811"></a>
 ### `enum class BlendFactor`
@@ -1167,6 +1228,13 @@ NDJSON rather than an array so a capture file stays streamable and `tail -1` is 
 
 **Returns** — The object, without a trailing newline.
 
+<a id="namespacemuyo11rendergraph1a65dd6f3610cc1e7f488bf85ad7c6481a"></a>
+### `enum class ResolveMode`
+
+How a graphics node's multisample resolve combines the samples of its source attachment.
+
+The graph maps this to `VkResolveModeFlagBits`. A colour source accepts only `AVERAGE` (non-integer colour formats) or `SAMPLE_ZERO` (integer colour formats); a depth/stencil source accepts any mode the device reports in `VkPhysicalDeviceDepthStencilResolveProperties::supportedDepthResolveModes` or `supportedStencilResolveModes`. `MIN` and `MAX` are depth/stencil modes and are rejected for colour by name.
+
 <a id="namespacemuyo11rendergraph1af2525d8bcd2aa4b0e4eab5eed6e67228"></a>
 ### `std::string Muyo::RenderGraph::ToText(const RenderGraphTrace &trace)`
 
@@ -1179,13 +1247,6 @@ This is what a person reads in a log and what the debug panel's text tab shows, 
 | `trace` | Trace to render. |
 
 **Returns** — A multi-line block.
-
-<a id="namespacemuyo11rendergraph1a65dd6f3610cc1e7f488bf85ad7c6481a"></a>
-### `enum class ResolveMode`
-
-How a graphics node's multisample resolve combines the samples of its source attachment.
-
-The graph maps this to `VkResolveModeFlagBits`. A colour source accepts only `AVERAGE` (non-integer colour formats) or `SAMPLE_ZERO` (integer colour formats); a depth/stencil source accepts any mode the device reports in `VkPhysicalDeviceDepthStencilResolveProperties::supportedDepthResolveModes` or `supportedStencilResolveModes`. `MIN` and `MAX` are depth/stencil modes and are rejected for colour by name.
 
 <a id="namespacemuyo11rendergraph1a27096613f1b397d55be9442032811e4f"></a>
 ### `constexpr VkBlendFactor Muyo::RenderGraph::ToVkBlendFactor(BlendFactor blendFactor)`
@@ -1213,6 +1274,11 @@ Names a resolve mode, for diagnostics.
 
 **Returns** — The name used in diagnostics.
 
+<a id="namespacemuyo11rendergraph1a4ba5a1de8d808eaca6a66aa2b261eac1"></a>
+### `enum class BlendOp`
+
+Blend operation.
+
 <a id="namespacemuyo11rendergraph1ab87949e827a652da14f353f2de458c71"></a>
 ### `TraceGraph Muyo::RenderGraph::ToGraph(const RenderGraphTrace &trace)`
 
@@ -1235,22 +1301,6 @@ Render a graph as Graphviz DOT, which `dot -Tsvg` turns into an image with no br
 
 **Returns** — A DOT document.
 
-<a id="namespacemuyo11rendergraph1a3bb414be09a8814057d13e19ccd80d5f"></a>
-### `std::string Muyo::RenderGraph::ToMermaid(const TraceGraph &graph)`
-
-Render a graph as a Mermaid flowchart, which GitHub renders inline in issues, pull requests and markdown.
-
-| Parameter | Description |
-| --- | --- |
-| `graph` | Graph to render. |
-
-**Returns** — A Mermaid document.
-
-<a id="namespacemuyo11rendergraph1a4ba5a1de8d808eaca6a66aa2b261eac1"></a>
-### `enum class BlendOp`
-
-Blend operation.
-
 <a id="namespacemuyo11rendergraph1abb9da71a2f365cc44f5409c91ad9dc95"></a>
 ### `constexpr VkResolveModeFlagBits Muyo::RenderGraph::ToVkResolveMode(ResolveMode mode)`
 
@@ -1265,6 +1315,17 @@ Maps a [ResolveMode](#namespacemuyo11rendergraph1a65dd6f3610cc1e7f488bf85ad7c648
 **Throws**
 
 - `std::invalid_argument` — when `mode` is not one of the enumerators.
+
+<a id="namespacemuyo11rendergraph1a3bb414be09a8814057d13e19ccd80d5f"></a>
+### `std::string Muyo::RenderGraph::ToMermaid(const TraceGraph &graph)`
+
+Render a graph as a Mermaid flowchart, which GitHub renders inline in issues, pull requests and markdown.
+
+| Parameter | Description |
+| --- | --- |
+| `graph` | Graph to render. |
+
+**Returns** — A Mermaid document.
 
 <a id="namespacemuyo11rendergraph1aa7b12f28038f5d58efbce5c667eb8887"></a>
 ### `constexpr VkBlendOp Muyo::RenderGraph::ToVkBlendOp(BlendOp blendOp)`
@@ -1907,10 +1968,18 @@ The scheduling plan a build derives: its queue segments, its cross-queue transfe
 
 Queue family indices a plan resolves queue keys against.
 
+[graphics](#structmuyo11rendergraph11rendergraphqueuefamilies1a98e8e90dfe1481ded7edaa8dfe9ded50) and [compute](#structmuyo11rendergraph11rendergraphqueuefamilies1a61244395a20e58283d68224b9de87cd1) are the families selected for graphics and compute work; [compute](#structmuyo11rendergraph11rendergraphqueuefamilies1a61244395a20e58283d68224b9de87cd1) is `UINT32_MAX` when the device reports no compute-capable family. [transfer](#structmuyo11rendergraph11rendergraphqueuefamilies1ae026a188fda190df8e2769c794f57116) is the family selected for COPY work and is always a valid index when graphics work exists: in the graphics fallback it equals [graphics](#structmuyo11rendergraph11rendergraphqueuefamilies1a98e8e90dfe1481ded7edaa8dfe9ded50). [bAsyncTransferQueue](#structmuyo11rendergraph11rendergraphqueuefamilies1a4f7238db9b0bf858e2673c5612271744) is true when the transfer queue is distinct from the graphics queue (the `NonGraphicsQueue` and `TransferOnlyFamily` modes of [TransferQueueMode](#namespacemuyo1aea9cda4bd3e6220ed10fad5826d1c427)); only then does a COPY node become its own `QueueType::COPY` segment instead of merging into the graphics queue.
+
+[transferQueueIndex](#structmuyo11rendergraph11rendergraphqueuefamilies1a5e372e64bcdb2af3cbbb1520c5a2e242) is the queue index inside [transfer](#structmuyo11rendergraph11rendergraphqueuefamilies1ae026a188fda190df8e2769c794f57116); it matters only when [transfer](#structmuyo11rendergraph11rendergraphqueuefamilies1ae026a188fda190df8e2769c794f57116) shares a family with [compute](#structmuyo11rendergraph11rendergraphqueuefamilies1a61244395a20e58283d68224b9de87cd1) (RADV family 1: compute is queue 0, transfer is queue 1). Two segments on the same family but different [transferQueueIndex](#structmuyo11rendergraph11rendergraphqueuefamilies1a5e372e64bcdb2af3cbbb1520c5a2e242)/compute index are different queues and need an execution dependency wait even though no ownership transfer is required.
+
 | Member | Description |
 | --- | --- |
 | <a id="structmuyo11rendergraph11rendergraphqueuefamilies1a98e8e90dfe1481ded7edaa8dfe9ded50"></a> `uint32_t graphics` | Family that runs graphics and ray tracing work. |
 | <a id="structmuyo11rendergraph11rendergraphqueuefamilies1a61244395a20e58283d68224b9de87cd1"></a> `uint32_t compute` | Family that runs compute work. |
+| <a id="structmuyo11rendergraph11rendergraphqueuefamilies1ae026a188fda190df8e2769c794f57116"></a> `uint32_t transfer` | Family that runs COPY work; ignored means the graphics fallback. |
+| <a id="structmuyo11rendergraph11rendergraphqueuefamilies1a5e372e64bcdb2af3cbbb1520c5a2e242"></a> `uint32_t transferQueueIndex` | Queue index inside [transfer](#structmuyo11rendergraph11rendergraphqueuefamilies1ae026a188fda190df8e2769c794f57116) (1 for RADV family 1). |
+| <a id="structmuyo11rendergraph11rendergraphqueuefamilies1a4f7238db9b0bf858e2673c5612271744"></a> `bool bAsyncTransferQueue` | True when COPY work has its own queue distinct from graphics. |
+| <a id="structmuyo11rendergraph11rendergraphqueuefamilies1adeb82ca38ffa205c4874c746e5e026ee"></a> `bool bTransferQueueSupportsDepthStencilCopy` | True when the transfer queue may copy depth or stencil image aspects.<br><br>A non-graphics transfer queue needs `VK_KHR_maintenance10`'s `maintenance10` feature for that (`VUID-vkCmdCopyImageToBuffer- commandBuffer-10216`); when it is absent, a COPY node with a depth/stencil image use is scheduled on the graphics queue instead. Defaults true so the fallback and hand-built plans without a transfer family keep every COPY node on graphics. |
 
 <a id="structmuyo11rendergraph11rendergraphqueuesegment"></a>
 ### `struct Muyo::RenderGraph::RenderGraphQueueSegment`
@@ -1942,6 +2011,35 @@ Requires a release barrier when the producer segment ends and an acquire barrier
 | <a id="structmuyo11rendergraph11rendergraphqueuetransfer1add83a1d2b40555a8b3e534751f7ab8e2"></a> `uint32_t producerFamily` | Queue family handing it over. |
 | <a id="structmuyo11rendergraph11rendergraphqueuetransfer1adcb4a398c92dcd0a007a6cba5d769847"></a> `uint32_t consumerFamily` | Queue family taking ownership. |
 
+<a id="structmuyo11rendergraph11rendergraphqueuedependency"></a>
+### `struct Muyo::RenderGraph::RenderGraphQueueDependency`
+
+An execution-order wait between two queues in the **same** queue family.
+
+Two queues of one family have no implicit order: a segment on the compute queue (family 1, queue 0) and one on the transfer queue (family 1, queue 1) are as concurrent as two families would be. When the producer touches a resource the consumer next reads or writes, the consumer must wait on the producer's timeline value. Unlike [RenderGraphQueueTransfer](#structmuyo11rendergraph11rendergraphqueuetransfer) this is **not** an ownership hand-over - no release or acquire barrier is recorded - because ownership stays with the same family.
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11rendergraphqueuedependency1a20d0f58094ef5bf6a18d9c7615bdbf54"></a> `std::size_t producer` | Segment that last used the resource. |
+| <a id="structmuyo11rendergraph11rendergraphqueuedependency1a122dcb2906c4d0d03dfb7c8fdb7c4c22"></a> `std::size_t consumer` | Segment that next uses it. |
+| <a id="structmuyo11rendergraph11rendergraphqueuedependency1a3ba9b47065687ec9249c86678f36e4b3"></a> `ResourceHandle handle` | Resource whose shared use forces the order. |
+| <a id="structmuyo11rendergraph11rendergraphqueuedependency1adf39c6b4eeb2d78f1d60d96a84c8df07"></a> `uint32_t family` | Queue family both segments run on. |
+
+<a id="structmuyo11rendergraph11rendergraphcrossexecutiontransfer"></a>
+### `struct Muyo::RenderGraph::RenderGraphCrossExecutionTransfer`
+
+A resource whose ownership crosses queue families between two consecutive executions.
+
+The graph clears its per-execution access state at each `Execute`, so a resource whose first use is in one family and whose last use is in another would otherwise end the execution owned by the last family and start the next one with no acquire. The builder records a release from [lastFamily](#structmuyo11rendergraph11rendergraphcrossexecutiontransfer1a25f15e64c5d712798c2fad33ce6b09d4) to [firstFamily](#structmuyo11rendergraph11rendergraphcrossexecutiontransfer1a2c62bdc2f597d3c51ce070cba4c40205) at the end of the last-use segment and seeds an acquire from [lastFamily](#structmuyo11rendergraph11rendergraphcrossexecutiontransfer1a25f15e64c5d712798c2fad33ce6b09d4) at the next execution's first use. Only resources whose ownership really changes between executions appear here; a resource whose first and last uses are the same family - including every resource on a single-family fallback - needs no cross-execution barrier and is listed nowhere.
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11rendergraphcrossexecutiontransfer1ac3ed81d10c3eb558030397977b029c6a"></a> `ResourceHandle handle` | Resource crossing families between executions. |
+| <a id="structmuyo11rendergraph11rendergraphcrossexecutiontransfer1a7355b36a6d6832d56bde844f4bcb256c"></a> `std::size_t firstSegment` | First segment using the resource in an execution. |
+| <a id="structmuyo11rendergraph11rendergraphcrossexecutiontransfer1af6d55d746d571088c150ce2fa4e27d3e"></a> `std::size_t lastSegment` | Last segment using the resource in an execution. |
+| <a id="structmuyo11rendergraph11rendergraphcrossexecutiontransfer1a2c62bdc2f597d3c51ce070cba4c40205"></a> `uint32_t firstFamily` | Family of [firstSegment](#structmuyo11rendergraph11rendergraphcrossexecutiontransfer1a7355b36a6d6832d56bde844f4bcb256c). |
+| <a id="structmuyo11rendergraph11rendergraphcrossexecutiontransfer1a25f15e64c5d712798c2fad33ce6b09d4"></a> `uint32_t lastFamily` | Family of [lastSegment](#structmuyo11rendergraph11rendergraphcrossexecutiontransfer1af6d55d746d571088c150ce2fa4e27d3e). |
+
 <a id="structmuyo11rendergraph11rendergraphexecutionplan"></a>
 ### `struct Muyo::RenderGraph::RenderGraphExecutionPlan`
 
@@ -1953,10 +2051,14 @@ Tells an executor what to run where: which nodes are host-side, how the GPU node
 | --- | --- |
 | <a id="structmuyo11rendergraph11rendergraphexecutionplan1a36701b1dcc37e49656885ae447a3c456"></a> `std::vector<std::size_t> cpuNodes` | Compiled node indices that run host-side (`QueueType::CPU`).<br><br>They all run before any GPU segment is recorded, and belong to no segment. |
 | <a id="structmuyo11rendergraph11rendergraphexecutionplan1a3845f18eb6c40ff18d3fa0970ca03ae9"></a> `std::vector<RenderGraphQueueSegment> segments` | Contiguous per-queue runs of compiled nodes, in execution order. |
-| <a id="structmuyo11rendergraph11rendergraphexecutionplan1ad0c5ab59c70b12cd8976aacb1a6574af"></a> `std::vector<RenderGraphQueueTransfer> transfers` | Resources crossing a queue-family boundary between two segments. |
+| <a id="structmuyo11rendergraph11rendergraphexecutionplan1ad0c5ab59c70b12cd8976aacb1a6574af"></a> `std::vector<RenderGraphQueueTransfer> transfers` | Resources crossing a queue-family boundary between two segments: ownership release/acquire plus a timeline wait. |
+| <a id="structmuyo11rendergraph11rendergraphexecutionplan1a67dff75a3313a85d9c5e808efa9776fb"></a> `std::vector<RenderGraphQueueDependency> dependencies` | Execution-order waits between two queues of the same family: a timeline wait with no ownership release/acquire. |
+| <a id="structmuyo11rendergraph11rendergraphexecutionplan1abbd8a928994a425f90709f0f65d313ee"></a> `std::vector<RenderGraphCrossExecutionTransfer> crossExecution` | Resources whose ownership crosses a queue family between consecutive executions. |
 | <a id="structmuyo11rendergraph11rendergraphexecutionplan1a2a70928ccc0efd76c6f3c45e8d98c1c8"></a> `bool IsEmpty() const` | Reports whether the plan has any work.<br><br>Returns: True when the graph has no GPU work to run. |
 | <a id="structmuyo11rendergraph11rendergraphexecutionplan1a3c046cbcc0ab6d98136890eff6b9641a"></a> `std::size_t GetSegmentCount() const` | The number of queue segments in the plan.<br><br>Returns: Number of queue segments. |
 | <a id="structmuyo11rendergraph11rendergraphexecutionplan1a93011c1ddc8a016c42f7d4dafec76a2b"></a> `std::size_t GetTransferCount() const` | The number of cross-queue transfers in the plan.<br><br>Returns: Number of cross-queue transfers. |
+| <a id="structmuyo11rendergraph11rendergraphexecutionplan1a5424a3ad4d8a813b3eb5c79dc99d14cd"></a> `std::size_t GetDependencyCount() const` | The number of same-family queue dependencies in the plan.<br><br>Returns: Number of same-family queue dependency waits. |
+| <a id="structmuyo11rendergraph11rendergraphexecutionplan1a3057d440e782a712b4cd021f31715ef5"></a> `std::size_t GetCrossExecutionCount() const` | The number of resources whose ownership crosses families between executions.<br><br>Returns: Number of cross-execution transfers. |
 
 
 <a id="rendergraphnodecontext8h"></a>
@@ -2366,6 +2468,7 @@ Recorded so a trace states its own scope: a run whose queue family has no timest
 | --- | --- |
 | <a id="structmuyo11rendergraph11tracetimestamps1ad8439e0e956309c6b0e69c73f81a4604"></a> `uint32_t validBitsGraphics` | `VkQueueFamilyProperties::timestampValidBits`; 0 means no timings at all. |
 | <a id="structmuyo11rendergraph11tracetimestamps1aaa6e79d0846f02baf0dd3cfe5f2273ec"></a> `uint32_t validBitsCompute` | Same for the compute family; 0 means that lane is unmeasurable. |
+| <a id="structmuyo11rendergraph11tracetimestamps1aaee268a1ec9a50adbfd6e8344fa015d4"></a> `uint32_t validBitsTransfer` | Same for the transfer family; 0 means the transfer lane is unmeasurable.<br><br>On the RADV rows the transfer queue shares family 1 with compute, so this equals [validBitsCompute](#structmuyo11rendergraph11tracetimestamps1aaa6e79d0846f02baf0dd3cfe5f2273ec); a transfer-only family reports its own bits and the graphics fallback reports the graphics bits. |
 | <a id="structmuyo11rendergraph11tracetimestamps1a6a57bb18f382e1dfaf98a583d0140f53"></a> `double periodNs` | `timestampPeriod`: nanoseconds per timestamp tick. |
 | <a id="structmuyo11rendergraph11tracetimestamps1a3c0085084d5142b7b779800114c576e9"></a> `bool bSharedDomain` | True when compute and graphics timestamps share one clock domain: one queue family, or calibrated timestamps enabled with a successful sample for this execution. |
 | <a id="structmuyo11rendergraph11tracetimestamps1adcf11b758e6b766c9a74895ff71626cf"></a> `bool bCalibrated` | True when host and GPU clocks were aligned for this execution (a calibrated-timestamp sample succeeded). |
@@ -2383,6 +2486,7 @@ A trace that does not name its device and topology can be quoted outside the con
 | <a id="structmuyo11rendergraph11tracescope1a351da9076743ef204377705b3efdd11d"></a> `std::string deviceName` | `VkPhysicalDeviceProperties::deviceName`. |
 | <a id="structmuyo11rendergraph11tracescope1aff3b372667becbee299d7c9152ebd994"></a> `uint32_t graphicsFamily` | Queue family running graphics work. |
 | <a id="structmuyo11rendergraph11tracescope1ae9e042b06f189d797c280ab5324c5443"></a> `uint32_t computeFamily` | Queue family running async compute work. |
+| <a id="structmuyo11rendergraph11tracescope1a39eaf89bd0561eb19e39271fca939c5e"></a> `uint32_t transferFamily` | Queue family running COPY work.<br><br>Equal to [graphicsFamily](#structmuyo11rendergraph11tracescope1aff3b372667becbee299d7c9152ebd994) on a single-family device or in the graphics fallback; equal to [computeFamily](#structmuyo11rendergraph11tracescope1ae9e042b06f189d797c280ab5324c5443) on the RADV rows (family 1, queue 1); a distinct transfer-only family where one exists. Defaults to 0 so a hand-built trace scope that predates M11 maps COPY segments to the graphics family, matching the single-family fallback. |
 | <a id="structmuyo11rendergraph11tracescope1a81a762f56f24bc036ef8b057221ff29c"></a> `bool bDedicatedCompute` | False when there is one family, so no async compute at all. |
 | <a id="structmuyo11rendergraph11tracescope1a2f85df21f8c38084ccddcd35a582227d"></a> `uint32_t inFlightCount` | Executions that may be in flight at once. |
 | <a id="structmuyo11rendergraph11tracescope1ac30e87a22088c4e2329cead033aa143a"></a> `TraceTimestamps timestamps` | What can be timed on these queues. |
@@ -2507,7 +2611,7 @@ Three layers live in one object:
 
 | Member | Description |
 | --- | --- |
-| <a id="structmuyo11rendergraph11rendergraphtrace1ab221a6e24c1c972f76f6251722cfce94"></a> `uint32_t schema` | Wire format version of the serialised form.<br><br>A *format* version, not the library's version: a bump is a compatibility statement to tools, not to linkers. Version 2 adds `[nodes](#structmuyo11rendergraph11rendergraphtrace1a2e0f59ff128e797c86da0bbd53b3ac3e)[].gpu`, [queues](#structmuyo11rendergraph11rendergraphtrace1a781fd27053fc92786d47ecd37b11bcca), and fills `capabilities.timings` after query readback (version 1 reserved the timestamp fields and always reported `timings: false`). Version 3 adds each image barrier's subresource range (`mip_base`, `mip_count`, `layer_base`, `layer_count`). |
+| <a id="structmuyo11rendergraph11rendergraphtrace1ab221a6e24c1c972f76f6251722cfce94"></a> `uint32_t schema` | Wire format version of the serialised form.<br><br>A *format* version, not the library's version: a bump is a compatibility statement to tools, not to linkers. Version 2 adds `[nodes](#structmuyo11rendergraph11rendergraphtrace1a2e0f59ff128e797c86da0bbd53b3ac3e)[].gpu`, [queues](#structmuyo11rendergraph11rendergraphtrace1a781fd27053fc92786d47ecd37b11bcca), and fills `capabilities.timings` after query readback (version 1 reserved the timestamp fields and always reported `timings: false`). Version 3 adds each image barrier's subresource range (`mip_base`, `mip_count`, `layer_base`, `layer_count`). Version 4 adds the transfer queue's family and timestamp valid bits, and `queue-dependency` edges for same-family queue waits. |
 | <a id="structmuyo11rendergraph11rendergraphtrace1a423a7aa42170ace57107d6560bdf9cc6"></a> `uint64_t execution` | Execution counter; engine-lifetime, not per-frame. |
 | <a id="structmuyo11rendergraph11rendergraphtrace1a8d4a861ab283910c94d2dc48004bd014"></a> `TraceScope scope` | Device and topology that produced this trace. |
 | <a id="structmuyo11rendergraph11rendergraphtrace1a2e0f59ff128e797c86da0bbd53b3ac3e"></a> `std::vector<TraceNode> nodes` | Every compiled node, in compiled order. |

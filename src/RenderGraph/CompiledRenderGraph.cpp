@@ -20,6 +20,7 @@ void CompiledRenderGraphNode::Destroy(VkDevice device)
 void CompiledRenderGraph::RebuildExecutionPlan(const RenderGraphQueueFamilies& families)
 {
     m_executionPlan = RenderGraphExecutionPlan{};
+    const bool bAsyncTransferQueue = families.bAsyncTransferQueue;
 
     // ── Split the nodes into contiguous per-queue segments; CPU nodes run inline on the host. ──
     std::size_t segmentBegin = 0;
@@ -44,7 +45,12 @@ void CompiledRenderGraph::RebuildExecutionPlan(const RenderGraphQueueFamilies& f
             continue;
         }
 
-        const QueueType key = GetQueueKey(node.queueType, node.async);
+        QueueType key = GetQueueKey(node.queueType, node.async, bAsyncTransferQueue);
+        if (key == QueueType::COPY && node.bCopyRequiresGraphicsQueue &&
+            !families.bTransferQueueSupportsDepthStencilCopy)
+        {
+            key = QueueType::GRAPHICS;
+        }
         if (!bInSegment || key != segmentQueue)
         {
             if (bInSegment) m_executionPlan.segments.push_back({segmentQueue, segmentBegin, i});
@@ -57,7 +63,35 @@ void CompiledRenderGraph::RebuildExecutionPlan(const RenderGraphQueueFamilies& f
 
     if (m_executionPlan.segments.empty()) return;
 
-    // ── Detect resources handed from one queue family to another. ─────────────────────────────────
+    // ── Detect resources shared between segments: ownership transfers, same-family queue waits and
+    //    cross-execution routes. ──────────────────────────────────────────────────────────────────
+    //
+    // A resource whose consecutive uses are on different queue *families* needs an ownership release/acquire
+    // plus a timeline wait (`transfers`). One whose uses are on two different queues of the same family
+    // needs only the timeline wait (`dependencies`): ownership stays with that family, and the two queues
+    // have no implicit execution order. One whose first and last uses are in different families changes
+    // owner between executions, so the builder releases it at the last use and acquires it at the next
+    // execution's first use (`crossExecution`). A host-written resource is excluded from the
+    // cross-execution route: a host write is not a queue-family operation, and mixing one with a
+    // cross-family acquire would need a barrier shape the graph does not model (documented constraint).
+    struct ResourceRoute
+    {
+        std::size_t firstSegment = static_cast<std::size_t>(-1);
+        std::size_t lastSegment = static_cast<std::size_t>(-1);
+        bool bHostWritten = false;
+    };
+    std::unordered_map<ResourceHandle, ResourceRoute> routes;
+    for (const CompiledRenderGraphNode& node : m_nodes)
+    {
+        for (const ResolvedResourceUse& use : node.resourceUses)
+        {
+            if (use.io == ResourceIOType::HOST_WRITE || (node.queueType == QueueType::CPU && IsWrite(use.io)))
+            {
+                routes[use.handle].bHostWritten = true;
+            }
+        }
+    }
+
     std::unordered_map<ResourceHandle, std::size_t> lastSegmentForResource;
     for (std::size_t s = 0; s < m_executionPlan.segments.size(); ++s)
     {
@@ -71,20 +105,44 @@ void CompiledRenderGraph::RebuildExecutionPlan(const RenderGraphQueueFamilies& f
         }
         for (const auto& handle : resourcesInSegment)
         {
+            ResourceRoute& route = routes[handle];
+            if (route.firstSegment == static_cast<std::size_t>(-1)) route.firstSegment = s;
+            route.lastSegment = s;
+
             auto it = lastSegmentForResource.find(handle);
             if (it != lastSegmentForResource.end() && it->second != s)
             {
-                const uint32_t producerFamily =
-                    GetQueueFamilyForQueueType(m_executionPlan.segments[it->second].queueType, families);
-                const uint32_t consumerFamily =
-                    GetQueueFamilyForQueueType(m_executionPlan.segments[s].queueType, families);
+                const QueueType producerQueue = m_executionPlan.segments[it->second].queueType;
+                const QueueType consumerQueue = m_executionPlan.segments[s].queueType;
+                const uint32_t producerFamily = GetQueueFamilyForQueueType(producerQueue, families);
+                const uint32_t consumerFamily = GetQueueFamilyForQueueType(consumerQueue, families);
                 if (producerFamily != consumerFamily)
                 {
                     m_executionPlan.transfers.push_back({it->second, s, handle, producerFamily, consumerFamily});
                 }
+                else if (!AreQueueTypesSameQueue(producerQueue, consumerQueue, families))
+                {
+                    m_executionPlan.dependencies.push_back({it->second, s, handle, producerFamily});
+                }
             }
             lastSegmentForResource[handle] = s;
         }
+    }
+
+    for (const auto& [handle, route] : routes)
+    {
+        if (route.bHostWritten) continue;
+        if (route.firstSegment == static_cast<std::size_t>(-1) || route.lastSegment == static_cast<std::size_t>(-1))
+        {
+            continue;
+        }
+        const uint32_t firstFamily =
+            GetQueueFamilyForQueueType(m_executionPlan.segments[route.firstSegment].queueType, families);
+        const uint32_t lastFamily =
+            GetQueueFamilyForQueueType(m_executionPlan.segments[route.lastSegment].queueType, families);
+        if (firstFamily == lastFamily) continue;
+        m_executionPlan.crossExecution.push_back(
+            {handle, route.firstSegment, route.lastSegment, firstFamily, lastFamily});
     }
 
     // Deterministic order: transfers are collected from unordered sets, and a stable plan makes
@@ -97,6 +155,16 @@ void CompiledRenderGraph::RebuildExecutionPlan(const RenderGraphQueueFamilies& f
                   if (a.consumer != b.consumer) return a.consumer < b.consumer;
                   return a.handle < b.handle;
               });
+    std::sort(m_executionPlan.dependencies.begin(), m_executionPlan.dependencies.end(),
+              [](const RenderGraphQueueDependency& a, const RenderGraphQueueDependency& b)
+              {
+                  if (a.producer != b.producer) return a.producer < b.producer;
+                  if (a.consumer != b.consumer) return a.consumer < b.consumer;
+                  return a.handle < b.handle;
+              });
+    std::sort(m_executionPlan.crossExecution.begin(), m_executionPlan.crossExecution.end(),
+              [](const RenderGraphCrossExecutionTransfer& a, const RenderGraphCrossExecutionTransfer& b)
+              { return a.handle < b.handle; });
 }
 
 void CompiledRenderGraph::Destroy(VkDevice device)

@@ -206,6 +206,64 @@ inline const char* FindCalibratedTimestampsExtension(VkPhysicalDevice physicalDe
     return nullptr;
 }
 
+/// Formats every queue family the device reported and the queue selection the graph will use.
+///
+/// The run record needs the whole topology, not only the selected families: RDNA2 and RDNA3/RDNA4 both
+/// report three or five families, llvmpipe one, AMDVLK includes a transfer-only family, and "single queue
+/// family" was wrong whenever a device had non-compute families beside its graphics family. The transfer
+/// selection is named by its mode, family and queue index so a reader can see which queue COPY work uses.
+/// @param device Device whose topology to format.
+/// @return A one-line topology report: every family with flags, queue count and timestamp bits, the
+///         compute selection and the transfer selection.
+inline std::string FormatQueueTopology(const VkRenderDevice& device)
+{
+    std::string out = "families:";
+    bool bFirstFamily = true;
+    for (const QueueFamilyTopology& family : device.GetQueueFamilyTopology())
+    {
+        out += bFirstFamily ? " " : "; ";
+        bFirstFamily = false;
+        out += std::to_string(family.index);
+        out += '[';
+        bool bAnyFlag = false;
+        const auto addFlag = [&out, &bAnyFlag, &family](const char* sName, VkQueueFlags flag)
+        {
+            if ((family.flags & flag) == 0) return;
+            if (bAnyFlag) out += '+';
+            out += sName;
+            bAnyFlag = true;
+        };
+        addFlag("graphics", VK_QUEUE_GRAPHICS_BIT);
+        addFlag("compute", VK_QUEUE_COMPUTE_BIT);
+        addFlag("transfer", VK_QUEUE_TRANSFER_BIT);
+        addFlag("sparse", VK_QUEUE_SPARSE_BINDING_BIT);
+        addFlag("protected", VK_QUEUE_PROTECTED_BIT);
+        if (!bAnyFlag) out += "none";
+        out += "]x" + std::to_string(family.queueCount) + "(ts=" + std::to_string(family.timestampValidBits) + ")";
+    }
+    out += "; compute=" + std::to_string(device.GetComputeQueueFamily());
+    if (device.IsComputeQueueDedicated())
+    {
+        out += " (dedicated compute family, COMPUTE segments run on it)";
+    }
+    else
+    {
+        out += " (same family as graphics, COMPUTE segments run on the graphics family)";
+    }
+    out += "; transfer=" + std::to_string(device.GetTransferQueueFamily()) + "/queue" +
+           std::to_string(device.GetTransferQueueIndex()) +
+           " mode=" + TransferQueueModeName(device.GetTransferQueueMode());
+    if (device.HasAsyncTransferQueue())
+    {
+        out += " (async transfer queue, COPY runs on it)";
+    }
+    else
+    {
+        out += " (COPY falls back to the graphics queue)";
+    }
+    return out;
+}
+
 /// Prints the device a fixture actually ran on, in the shape the engine suite uses (AGENTS.md section 4):
 /// a green run on a software rasteriser is not evidence about a driver, and a single-family device does
 /// not take the cross-queue path. Both of those are facts about the run, so the run states them instead
@@ -259,23 +317,21 @@ inline void LogTestDevice(VkRenderDevice& device)
               << static_cast<uint32_t>(device.GetDepthStencilResolveProperties().independentResolve)
               << ", independentResolveNone="
               << static_cast<uint32_t>(device.GetDepthStencilResolveProperties().independentResolveNone)
+              << ", maintenance10=" << (device.IsMaintenance10Enabled() ? "enabled" : "not enabled")
               << ", mesh: meshShader=" << (device.IsMeshShaderSupported() ? "supported" : "unsupported")
               << (device.IsMeshShaderEnabled() ? " (enabled)" : " (not enabled)")
               << ", taskShader=" << (device.IsTaskShaderSupported() ? "supported" : "unsupported")
               << (device.IsTaskShaderEnabled() ? " (enabled)" : " (not enabled)")
               << ", timestamps: validBits gfx=" << device.GetTimestampCapabilities().validBitsGraphics
               << " compute=" << device.GetTimestampCapabilities().validBitsCompute
+              << " transfer=" << device.GetTimestampCapabilities().validBitsTransfer
               << ", period=" << device.GetTimestampCapabilities().periodNs << " ns" << ", calibrated="
               << (device.GetTimestampCapabilities().bCalibratedTimestampsEnabled
                       ? "enabled"
                       : (device.GetTimestampCapabilities().bCalibratedTimestampsSupported ? "supported/not-requested"
                                                                                           : "unsupported"))
               << ", shared-clock=" << (device.GetTimestampCapabilities().bSharedClockDomain ? "yes" : "no")
-              << ", families graphics=" << device.GetGraphicsQueueFamily()
-              << (device.IsComputeQueueDedicated()
-                      ? ", compute=" + std::to_string(device.GetComputeQueueFamily()) +
-                            " (dedicated compute family present, the COMPUTE segment runs on it)"
-                      : " (single queue family, the COMPUTE segment runs on the graphics family)")
+              << ", graphics-family=" << device.GetGraphicsQueueFamily() << ", " << FormatQueueTopology(device)
               << FormatDeviceClaimChange(*change, claim) << std::endl;
     // The optional feature-tier report on its own line, so the main device line stays readable. Every tier
     // M4 covers is stated with both its supported and enabled state whether or not this fixture requested
@@ -551,7 +607,9 @@ private:
         }
         std::cerr << "; limits: maxStorageBufferRange=" << properties.limits.maxStorageBufferRange
                   << ", maxUniformBufferRange=" << properties.limits.maxUniformBufferRange
-                  << ", maxPushDataSize=" << device.GetDescriptorHeapProperties().maxPushDataSize << std::endl;
+                  << ", maxPushDataSize=" << device.GetDescriptorHeapProperties().maxPushDataSize << "; "
+                  << "maintenance10=" << (device.IsMaintenance10Enabled() ? "enabled" : "not enabled") << "; "
+                  << FormatQueueTopology(device) << std::endl;
         std::cerr << "[heap test device] " << properties.deviceName << " feature tiers: " << FormatFeatureTiers(device)
                   << std::endl;
     }

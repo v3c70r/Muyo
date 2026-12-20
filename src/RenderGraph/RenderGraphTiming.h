@@ -71,9 +71,14 @@ struct TraceTimingLayout
 /// @param computeFamily Vulkan family compute segments resolve to.
 /// @param validBitsGraphics `timestampValidBits` of the graphics family; 0 means untimed.
 /// @param validBitsCompute `timestampValidBits` of the compute family; 0 means untimed.
+/// @param transferFamily Vulkan family COPY segments resolve to; `VK_QUEUE_FAMILY_IGNORED` keeps the old
+///        graphics-fallback mapping for hand-built plans that have no transfer family.
+/// @param validBitsTransfer `timestampValidBits` of the transfer family; 0 means untimed.
 /// @return The layout, with one segment block per plan segment and one whole-queue block per queue.
 TraceTimingLayout BuildTraceTimingLayout(const RenderGraphExecutionPlan& plan, uint32_t graphicsFamily,
-                                         uint32_t computeFamily, uint32_t validBitsGraphics, uint32_t validBitsCompute);
+                                         uint32_t computeFamily, uint32_t validBitsGraphics, uint32_t validBitsCompute,
+                                         uint32_t transferFamily = VK_QUEUE_FAMILY_IGNORED,
+                                         uint32_t validBitsTransfer = 0);
 
 /// Fill a structural trace's GPU intervals and timestamp scope from raw query results.
 ///

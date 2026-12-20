@@ -19,9 +19,13 @@ namespace Muyo::RenderGraph
 /// concurrently with the graphics queue; every other value is recorded on the graphics queue.
 enum class QueueType : uint8_t
 {
-    GRAPHICS,     ///< Graphics queue.
-    COMPUTE,      ///< Compute queue (async only when the node opts in).
-    COPY,         ///< Transfer work (currently the graphics queue).
+    GRAPHICS,  ///< Graphics queue.
+    COMPUTE,   ///< Compute queue (async only when the node opts in).
+    /// Transfer work. Runs on the device's selected transfer-capable queue (RADV family 1 queue 1, or a
+    /// transfer-only family where one exists) and falls back to the graphics queue when the device has no
+    /// asynchronous transfer queue. The resolved key a segment carries is still `COPY`; a fallback COPY
+    /// node is scheduled under the `GRAPHICS` key and merges with graphics segments.
+    COPY,
     RAY_TRACING,  ///< Ray tracing pipeline, dispatched on the graphics queue.
     CPU,          ///< Host-side node, executed inline while the graph runs.
     COUNT         ///< Number of queue types; not a valid value.

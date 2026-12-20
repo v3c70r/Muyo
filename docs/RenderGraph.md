@@ -61,6 +61,15 @@ following while the library and its consumers evolve:
 - **CPU nodes are producers.** They run host-side before any GPU segment is submitted, so they may
   only feed data into the graph; a GPU-to-CPU dependency is rejected. A CPU node creates no pipeline, so it
   must not declare shaders, and neither may a `COPY` node.
+- **Transfer queue and async upload/readback (M11, #403).** A `COPY` node runs on the device's selected
+  transfer-capable queue: a transfer-only family first, then a second queue on a transfer-capable
+  non-graphics family (RADV family 1 queue 1), then the graphics queue as the fallback. The plan names the
+  queue (`QueueType::COPY`, its family) and the device's topology line reports all families and the choice;
+  two queues in one family get an execution-order dependency wait with no ownership transfer, while a
+  resource crossing families gets a release/acquire handover. A streaming upload/readback is a COPY node
+  with `Execute(RenderGraphExecuteInfo)` and a caller timeline - no `vkQueueWaitIdle` in steady state - and
+  ownership is tracked across executions so a resource transferred every frame is valid. See *Transfer
+  queue, async upload and readback* below.
 - **The graph path is descriptor-heap-only.** B1b removed descriptor sets, layouts, pools and pipeline
   layouts from `src/RenderGraph/`; every graphics, compute and ray-tracing pipeline is created with
   `VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT` and `layout = VK_NULL_HANDLE`. A node declares the
@@ -350,6 +359,19 @@ and `vkCmdFillBuffer` are transfer writes in the specification's own terms, so `
 and the node records whichever command it means. A pair with no policy is rejected at `Build()` naming the
 resource, both values and the likely fix.
 
+**Which queue a transfer runs on (M11, #403).** A `QueueType::COPY` node is scheduled on the device's
+selected transfer-capable queue, not the graphics queue: by queue flags, a transfer-only family wins,
+then a second queue on a transfer-capable non-graphics family (RADV family 1 queue 1 on RDNA2/RDNA3/RDNA4),
+then the graphics queue if the device has neither. The plan carries a `COPY` segment with its family, so
+the execution plan and the structural trace name the queue; on a single-family device the COPY node merges
+into the graphics segment as before. A COPY node that copies a depth or stencil image aspect runs on the
+graphics queue when the device did not enable `VK_KHR_maintenance10`'s `maintenance10` feature, because a
+non-graphics queue cannot perform that copy without it. The graph records the barrier, ownership and
+execution-order machinery; **the callback records the copy command** (`vkCmdCopy*`). A caller streaming
+uploads or readbacks should use a COPY node and `Execute(RenderGraphExecuteInfo)` with a timeline; the
+graph's `SetData` helper remains synchronous setup-only (it records through `ExecuteImmediateCommand`,
+which waits). See *Transfer queue, async upload and readback*.
+
 **Aliasing.** Non-overlapping transient live ranges are the resource the graph may share memory across,
 which is why the lifetime is a *declaration* rather than a hint: two transients whose ranges do not overlap
 may occupy the same bytes, and a `Persistent` one never may.
@@ -357,12 +379,14 @@ may occupy the same bytes, and a `Persistent` one never may.
 `Build()` consumes the ranges. **Transient buffers and images alike** are created unbound, their
 requirements are queried, and they are bound into one block per compatibility class at offsets the planner
 chooses - so two transients whose ranges do not overlap share an address. **They must also run on the same
-queue family.** Each slot's members are in first-use order, and the graph orders the hand-over within one
-family explicitly: the next member's first-use barrier takes its source scope from the previous member's last
+queue.** Each slot's members are in first-use order, and the graph orders the hand-over within one
+queue explicitly: the next member's first-use barrier takes its source scope from the previous member's last
 use, so it waits for the old resource to finish instead of relying on barrier ordering alone. An aliased
 image's own layout transition still starts from `UNDEFINED`; only the execution dependency comes from the
 previous occupant. Nothing orders a hand-over across families: the executor waits only on a *shared handle*,
-and an aliased pair is two. A transient whose uses span families therefore shares its bytes with nothing. A
+and an aliased pair is two. On RADV compute (family 1 queue 0) and transfer (family 1 queue 1) share a
+family but not a queue, so the domain is the exact Vulkan queue: a transient whose uses span queues therefore
+shares its bytes with nothing. A
 transient with a host-side use - a `CPU` node's use or a `HOST_WRITE` use - also shares its bytes with nothing:
 host work runs before the execution's GPU work is submitted, so a later member's host write could land before
 an earlier member's GPU use, which no device barrier can order. An image's compatibility class is its create
@@ -499,7 +523,7 @@ recorded is reported rather than guessed:
 | --- | --- | --- |
 | Transient aliasing hand-over (both slot members) | Every use is whole-image. | Memory reuse is whole-resource: the previous member's bytes and the successor's bytes overlap at whole-image granularity, so the hand-over must order and transition the whole image (#366). |
 | Host write (`HOST_WRITE`, or a CPU node's write) | Every later use is whole-image and any per-subresource state is discarded. | A host write covers the whole resource. Images currently have no host write path (both forms are rejected at `AddNode()`); the rule is stated so the state transition is right if one is added. |
-| Queue-family transfer | Release, acquire and every use of the resource are whole-image. | A release/acquire barrier with distinct families addresses the whole image and the execution plan schedules hand-overs per handle; subresource ownership transfer is not modelled. |
+| Queue-family transfer | Release, acquire and every use of the resource are whole-image. | A release/acquire barrier with distinct families addresses the whole image and the execution plan schedules hand-overs per handle; subresource ownership transfer is not modelled. A resource whose first and last uses are different families (`crossExecution`) takes the same fallback because its cross-execution acquire is an ownership barrier. A same-family queue dependency (`dependencies`) is only a timeline wait - ownership stays with the family - so ranges remain per-subresource across compute and transfer queues on RADV family 1. |
 
 An **imported image's stated layout** is deliberately *not* a fallback. `ImportResource` states one layout for
 the image, which means every mip and layer is in it, so the first use seeds each partition from that layout and
@@ -788,7 +812,8 @@ Nodes with no edges are still scheduled.
   `PSODesc::rasterState.dynamicDepthBias` and `PSODesc::blendState.dynamicBlendConstants` make the graph set
   the declared depth-bias factors and blend constants at `BeginRendering`; either way the declaration is
   keyed.
-- **Queue scheduling** — see *Async compute* below.
+- **Queue scheduling** — async compute and the transfer-capable COPY queue: see *Async compute* and
+  *Transfer queue, async upload and readback* below.
 
 ## Pipeline state
 
@@ -1546,9 +1571,149 @@ builder.AddNode({
 ```
 
 When `async` is set on a compute node, `Execute()` splits the frame into per-queue command buffers,
-submits them to the dedicated async compute queue and synchronises the handover with a semaphore
-plus a queue-family ownership transfer. Nodes that do not set `async` are recorded on the graphics
-queue and generate no cross-queue synchronisation.
+submits them to the compute queue (the dedicated compute family on RADV) and synchronises a handover to
+another family with a semaphore plus a queue-family ownership transfer. Nodes that do not set `async`
+are recorded on the graphics queue and generate no cross-queue synchronisation. A `COPY` node is a
+separate case: it runs on the selected transfer queue (see below), so on RADV an async compute segment and
+a COPY segment can share family 1 as different queues and are ordered by a **dependency wait** instead of
+an ownership transfer.
+
+## Transfer queue, async upload and readback
+
+M11 (#403) adds a transfer-capable queue and the plan machinery to use it without hard-coding a topology.
+`VkRenderDevice` selects the queue by flags in this order:
+
+1. a **transfer-only** family (`VK_QUEUE_TRANSFER_BIT` with neither graphics nor compute - AMDVLK exposes
+   one);
+2. a second queue (index 1) on a **transfer-capable non-graphics** family - RADV family 1 on RDNA2,
+   RDNA3 and RDNA4, which is compute+transfer with four queues: compute uses queue 0, transfer uses queue 1;
+3. the **graphics queue** as the fallback (llvmpipe, and any device without either family above).
+
+`GetTransferQueueMode()` reports the selected mode (`graphics-fallback`, `non-graphics-queue`,
+`transfer-only-family`), `HasAsyncTransferQueue()` says whether COPY work has a queue distinct from
+graphics, and `IsTransferQueueDedicated()` is true only for a transfer-only family. The device's topology
+line reports **every** family (flags, queue count, timestamp bits) and the chosen transfer family/queue/mode,
+and `GetQueueFamilyTopology()` exposes the same data to an application.
+
+A `QueueType::COPY` node is scheduled on that selected queue. `GetQueueKey()` maps it to the `COPY`
+segment key only when an asynchronous transfer queue exists; on the graphics fallback it keeps the old
+`GRAPHICS` key and merges into the graphics segment. `GetQueueFamilyForQueueType()` resolves a `COPY` key
+to the transfer family, and the plan's segment carries that family, so `GetExecutionPlan()` and a
+structural trace name the queue. A COPY node that copies a depth or stencil image aspect is kept on the
+graphics queue when the device did not enable `maintenance10` (a non-graphics queue cannot perform that
+copy; `CreateDevice` enables `VK_KHR_maintenance10` when the device reports it).
+
+### Same-family waits are not ownership transfers
+
+Two queues in one family have no implicit order. RADV family 1 puts compute on queue 0 and transfer on
+queue 1: a resource handed from an async compute segment to a COPY segment is still owned by family 1, so
+no release/acquire barrier is needed, but the consumer must still wait for the producer's timeline value.
+The plan records that separately:
+
+| Plan entry | When | Executor effect |
+| --- | --- | --- |
+| `transfers[]` (`RenderGraphQueueTransfer`) | Consecutive uses of a resource in different queue families, within one execution. | Release barrier at the producer's last use, acquire at the consumer's first use, and a timeline wait on the producer segment. |
+| `dependencies[]` (`RenderGraphQueueDependency`) | Consecutive uses in the **same** family on **different** queues. | A timeline wait on the producer segment; **no** release or acquire barrier. |
+| `crossExecution[]` (`RenderGraphCrossExecutionTransfer`) | A resource's first use is in one family and its last use in another, so the next execution starts with the wrong owner. | A release at the last-use segment, and an acquire at the next execution's first use. |
+
+`GetTransferCount()`, `GetDependencyCount()` and `GetCrossExecutionCount()` report each list. A trace
+records a same-family dependency as a `queue-dependency` edge with the resource that forced it; a transfer
+is a `transfer` edge. Consecutive segments on the same queue remain a `queue-order` edge.
+
+### Ownership across executions
+
+Per-execution barrier state is cleared at the start of every `Execute()`, so a resource that starts an
+execution in the transfer family and ends it in the graphics family would otherwise begin the next
+execution owned by the graphics family with no acquire. For every resource whose first and last families
+differ, the builder records a release from the last family to the first family at the end of the last-use
+segment (with the image layout it ends in) and seeds the next execution's first use with a pending acquire
+from that family. An unchanged per-frame `Build()` preserves the pending state; a resource whose first
+and last uses are the same family - including everything on the single-family fallback - appears in no list
+and records no cross-execution barrier.
+
+Two constraints are deliberate and documented:
+
+- **Host-written resources are excluded from cross-execution ownership.** A host write is not a queue-family
+  operation, and a cross-family acquire barrier cannot name the host stage/access; `HOST_WRITE` and CPU-node
+  writes are therefore left out of `crossExecution`. Keep a host-written resource in one queue family across
+  executions (or transfer its ownership explicitly) if its first and last GPU uses are in different families.
+- **A `Build()` that changes a live resource's first or last family resets the stale pending seed** rather
+  than guessing an acquire from a family that no longer owns it. An unchanged plan - the per-frame rebuild -
+  keeps the ownership history; changing the queue route of a persistent resource across builds requires the
+  caller to keep its ownership consistent.
+
+An imported resource is assumed to be unowned, or owned by the family of its first graph use, at import;
+cross-execution tracking starts from the graph's first execution. A resource whose content was written on
+the graphics queue before its first graph use - including a graph-owned buffer uploaded through `SetData`,
+which stages on the graphics queue - is owned by the graphics family: start its GPU uses on the graphics
+family, or transfer ownership explicitly, rather than making its first use a transfer-queue write.
+
+Cross-execution ordering is the caller's execution ordering, as for any other resource: chain executions
+with `RenderGraphExecuteInfo` timelines or a fence when one execution's output feeds the next.
+
+### Streaming upload and readback
+
+The non-stalling upload/readback path is a COPY node plus `Execute(RenderGraphExecuteInfo)`: the graph
+records the copy on the selected transfer queue with the resource's barriers and ownership, submits it
+without waiting, and the caller waits on its own timeline or fence only when it needs the result. Nothing
+in that path calls `vkQueueWaitIdle`. `SetData` on an `IGraphBuffer` remains the setup-time helper (it
+records through `ExecuteImmediateCommand`, which waits); a per-frame or streaming caller should stage
+through a COPY node instead. The renderer's streaming integration is a follow-up; the library provides the
+transfer queue, its accessors and command pool, the plan/ownership/synchronisation machinery and the COPY
+node path a consumer builds on.
+
+<!-- example: transfer_upload_node.cpp -->
+```cpp
+#include <vulkan/vulkan.h>
+#include "RenderGraph/RenderGraphBuilder.h"
+
+// Adds a streaming upload node to a graph. The caller owns the staging buffer's host write and the
+// `uploadDone` timeline; the graph places the copy on the selected transfer queue, adds the ownership and
+// hazard barriers, and submits without waiting.
+void AddStreamingUpload(Muyo::RenderGraph::RenderGraphBuilder& builder, VkSemaphore uploadDone)
+{
+    using namespace Muyo::RenderGraph;
+    builder.AddResource("Staging", BufferResourceDesc{
+                                       .count = 1024,
+                                       .stride = 4,
+                                       .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                       .memoryProperties = GraphMemoryUsage::CpuToGpu,
+                                       .lifetime = ResourceLifetime::Persistent});
+    builder.AddResource("UploadDest", BufferResourceDesc{.count = 1024,
+                                                         .stride = 4,
+                                                         .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                                         .memoryProperties = GraphMemoryUsage::GpuOnly,
+                                                         .lifetime = ResourceLifetime::Persistent});
+    builder.AddNode({.nodeName = "StreamUpload",
+                     .queueType = QueueType::COPY,
+                     .resourceUses = {{.handle = "Staging",
+                                       .io = ResourceIOType::READ,
+                                       .usage = ResourceUsage::TRANSFER_SOURCE,
+                                       .kind = ResourceKind::BUFFER},
+                                      {.handle = "UploadDest",
+                                       .io = ResourceIOType::TRANSFER_WRITE,
+                                       .usage = ResourceUsage::TRANSFER_DEST,
+                                       .kind = ResourceKind::BUFFER}},
+                     .execute = [](RenderGraphNodeContext& context)
+                     {
+                         auto* staging = context.GetResource<IGraphBuffer>("Staging");
+                         auto* dest = context.GetResource<IGraphBuffer>("UploadDest");
+                         VkBufferCopy copy{};
+                         copy.size = 4096;
+                         vkCmdCopyBuffer(context.commandBuffer, staging->buffer(), dest->buffer(), 1, &copy);
+                     }});
+    builder.Build();
+    builder.Execute(RenderGraphExecuteInfo{.signalSemaphore = uploadDone, .signalValue = 1});
+    // The host continues; wait on uploadDone at value 1 (or a fence) when the upload result is needed.
+}
+```
+
+On the RADV rows a streaming upload runs on family 1 queue 1 while graphics work runs on family 0, with no
+wait edge between two disjoint segments; a resource shared by graphics and the upload gets a release/acquire
+handover, and a resource shared by compute and the upload in family 1 gets a same-family dependency wait.
+The device tests in `RenderGraphTransferQueueTests.cpp` cover the direct-upload concurrency (a gated graphics
+segment while the upload completes), the ownership hand-over, repeated executions, the same-family wait,
+timing on the transfer lane, the dedicated-transfer-only and single-family-fallback rows.
 
 ## Ray tracing
 
@@ -1844,7 +2009,11 @@ void ReadBackOneExecution(Muyo::RenderGraph::RenderGraphBuilder& builder, VkSema
 
 The graph records timestamps around every GPU node, every segment and every whole queue. A query range is
 reset at the start of its segment's command buffer, outside any render pass, after the previous execution in
-that slot completed and its results were read; the `inFlightCount` slots each own their own query pools.
+that slot completed and its results were read; the `inFlightCount` slots each own their own query pools, one
+per queue lane (graphics, compute and transfer). A transfer segment on RADV's family 1 records into the
+transfer pool and reports its own whole-queue interval; `validBitsTransfer` carries that family's
+`timestampValidBits`. A transfer-only family reports `validBitsTransfer = 0` (query-pool commands require a
+graphics, compute, video or optical-flow queue), so that segment stays untimed and its intervals invalid.
 Begin timestamps use `VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT` and end timestamps
 `VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT`; a node's interval starts after its barrier batch and ends after the
 render pass is closed and any present transition is recorded. Readback uses
@@ -1860,15 +2029,18 @@ serialised as `mip_base`, `mip_count`, `layer_base` and `layer_count` (zero coun
 barrier), and rendered in the text trace as `mips [a, b) layers [c, d)`. The Mermaid and DOT diagrams project
 segments and dependency edges only, so they are unchanged.
 
-`RenderGraphTrace` (schema 3) carries the temporal half as well as the barrier ranges:
+`RenderGraphTrace` (schema 4) carries the temporal half as well as the barrier ranges, the transfer
+family/timestamp bits and same-family `queue-dependency` edges:
 
 | Field | Meaning |
 | --- | --- |
 | `nodes[].gpu` | The node's GPU interval; invalid for a CPU node, an unmeasurable lane or timing off |
 | `segments[].gpu` | The segment's GPU interval, including its barrier batch and present transition where present |
 | `segments[].barriers[]` | Barriers in emission order; schema 3 adds `mip_base`, `mip_count`, `layer_base`, `layer_count` |
+| `segments[].depends_on[]` | Edges with their cause: `transfer`, `queue-order`, or `queue-dependency` for a same-family cross-queue wait with no hand-over (schema 4) |
 | `queues[]` | Whole-queue intervals, from the queue's first segment begin to its last segment end, in first-appearance order |
-| `scope.timestamps` | Queue-family `timestampValidBits`, `periodNs`, `shared_domain`, `calibrated` and `known` |
+| `scope.transfer_family` | Queue family COPY segments resolve to, recorded alongside the graphics and compute families (schema 4) |
+| `scope.timestamps` | Queue-family `timestampValidBits` (`valid_bits_graphics`, `valid_bits_compute`, `valid_bits_transfer`), `periodNs`, `shared_domain`, `calibrated` and `known` |
 | `capabilities.timings` | True only after an actual query readback measured at least one interval |
 
 An interval is **invalid, not zero**, when timing is off, its queue family reports zero
@@ -1878,13 +2050,14 @@ interval is never claimed as measured; `valid` is what separates "took no time" 
 difference and two intervals are comparable only when they share one lane or `shared_domain` is true.
 
 `shared_domain` follows an explicit clock-domain policy. It is true when every measured lane is on one
-queue family (including the single-family topology, where compute and graphics share a queue), or when the
-device has calibrated timestamps enabled and a calibration sample succeeded for that execution. It is
-**not** derived from `VkPhysicalDeviceLimits::timestampComputeAndGraphics`: that limit says graphics and
-compute queues support timestamps, not that their clocks agree. On a dedicated-compute device whose device
-was created without `VK_KHR_calibrated_timestamps` or `VK_EXT_calibrated_timestamps`, each lane is timed
-and valid, `shared_domain` is false, and the trace presents per-queue intervals only - it never sums
-intervals from different domains into a frame time. Request the extension at device creation
+queue family (including the single-family topology, where graphics, compute and transfer share a queue), or
+when the device has calibrated timestamps enabled and a calibration sample succeeded for that execution. It
+is **not** derived from `VkPhysicalDeviceLimits::timestampComputeAndGraphics`: that limit says graphics and
+compute queues support timestamps, not that their clocks agree. On a dedicated-compute device (and on the
+RADV rows, where the transfer lane shares family 1 with compute while graphics is family 0) whose device was
+created without `VK_KHR_calibrated_timestamps` or `VK_EXT_calibrated_timestamps`, each lane is timed and
+valid, `shared_domain` is false, and the trace presents per-queue intervals only - it never sums intervals
+from different domains into a frame time. Request the extension at device creation
 (`RenderDevice.md`, "Timestamp queries") to enable calibration; `VkRenderDevice::SampleCalibratedTimestamps`
 is then sampled once per timed execution and the trace reports `calibrated=true`.
 

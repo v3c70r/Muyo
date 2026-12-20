@@ -24,6 +24,12 @@ struct TimestampCapabilities
     /// `VkQueueFamilyProperties::timestampValidBits` for the compute family, or the graphics family's value
     /// when compute shares it. 0 means that lane cannot be timed.
     uint32_t validBitsCompute = 0;
+    /// `VkQueueFamilyProperties::timestampValidBits` for the selected transfer family. On the RADV rows
+    /// the transfer queue shares family 1 with compute, so this equals `validBitsCompute`, and the graphics
+    /// fallback reports the graphics bits. A transfer-only family reports 0: query-pool commands require a
+    /// graphics, compute, video or optical-flow queue (`VUID-vkCmdResetQueryPool-commandBuffer-cmdpool`),
+    /// so that lane cannot be timed even when the family advertises timestamp bits.
+    uint32_t validBitsTransfer = 0;
     double periodNs = 0.0;  ///< `VkPhysicalDeviceLimits::timestampPeriod`: nanoseconds per timestamp tick.
     /// `VkPhysicalDeviceLimits::timestampComputeAndGraphics`; information only, not a comparability proof.
     bool bTimestampComputeAndGraphics = false;
@@ -32,10 +38,11 @@ struct TimestampCapabilities
     /// True when the caller requested a calibrated-timestamps extension, its entry points resolved and both
     /// the device and a host time domain are calibrateable.
     bool bCalibratedTimestampsEnabled = false;
-    /// True when graphics and compute timestamps share one clock domain: the two run on the same queue
-    /// family, or calibrated timestamps is enabled (an implementation that supports it uses one time domain
-    /// for all of its queues). The graph still requires a successful calibration sample for a dedicated
-    /// compute lane before it marks a trace's intervals cross-queue comparable.
+    /// True when the graphics, compute and transfer queues share one clock domain: they all run on the
+    /// graphics family (the single-family / fallback topology), or calibrated timestamps is enabled (an
+    /// implementation that supports it uses one time domain for all of its queues). The graph still
+    /// requires a successful calibration sample for a distinct compute or transfer family before it marks
+    /// a trace's intervals cross-queue comparable.
     bool bSharedClockDomain = false;
 };
 

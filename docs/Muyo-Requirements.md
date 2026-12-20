@@ -1,11 +1,11 @@
 # Muyo library requirements: renderer blockers and AAA gaps
 
-**Status:** revised 2026-12-20, checked against Muyo `origin/rg-blend-dynamic-state` (`2512f26`: `c14a9ba` +
-M13a, itself `5c32a7f` + M8 `743f767` + M7) plus the 2026-12-19 batch-2 stack (M12b/M4/M5/M6/M9), with
-`muyo-renderer` `7c1be21`. The
+**Status:** revised 2026-12-20, checked against the batch-3 stack head `origin/rg-transfer-queue` (`89b51ac`:
+`2512f26` + M11, itself `5c32a7f` + M8 `743f767` + M7 `c14a9ba` + M13a `2512f26` + M13b `05cf6f8`) plus the
+2026-12-19 batch-2 stack (M12b/M4/M5/M6/M9), with `muyo-renderer` `7c1be21`. The
 requirements are proposals; G1 (#406), M12a/M12b (#404), M1 (#397), M2 timing (#197), the M3 reduced probe
 (#407), M4 (#398), M5 (#399), the M6 phase-3 minimum (#400), M7 (#144), M8 (#80), M9 (#401), M13a (#405) and
-M13b (#405, on `rg-vertex-input`) have landed in the 2026-12-19/20 stacks (see the sections and M9). The three
+M13b (#405) and M11 (#403) have landed in the 2026-12-19/20 stacks (see the sections and M9). The three
 planning documents live in this
 repository's `docs/`
 and the tracking issues were created on `v3c70r/Muyo` and `v3c70r/muyo-renderer`; see
@@ -441,6 +441,22 @@ RDNA3 and RDNA4. This is the prerequisite for the hair MSAA visibility-buffer pa
 **Issue:** [#144](https://github.com/v3c70r/Muyo/issues/144) — "MSAA images and resolves", extended with
 resolve pairing, depth roles/modes and pipeline matching; raised to P1 Graph parity and `api-change`.
 
+**Landed (2026-12-20, M7).** `ImageResourceDesc::sampleCount` reaches `VkImageCreateInfo::samples`,
+`IGraphImage::GetImageSampleCount()`, resolved uses, the transient aliasing class and plan key; `AddResource`/`Build`
+validate sample counts and query `vkGetPhysicalDeviceImageFormatProperties2` for format/sample support (no
+`D24_UNORM_S8_UINT` hard-coding; RADV reports it unsupported). `RenderGraphNodeCreateInfo::resolveAttachments`
+adds `ResolveAttachment{source,target,mode,stencilMode}` pairs with colour (`AVERAGE`/`SAMPLE_ZERO`) and
+depth/stencil modes validated against `VkPhysicalDeviceDepthStencilResolveProperties`; `BeginRendering` fills the
+dynamic-rendering resolve fields/layouts and tracks the target write. Pipeline/attachment sample counts must match
+(named `Build` errors); combined depth+stencil pipelines now set `stencilAttachmentFormat` (fixing a latent
+VUID); `PSODesc::multisampleState.alphaToCoverageEnable` is applied/keyed (Vulkan has no `alphaToCoverage` feature
+bit, documented; no feature query/invention). Tests: 2x/4x colour resolves sampled from the dedicated compute
+queue and read back, every reported depth resolve mode, combined D32S8 resolve, imported resolve targets,
+sample-count mismatches, compatibility rejections, queried stencil mask, transient aliasing. RDNA2 verified;
+RDNA3/RDNA4 rows at the stack head/reviewer. Follow-ups: renderer `GetImageSampleCount()`/MSAA adoption in
+[muyo-renderer#44](https://github.com/v3c70r/muyo-renderer/issues/44); sample mask/locations/depth bounds remain
+M13c in #405.
+
 ### M8. 8-bit and integer-dot-product feature tiers
 
 **Evidence.** #80: `shaderInt8` and 8-bit storage are not enabled, and the device owns the feature structs.
@@ -600,6 +616,27 @@ thread-safe graph state" (split M10a/M10b in the body).
 graphics family and (when present) one compute family. There is no transfer queue, so uploads compete with
 rendering for the graphics queue and `SetData` uploads are synchronous.
 
+**Status (M11 landed, this branch).** The device now selects its transfer queue by flags in the required
+order (transfer-only family → second queue on a transfer-capable non-graphics family → graphics fallback),
+creates the queue and transfer command pool, enables `VK_KHR_maintenance10` when the non-graphics queue needs
+it for depth/stencil aspect copies, and reports every family plus the chosen family/queue/mode in the
+`[test device]` topology line and through `GetQueueFamilyTopology()`, `GetTransferQueueMode()`,
+`HasAsyncTransferQueue()` and `IsTransferQueueDedicated()`. `RenderGraphQueueFamilies` gained the transfer
+family and queue index; `COPY` nodes become `QueueType::COPY` segments on the selected queue, the plan
+carries separate `transfers`, `dependencies` (same-family execution-order waits with no ownership transfer)
+and `crossExecution` (last-owner-family release/acquire between executions) lists, and the executor creates a
+timeline per distinct queue and allocates transfer command buffers from the transfer pool. Cross-execution
+ownership preserves the last image layout and is per in-flight slot for transients; host-written resources
+are excluded from cross-execution ownership and a `Build()` that changes a live resource's first/last family
+drops the stale seed (both documented in `docs/RenderGraph.md`). Async upload/readback is the COPY-node +
+`Execute(RenderGraphExecuteInfo)` path on the selected queue with ownership and timeline synchronization;
+`SetData` remains a setup-time helper and steady-state uploads use COPY nodes instead of it. Traces carry
+schema 4 (`transfer_family`, `valid_bits_transfer`, `queue-dependency` edges), timings include the transfer
+lane, and the RDNA2 device row records the RADV family 1 + queue 1 selection, the llvmpipe row records the
+single-family fallback and the AMDVLK row records the dedicated transfer-only family (family 2) on the
+shaderless transfer tests. The RDNA3/RDNA4 rows retain the measured family topology above (family 1
+compute+transfer; no transfer-only family).
+
 **Measured hardware reality (2026-12-18): there is no transfer-only queue family on any of the three RADV rows.**
 RDNA2: family 0 graphics+compute+transfer (1 queue), family 1 compute+transfer (4 queues), family 2 sparse-only.
 RDNA3/RDNA4: family 0 graphics+compute+transfer (1 queue), family 1 compute+transfer (4 queues), families 2/3
@@ -626,10 +663,14 @@ single-family topology.
 - Tests on the topology actually available (family 1's compute+transfer queues); keep a
   dedicated-transfer-only row that is **skipped loudly** when no host provides it.
 
-**Done when.** A streaming upload runs on the selected queue concurrently with graphics work, with correct
-ownership and barriers, and the execution plan names the queue. Multi-execution ownership is valid; the
-topology line reports all families and the transfer mode; the dedicated-transfer-only test is skipped loudly
-on RADV. This is a prerequisite for large-scene streaming, not for phase 1.
+**Done when.** A transfer-capable queue is selected by flags in the order transfer-only family → second
+queue on a transfer-capable non-graphics family → graphics fallback, and the chosen mode and every measured
+family are reported in the topology/`[test device]` line. COPY work runs on the selected queue, the
+execution plan/trace names it, a streaming upload runs concurrently with gated graphics work without a
+queue wait, same-family compute/transfer queues get an execution-order dependency wait without an ownership
+transfer, ownership is tracked across repeated executions, the single-family fallback stays correct and
+quiet, and a dedicated-transfer-only row is skipped loudly where no host provides one. This is a
+prerequisite for large-scene streaming, not for phase 1.
 
 **Issue:** [#403](https://github.com/v3c70r/Muyo/issues/403) — "Device/RenderGraph: transfer-capable upload
 queue and topology".

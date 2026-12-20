@@ -18,6 +18,48 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **Transfer-capable upload/readback queue and topology (#403, M11).** `VkRenderDevice` now selects a
+  transfer-capable queue **by flags, not family index** in the order transfer-only family → second queue on
+  a transfer-capable non-graphics family (RADV family 1 queue 1 on RDNA2/RDNA3/RDNA4) → graphics fallback,
+  and reports it through `TransferQueueMode`, `TransferQueueModeName()`, `GetTransferQueueMode()`,
+  `HasAsyncTransferQueue()`, `IsTransferQueueDedicated()`, `GetTransferQueue()`,
+  `GetTransferQueueFamily()`, `GetTransferQueueIndex()` and `GetQueueFamilyTopology()` (every family with
+  flags, queue count and timestamp bits). It creates a transfer command pool
+  (`AllocateTransferCommandBuffer()`/`FreeTransferCommandBuffer()`), records `validBitsTransfer` in
+  `TimestampCapabilities`, and enables `VK_KHR_maintenance10`'s `maintenance10` feature when a non-graphics
+  transfer queue needs it for depth/stencil-aspect copies (`IsMaintenance10Enabled()`); a device without it
+  keeps a depth/stencil-aspect COPY node on the graphics queue. `RenderGraphQueueFamilies` gains `transfer`,
+  `transferQueueIndex`, `bAsyncTransferQueue` and `bTransferQueueSupportsDepthStencilCopy`; `GetQueueKey()`
+  gained a trailing `bAsyncTransferQueue` (default false, so pre-M11 callers keep the old mapping);
+  `GetQueueIndexForQueueType()`, `AreQueueTypesSameQueue()` and `GetQueueIdentity()` resolve queue identity.
+  `RenderGraphExecutionPlan` now carries separate `transfers` (cross-family ownership), `dependencies`
+  (same-family, different-queue execution-order waits with no ownership release/acquire) and
+  `crossExecution` (resources whose first and last families differ across executions, with
+  `GetDependencyCount()`/`GetCrossExecutionCount()`). `COPY` nodes run as `QueueType::COPY` segments on the
+  selected queue and are traced with their family; the executor creates a timeline per distinct queue and
+  allocates transfer command buffers from the transfer pool. Cross-execution ownership releases at the
+  last-use segment, seeds the next execution's acquire from the last-owner family (preserving image layout,
+  per in-flight slot for transients), survives an unchanged per-frame `Build()`, and leaves single-family
+  graphs quiet; host-written resources are excluded from cross-execution tracking and a route-changing
+  rebuild drops the stale seed (documented constraints). Transient aliasing's sharing domain is the exact
+  Vulkan queue, so family-1 compute and transfer transients do not share a slot.
+  Async upload/readback is the COPY-node + `Execute(RenderGraphExecuteInfo)` path on the selected queue with
+  ownership and timeline synchronization; it never calls `vkQueueWaitIdle` in steady state, while
+  `IGraphBuffer::SetData` stays a setup-time helper. `RenderGraphTrace` schema 4 adds `queue-dependency`
+  edges, `scope.transfer_family` and `scope.timestamps.valid_bits_transfer`; timings record a transfer lane
+  (a transfer-only family reports `validBitsTransfer = 0` because query-pool commands cannot run there), and
+  the `[test device]` topology line reports all families and the chosen transfer family/queue/mode.
+  Tests: device-free plan/topology cases in `src/tests/RenderGraphTransferPlanTest.cpp`; device cases in
+  `src/tests/RenderGraphTransferQueueTests.cpp` for COPY-on-transfer-queue routing and trace naming,
+  graphics→transfer readback ownership, a streaming upload completing while graphics work is gated (with
+  its gated-executor teeth), the same-family compute/transfer dependency wait (plan, result and a gated
+  hand-built executor plan), repeated-execution ownership, transfer-lane timing, the dedicated
+  transfer-only row (skipped loudly on RADV, run on AMDVLK family 2) and the single-family fallback (run
+  on llvmpipe). `docs/RenderGraph.md`, `docs/RenderDevice.md`, `docs/Consumers.md`, the failure/constraint
+  notes and `docs/Muyo-Requirements.md` M11 are updated; RDNA2, llvmpipe and AMDVLK topology rows are
+  recorded. Known limits: renderer streaming integration, a general renderer-owned staging ring and
+  per-resource cross-execution host-write ownership remain follow-ups; RDNA3/RDNA4 rows retain the
+  measured family topology and were not re-run for this branch.
 - **Generic vertex input and a configurable dynamic-state list (#405, M13b).** `PSODesc::vertexInputMode`
   selects `VertexInputMode::BUILTIN` (the existing `GENERIC`/`UI` layouts), `CUSTOM` (a caller-supplied
   `VertexInputLayout` of `VkVertexInputBindingDescription` bindings and `VkVertexInputAttributeDescription`
