@@ -1,9 +1,11 @@
 # Muyo library requirements: renderer blockers and AAA gaps
 
-**Status:** revised 2026-12-20, checked against Muyo `5c32a7f` plus the 2026-12-19 batch-2 stack (M12b/M4/M5/M6/M9)
-and the 2026-12-20 M8 slice, with `muyo-renderer` `7c1be21`. The requirements are proposals; G1 (#406), M12a/M12b
-(#404), M1 (#397), M2 timing (#197), the M3 reduced probe (#407), M4 (#398), M5 (#399), the M6 phase-3 minimum
-(#400), M8 (#80) and M9 (#401) have landed in the 2026-12-19/20 stacks (see the sections and M9). The three planning documents live in this repository's `docs/`
+**Status:** revised 2026-12-20, checked against Muyo `origin/rg-msaa-resolves` (`c14a9ba`: `5c32a7f` + M8
+`743f767` + M7) plus the 2026-12-19 batch-2 stack (M12b/M4/M5/M6/M9), with `muyo-renderer` `7c1be21`. The
+requirements are proposals; G1 (#406), M12a/M12b (#404), M1 (#397), M2 timing (#197), the M3 reduced probe
+(#407), M4 (#398), M5 (#399), the M6 phase-3 minimum (#400), M7 (#144), M8 (#80), M9 (#401) and M13a (#405)
+have landed in the 2026-12-19/20 stacks (see the sections and M9). The three planning documents live in this
+repository's `docs/`
 and the tracking issues were created on `v3c70r/Muyo` and `v3c70r/muyo-renderer`; see
 [Tracking (2026-12-18)](#tracking-2026-12-18) below.
 At the time of the 2026-12-18 assessment no Muyo feature had landed. The renderer's first offline slice (meshlet compiler/package, asset fetch and
@@ -53,7 +55,7 @@ Priorities:
 | M11 | P2 | Transfer-capable upload/readback queue and topology | Streaming and upload overlap | [#403](https://github.com/v3c70r/Muyo/issues/403) (new) |
 | M12a | P1 | Image barrier and view correctness fix (baseline subresource handling) | KTX2/mip textures in the first delivery | [#404](https://github.com/v3c70r/Muyo/issues/404) (new; debt: fix early) |
 | M12b | P2 | Optional per-use subresource ranges, views and hazard tracking | Mip/layer streaming, partial transitions | [#404](https://github.com/v3c70r/Muyo/issues/404) (new) |
-| M13 | P2 | Complete dynamic pipeline state and generic vertex input (M13a earlier for compositing) | Pipeline generality and PSO count | [#405](https://github.com/v3c70r/Muyo/issues/405) (new) |
+| M13 | P2 | Complete dynamic pipeline state and generic vertex input (M13a landed 2026-12-20; M13b/M13c remain) | Pipeline generality and PSO count | [#405](https://github.com/v3c70r/Muyo/issues/405) (new) |
 
 ## Additional gaps found in the audit (G1–G3)
 
@@ -713,6 +715,32 @@ M13a can land independently for compositing.
 **Issue:** [#405](https://github.com/v3c70r/Muyo/issues/405) — "RenderGraph: complete dynamic pipeline state
 and generic vertex input".
 
+**Landed (2026-12-20, M13a).** `PSODesc` carries the complete core blend state: all `VkBlendFactor` values
+(including the dual-source `SRC1_*` factors), all five core `VkBlendOp` operations, all sixteen `VkLogicOp`
+values with `logicOpEnable`, four `blendConstants`, `independentBlendEnable` for differing per-attachment
+states, and `depthBiasClamp` with `depthBiasConstant` changed from an integer cast to a float.
+`RasterState::dynamicDepthBias` and `BlendState::dynamicBlendConstants` make the graph own those two states:
+the pipeline enables `VK_DYNAMIC_STATE_DEPTH_BIAS` / `VK_DYNAMIC_STATE_BLEND_CONSTANTS`, `BeginRendering`
+sets the declared values from `PSODesc`, and a node callback may override them before its draws. The device
+enables and records `independentBlend`, `logicOp`, `dualSrcBlend` and `depthBiasClamp` as optional core
+features (`IsIndependentBlendEnabled()`, `IsLogicOpEnabled()`, `IsDualSrcBlendEnabled()`,
+`IsDepthBiasClampEnabled()`, device lines); `PSODescFeatureSupport` gains the matching fields, so a
+declaration that needs a disabled feature is rejected at `Build()` naming the node, field and feature, and a
+declaring device is gated on the support query rather than enabling blindly. `BuildPSODescVulkanState` and
+`CreatePipelineFromPSODesc` convert the new state and dynamic states, `MakePipelineKey` covers every new
+field (including declared values of dynamic fields, all per-attachment states, constants, logic op,
+clamp/float and the M7 alpha-to-coverage/sample count), and malformed enums/attachment combinations are
+named errors. `PipelineStateBuilder` gains `SetDepthBiasClamp` and the `BlendStateCIBuilder` logic-op and
+blend-constant setters. Tests: device-free conversions, feature rejection, independent-blend agreement and
+pipeline-key coverage (`PSODescTest.cpp`, `PipelineStateBuilderTest.cpp`,
+`RenderGraphBlendDescTests.cpp`); RADV RDNA2 device pixel/depth cases (`RenderGraphBlendTests.cpp`) for
+independent per-attachment blend state with static and dynamic blend constants, XOR logic op, and
+static/dynamic/callback-overridden depth bias with a positive and a negative clamp. Documentation:
+`docs/RenderGraph.md` (pipeline state, dynamic ownership, blend example, failure index), `docs/RenderDevice.md`
+(feature table, queries, device line, builders), `docs/Consumers.md` guarantee row, API references and
+`CHANGELOG.md`. M13b (generic vertex input and configurable dynamic-state list) and M13c (depth bounds, sample
+mask, sample locations) remain; RDNA3/RDNA4 rows are handled at the stack head.
+
 ## Not Muyo requirements for this renderer
 
 These are deliberately outside the list so Muyo's backlog is not asked to absorb them:
@@ -755,8 +783,9 @@ capability-tier model in M4 rather than as a new hard device feature.
    driver level for compute ray query on all three RADV rows; the RT-pipeline `TraceRay` variant and graph
    integration remain. Fix #287 alongside M4. M5 is the decision-heavy item; M4 is the API shape that keeps
    the feature optional at runtime.
-5. **M7, M8 and M13a** follow for materials/AA: M8 with M4; M7 independently for phase 2/5; M13a for
-   blend/dynamic bias when compositing starts.
+5. **M7, M8 and M13a** have landed for materials/AA (M8 with M4; M7 for MSAA/resolves, phase 2/5; M13a for
+   blend and dynamic depth bias when compositing starts); **M13b/M13c** complete pipeline state (generic
+   vertex input/dynamic list; depth bounds/sample mask/locations).
 6. **M11, M12b, M10a and M10b** can wait for the AAA-scale track or measurement justification; state the
    single-thread boundary for M10b now if it is deferred. M11 is the prerequisite for streaming, M12b for
    partial mip streaming, M10b only for CPU scale.
@@ -787,7 +816,7 @@ the results on [#408](https://github.com/v3c70r/Muyo/issues/408); local repo sou
 | M10 — parallel recording / thread-safe state | [#402](https://github.com/v3c70r/Muyo/issues/402) |
 | M11 — transfer-capable upload queue/topology | [#403](https://github.com/v3c70r/Muyo/issues/403) |
 | M12 — subresource ranges / barrier correctness | [#404](https://github.com/v3c70r/Muyo/issues/404) (M12a fix early; P1) |
-| M13 — dynamic pipeline state / generic vertex input | [#405](https://github.com/v3c70r/Muyo/issues/405) |
+| M13 — dynamic pipeline state / generic vertex input | [#405](https://github.com/v3c70r/Muyo/issues/405) (M13a landed 2026-12-20; M13b/M13c remain) |
 | G1 — per-attachment depth clear for reversed-Z | [#406](https://github.com/v3c70r/Muyo/issues/406) |
 | RT hardening (old A7 checklist) | [#19](https://github.com/v3c70r/Muyo/issues/19) (comment: not the M4/M5 tracker; keep open) |
 | Hardware rows / RDNA4 setup | [#408](https://github.com/v3c70r/Muyo/issues/408) |

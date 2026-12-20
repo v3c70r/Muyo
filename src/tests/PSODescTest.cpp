@@ -3,6 +3,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -10,6 +11,28 @@
 #include "RenderGraph/PSODesc.h"
 
 using namespace Muyo::RenderGraph;
+
+namespace
+{
+/// Build an enum value outside its enumerator range without an out-of-range enum cast, which clang-analyzer
+/// flags even in a test that deliberately rejects such a value. The MSAA declaration tests use the same
+/// helper for the same reason (#144).
+template <typename Enum>
+Enum OutOfRangeEnum(uint32_t raw)
+{
+    Enum value{};
+    if constexpr (sizeof(Enum) == sizeof(uint32_t))
+    {
+        std::memcpy(&value, &raw, sizeof(value));
+    }
+    else
+    {
+        const auto byte = static_cast<uint8_t>(raw);
+        std::memcpy(&value, &byte, sizeof(value));
+    }
+    return value;
+}
+}  // namespace
 
 // The `VertexType` table states its stride and offsets as numbers, and the cases below pin them. The
 // structs they used to be compared against - `Muyo::Vertex` and Dear ImGui's `ImDrawVert` - described the
@@ -70,13 +93,50 @@ TEST_CASE("PSODesc: every enumerator maps to the documented Vulkan value", "[PSO
     CHECK(ToVkCompareOp(CompareOp::GREATER_EQUAL) == VK_COMPARE_OP_GREATER_OR_EQUAL);
     CHECK(ToVkCompareOp(CompareOp::ALWAYS) == VK_COMPARE_OP_ALWAYS);
 
+    // Every core VkBlendFactor and VkBlendOp, not only the four factors and two operations the first
+    // version of the enum exposed (M13a, #405); the dual-source factors are core enumerators too.
     CHECK(ToVkBlendFactor(BlendFactor::ONE) == VK_BLEND_FACTOR_ONE);
     CHECK(ToVkBlendFactor(BlendFactor::ZERO) == VK_BLEND_FACTOR_ZERO);
     CHECK(ToVkBlendFactor(BlendFactor::SRC_ALPHA) == VK_BLEND_FACTOR_SRC_ALPHA);
     CHECK(ToVkBlendFactor(BlendFactor::ONE_MINUS_SRC_ALPHA) == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+    CHECK(ToVkBlendFactor(BlendFactor::SRC_COLOR) == VK_BLEND_FACTOR_SRC_COLOR);
+    CHECK(ToVkBlendFactor(BlendFactor::ONE_MINUS_SRC_COLOR) == VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR);
+    CHECK(ToVkBlendFactor(BlendFactor::DST_COLOR) == VK_BLEND_FACTOR_DST_COLOR);
+    CHECK(ToVkBlendFactor(BlendFactor::ONE_MINUS_DST_COLOR) == VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR);
+    CHECK(ToVkBlendFactor(BlendFactor::DST_ALPHA) == VK_BLEND_FACTOR_DST_ALPHA);
+    CHECK(ToVkBlendFactor(BlendFactor::ONE_MINUS_DST_ALPHA) == VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA);
+    CHECK(ToVkBlendFactor(BlendFactor::CONSTANT_COLOR) == VK_BLEND_FACTOR_CONSTANT_COLOR);
+    CHECK(ToVkBlendFactor(BlendFactor::ONE_MINUS_CONSTANT_COLOR) == VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR);
+    CHECK(ToVkBlendFactor(BlendFactor::CONSTANT_ALPHA) == VK_BLEND_FACTOR_CONSTANT_ALPHA);
+    CHECK(ToVkBlendFactor(BlendFactor::ONE_MINUS_CONSTANT_ALPHA) == VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA);
+    CHECK(ToVkBlendFactor(BlendFactor::SRC_ALPHA_SATURATE) == VK_BLEND_FACTOR_SRC_ALPHA_SATURATE);
+    CHECK(ToVkBlendFactor(BlendFactor::SRC1_COLOR) == VK_BLEND_FACTOR_SRC1_COLOR);
+    CHECK(ToVkBlendFactor(BlendFactor::ONE_MINUS_SRC1_COLOR) == VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR);
+    CHECK(ToVkBlendFactor(BlendFactor::SRC1_ALPHA) == VK_BLEND_FACTOR_SRC1_ALPHA);
+    CHECK(ToVkBlendFactor(BlendFactor::ONE_MINUS_SRC1_ALPHA) == VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA);
 
     CHECK(ToVkBlendOp(BlendOp::ADD) == VK_BLEND_OP_ADD);
     CHECK(ToVkBlendOp(BlendOp::SUBTRACT) == VK_BLEND_OP_SUBTRACT);
+    CHECK(ToVkBlendOp(BlendOp::REVERSE_SUBTRACT) == VK_BLEND_OP_REVERSE_SUBTRACT);
+    CHECK(ToVkBlendOp(BlendOp::MIN) == VK_BLEND_OP_MIN);
+    CHECK(ToVkBlendOp(BlendOp::MAX) == VK_BLEND_OP_MAX);
+
+    CHECK(ToVkLogicOp(LogicOp::CLEAR) == VK_LOGIC_OP_CLEAR);
+    CHECK(ToVkLogicOp(LogicOp::AND) == VK_LOGIC_OP_AND);
+    CHECK(ToVkLogicOp(LogicOp::AND_REVERSE) == VK_LOGIC_OP_AND_REVERSE);
+    CHECK(ToVkLogicOp(LogicOp::COPY) == VK_LOGIC_OP_COPY);
+    CHECK(ToVkLogicOp(LogicOp::AND_INVERTED) == VK_LOGIC_OP_AND_INVERTED);
+    CHECK(ToVkLogicOp(LogicOp::NO_OP) == VK_LOGIC_OP_NO_OP);
+    CHECK(ToVkLogicOp(LogicOp::XOR) == VK_LOGIC_OP_XOR);
+    CHECK(ToVkLogicOp(LogicOp::OR) == VK_LOGIC_OP_OR);
+    CHECK(ToVkLogicOp(LogicOp::NOR) == VK_LOGIC_OP_NOR);
+    CHECK(ToVkLogicOp(LogicOp::EQUIVALENT) == VK_LOGIC_OP_EQUIVALENT);
+    CHECK(ToVkLogicOp(LogicOp::INVERT) == VK_LOGIC_OP_INVERT);
+    CHECK(ToVkLogicOp(LogicOp::OR_REVERSE) == VK_LOGIC_OP_OR_REVERSE);
+    CHECK(ToVkLogicOp(LogicOp::COPY_INVERTED) == VK_LOGIC_OP_COPY_INVERTED);
+    CHECK(ToVkLogicOp(LogicOp::OR_INVERTED) == VK_LOGIC_OP_OR_INVERTED);
+    CHECK(ToVkLogicOp(LogicOp::NAND) == VK_LOGIC_OP_NAND);
+    CHECK(ToVkLogicOp(LogicOp::SET) == VK_LOGIC_OP_SET);
 }
 
 TEST_CASE("PSODesc: a value outside an enum throws instead of being undefined behaviour", "[PSODesc]")
@@ -90,16 +150,20 @@ TEST_CASE("PSODesc: a value outside an enum throws instead of being undefined be
     CHECK_THROWS_AS(ToVkCompareOp(CompareOp::COUNT), std::invalid_argument);
     CHECK_THROWS_AS(ToVkBlendFactor(BlendFactor::COUNT), std::invalid_argument);
     CHECK_THROWS_AS(ToVkBlendOp(BlendOp::COUNT), std::invalid_argument);
+    CHECK_THROWS_AS(ToVkLogicOp(LogicOp::COUNT), std::invalid_argument);
+    CHECK_THROWS_AS(ToVkLogicOp(OutOfRangeEnum<LogicOp>(200)), std::invalid_argument);
+    CHECK_THROWS_WITH(ToVkLogicOp(OutOfRangeEnum<LogicOp>(200)),
+                      Catch::Matchers::ContainsSubstring("LogicOp") && Catch::Matchers::ContainsSubstring("200"));
 
     // And a value far outside, which is what a cast from configuration or reflection data looks like. This is the
     // input that used to be undefined behaviour: with the table indexed and no bounds check it reads past the end.
-    CHECK_THROWS_AS(ToVkInputAssembly(static_cast<PrimitiveTopology>(200)), std::invalid_argument);
-    CHECK_THROWS_AS(ToVkCompareOp(static_cast<CompareOp>(255)), std::invalid_argument);
+    CHECK_THROWS_AS(ToVkInputAssembly(OutOfRangeEnum<PrimitiveTopology>(200)), std::invalid_argument);
+    CHECK_THROWS_AS(ToVkCompareOp(OutOfRangeEnum<CompareOp>(255)), std::invalid_argument);
 
     // The message names the type and the value: an exception that says only "invalid argument" leaves the reader to
     // work out which of seven conversions produced it.
     CHECK_THROWS_WITH(
-        ToVkInputAssembly(static_cast<PrimitiveTopology>(200)),
+        ToVkInputAssembly(OutOfRangeEnum<PrimitiveTopology>(200)),
         Catch::Matchers::ContainsSubstring("PrimitiveTopology") && Catch::Matchers::ContainsSubstring("200"));
 }
 
@@ -152,15 +216,15 @@ TEST_CASE("PSODesc: a vertex type outside the enum throws rather than building a
     // `COUNT` first: it is the boundary every table has to reject and the easiest one to get wrong by indexing
     // without a bounds check. 200 is what a cast from configuration or reflection data looks like.
     CHECK_THROWS_AS(ToVertexLayout(VertexType::COUNT), std::invalid_argument);
-    CHECK_THROWS_AS(ToVertexLayout(static_cast<VertexType>(200)), std::invalid_argument);
-    CHECK_THROWS_WITH(ToVertexLayout(static_cast<VertexType>(200)),
+    CHECK_THROWS_AS(ToVertexLayout(OutOfRangeEnum<VertexType>(200)), std::invalid_argument);
+    CHECK_THROWS_WITH(ToVertexLayout(OutOfRangeEnum<VertexType>(200)),
                       Catch::Matchers::ContainsSubstring("VertexType") && Catch::Matchers::ContainsSubstring("200"));
 
     // And through the real entry point, with a null device: the throw has to happen before any Vulkan call, which is
     // what makes the failure land at the bad value rather than at pipeline creation. The old `switch` fell through
     // to a pipeline with zero vertex bindings instead.
     PSODesc desc{};
-    desc.vertexType = static_cast<VertexType>(200);
+    desc.vertexType = OutOfRangeEnum<VertexType>(200);
     VkPipelineRenderingCreateInfo renderingInfo{};
     renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     CHECK_THROWS_AS(CreatePipelineFromPSODesc(desc, VK_NULL_HANDLE, {}, renderingInfo), std::invalid_argument);
@@ -220,10 +284,17 @@ TEST_CASE("PSODesc: the default descriptor converts to the documented Vulkan def
     CHECK(state.rasterization.cullMode == VK_CULL_MODE_BACK_BIT);
     CHECK(state.rasterization.depthBiasEnable == VK_FALSE);
     CHECK(state.rasterization.depthBiasConstantFactor == 0.0F);
+    CHECK(state.rasterization.depthBiasClamp == 0.0F);
     CHECK(state.rasterization.depthBiasSlopeFactor == 0.0F);
     CHECK(state.multisample.rasterizationSamples == VK_SAMPLE_COUNT_1_BIT);
     CHECK(state.multisample.sampleShadingEnable == VK_FALSE);
     CHECK(state.colorBlending.attachmentCount == 0);
+    CHECK(state.colorBlending.logicOpEnable == VK_FALSE);
+    CHECK(state.colorBlending.logicOp == VK_LOGIC_OP_COPY);
+    CHECK(state.colorBlending.blendConstants[0] == 0.0F);
+    CHECK(state.colorBlending.blendConstants[1] == 0.0F);
+    CHECK(state.colorBlending.blendConstants[2] == 0.0F);
+    CHECK(state.colorBlending.blendConstants[3] == 0.0F);
     CHECK(state.depthStencil.depthTestEnable == VK_TRUE);
     CHECK(state.depthStencil.depthWriteEnable == VK_TRUE);
     CHECK(state.depthStencil.depthCompareOp == VK_COMPARE_OP_LESS_OR_EQUAL);
@@ -235,7 +306,8 @@ TEST_CASE("PSODesc: Vulkan state applies every PSODesc field", "[PSODesc]")
     PSODesc desc{};
     desc.multisampleState = {.sampleCount = 4, .sampleShadingEnable = true, .minSampleShading = 0.25F};
     desc.rasterState.depthBias = true;
-    desc.rasterState.depthBiasConstant = -17;
+    desc.rasterState.depthBiasConstant = -17.5F;
+    desc.rasterState.depthBiasClamp = 0.75F;
     desc.rasterState.depthBiasSlope = 2.5F;
     desc.depthStencilState.stencilEnable = true;
     desc.depthStencilState.front = StencilOpState{.failOp = static_cast<uint8_t>(VK_STENCIL_OP_REPLACE),
@@ -253,25 +325,35 @@ TEST_CASE("PSODesc: Vulkan state applies every PSODesc field", "[PSODesc]")
                                                  .writeMask = 0x01,
                                                  .reference = 0x03};
     desc.blendState.attachmentCount = 2;
+    desc.blendState.independentBlendEnable = true;
+    desc.blendState.blendConstants = {0.25F, 0.5F, 0.75F, 1.0F};
+    desc.blendState.logicOpEnable = true;
+    desc.blendState.logicOp = LogicOp::NAND;
     desc.blendState.attachments[0] = ColorBlendAttachment{.blendEnable = true,
-                                                          .srcColor = BlendFactor::SRC_ALPHA,
-                                                          .dstColor = BlendFactor::ONE_MINUS_SRC_ALPHA,
-                                                          .colorOp = BlendOp::ADD,
-                                                          .srcAlpha = BlendFactor::ONE,
-                                                          .dstAlpha = BlendFactor::ZERO,
-                                                          .alphaOp = BlendOp::ADD,
+                                                          .srcColor = BlendFactor::SRC1_ALPHA,
+                                                          .dstColor = BlendFactor::CONSTANT_COLOR,
+                                                          .colorOp = BlendOp::MAX,
+                                                          .srcAlpha = BlendFactor::DST_ALPHA,
+                                                          .dstAlpha = BlendFactor::ONE_MINUS_CONSTANT_ALPHA,
+                                                          .alphaOp = BlendOp::REVERSE_SUBTRACT,
                                                           .colorWriteMask = VK_COLOR_COMPONENT_R_BIT};
     desc.blendState.attachments[1] =
         ColorBlendAttachment{.blendEnable = false, .colorWriteMask = VK_COLOR_COMPONENT_G_BIT};
 
     PSODescVulkanState state{};
-    BuildPSODescVulkanState(desc, "StateNode", state, PSODescFeatureSupport{.sampleRateShading = true});
+    const PSODescFeatureSupport features{.sampleRateShading = true,
+                                         .independentBlend = true,
+                                         .logicOp = true,
+                                         .dualSrcBlend = true,
+                                         .depthBiasClamp = true};
+    BuildPSODescVulkanState(desc, "StateNode", state, features);
 
     CHECK(state.multisample.rasterizationSamples == VK_SAMPLE_COUNT_4_BIT);
     CHECK(state.multisample.sampleShadingEnable == VK_TRUE);
     CHECK(state.multisample.minSampleShading == 0.25F);
     CHECK(state.rasterization.depthBiasEnable == VK_TRUE);
-    CHECK(state.rasterization.depthBiasConstantFactor == -17.0F);
+    CHECK(state.rasterization.depthBiasConstantFactor == -17.5F);
+    CHECK(state.rasterization.depthBiasClamp == 0.75F);
     CHECK(state.rasterization.depthBiasSlopeFactor == 2.5F);
     CHECK(state.depthStencil.stencilTestEnable == VK_TRUE);
     CHECK(state.depthStencil.front.failOp == VK_STENCIL_OP_REPLACE);
@@ -290,9 +372,19 @@ TEST_CASE("PSODesc: Vulkan state applies every PSODesc field", "[PSODesc]")
     CHECK(state.depthStencil.back.reference == 0x03);
     CHECK(state.colorBlending.attachmentCount == 2);
     CHECK(state.colorBlending.pAttachments == state.colorBlendAttachments.data());
+    CHECK(state.colorBlending.logicOpEnable == VK_TRUE);
+    CHECK(state.colorBlending.logicOp == VK_LOGIC_OP_NAND);
+    CHECK(state.colorBlending.blendConstants[0] == 0.25F);
+    CHECK(state.colorBlending.blendConstants[1] == 0.5F);
+    CHECK(state.colorBlending.blendConstants[2] == 0.75F);
+    CHECK(state.colorBlending.blendConstants[3] == 1.0F);
     CHECK(state.colorBlendAttachments[0].blendEnable == VK_TRUE);
-    CHECK(state.colorBlendAttachments[0].srcColorBlendFactor == VK_BLEND_FACTOR_SRC_ALPHA);
-    CHECK(state.colorBlendAttachments[0].dstColorBlendFactor == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+    CHECK(state.colorBlendAttachments[0].srcColorBlendFactor == VK_BLEND_FACTOR_SRC1_ALPHA);
+    CHECK(state.colorBlendAttachments[0].dstColorBlendFactor == VK_BLEND_FACTOR_CONSTANT_COLOR);
+    CHECK(state.colorBlendAttachments[0].colorBlendOp == VK_BLEND_OP_MAX);
+    CHECK(state.colorBlendAttachments[0].srcAlphaBlendFactor == VK_BLEND_FACTOR_DST_ALPHA);
+    CHECK(state.colorBlendAttachments[0].dstAlphaBlendFactor == VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA);
+    CHECK(state.colorBlendAttachments[0].alphaBlendOp == VK_BLEND_OP_REVERSE_SUBTRACT);
     CHECK(state.colorBlendAttachments[0].colorWriteMask == VK_COLOR_COMPONENT_R_BIT);
     CHECK(state.colorBlendAttachments[1].blendEnable == VK_FALSE);
     CHECK(state.colorBlendAttachments[1].colorWriteMask == VK_COLOR_COMPONENT_G_BIT);
@@ -359,17 +451,173 @@ TEST_CASE("PSODesc: declarations needing an optional device feature are rejected
                           Catch::Matchers::ContainsSubstring("sampleShadingEnable") &&
                           Catch::Matchers::ContainsSubstring("sampleRateShading"));
 
-    const PSODescFeatureSupport allFeatures{.depthClamp = true, .fillModeNonSolid = true, .sampleRateShading = true};
+    // M13a (#405): the blend-state and depth-bias declarations each name the feature they need rather than
+    // reaching a pipeline-creation VUID.
+    PSODesc clampBias{};
+    clampBias.rasterState.depthBias = true;
+    clampBias.rasterState.depthBiasClamp = 0.5F;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(clampBias, "ClampBiasNode", state, noFeatures), std::runtime_error);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(clampBias, "ClampBiasNode", state, noFeatures),
+                      Catch::Matchers::ContainsSubstring("ClampBiasNode") &&
+                          Catch::Matchers::ContainsSubstring("depthBiasClamp") &&
+                          Catch::Matchers::ContainsSubstring("feature"));
+
+    PSODesc independentBlend{};
+    independentBlend.blendState.attachmentCount = 2;
+    independentBlend.blendState.independentBlendEnable = true;
+    independentBlend.blendState.attachments[1] = independentBlend.blendState.attachments[0];
+    CHECK_THROWS_AS(BuildPSODescVulkanState(independentBlend, "IndependentNode", state, noFeatures),
+                    std::runtime_error);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(independentBlend, "IndependentNode", state, noFeatures),
+                      Catch::Matchers::ContainsSubstring("IndependentNode") &&
+                          Catch::Matchers::ContainsSubstring("independentBlendEnable") &&
+                          Catch::Matchers::ContainsSubstring("independentBlend"));
+
+    PSODesc logicOp{};
+    logicOp.blendState.logicOpEnable = true;
+    logicOp.blendState.logicOp = LogicOp::XOR;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(logicOp, "LogicNode", state, noFeatures), std::runtime_error);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(logicOp, "LogicNode", state, noFeatures),
+                      Catch::Matchers::ContainsSubstring("LogicNode") &&
+                          Catch::Matchers::ContainsSubstring("logicOpEnable") &&
+                          Catch::Matchers::ContainsSubstring("logicOp"));
+
+    PSODesc dualSource{};
+    dualSource.blendState.attachmentCount = 1;
+    dualSource.blendState.attachments[0].srcColor = BlendFactor::SRC1_ALPHA;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(dualSource, "DualSourceNode", state, noFeatures), std::runtime_error);
+    CHECK_THROWS_WITH(
+        BuildPSODescVulkanState(dualSource, "DualSourceNode", state, noFeatures),
+        Catch::Matchers::ContainsSubstring("DualSourceNode") && Catch::Matchers::ContainsSubstring("attachments[0]") &&
+            Catch::Matchers::ContainsSubstring("SRC1_") && Catch::Matchers::ContainsSubstring("dualSrcBlend"));
+
+    // Entries at or beyond attachmentCount are ignored: a dual-source factor there needs no feature.
+    PSODesc ignoredEntry{};
+    ignoredEntry.blendState.attachmentCount = 1;
+    ignoredEntry.blendState.attachments[1].srcColor = BlendFactor::SRC1_ALPHA;
+    CHECK_NOTHROW(BuildPSODescVulkanState(ignoredEntry, {}, state, noFeatures));
+
+    const PSODescFeatureSupport allFeatures{.depthClamp = true,
+                                            .fillModeNonSolid = true,
+                                            .sampleRateShading = true,
+                                            .independentBlend = true,
+                                            .logicOp = true,
+                                            .dualSrcBlend = true,
+                                            .depthBiasClamp = true};
     PSODesc enabled{};
     enabled.rasterState.depthClamp = true;
     enabled.rasterState.fillMode = FillMode::WIREFRAME;
+    enabled.rasterState.depthBias = true;
+    enabled.rasterState.depthBiasClamp = 0.125F;
     enabled.multisampleState.sampleShadingEnable = true;
     enabled.multisampleState.minSampleShading = 0.5F;
+    enabled.blendState.attachmentCount = 1;
+    enabled.blendState.independentBlendEnable = true;
+    enabled.blendState.attachments[0].srcColor = BlendFactor::SRC1_COLOR;
+    enabled.blendState.logicOpEnable = true;
+    enabled.blendState.logicOp = LogicOp::SET;
     CHECK_NOTHROW(BuildPSODescVulkanState(enabled, "EnabledNode", state, allFeatures));
     CHECK(state.rasterization.depthClampEnable == VK_TRUE);
     CHECK(state.rasterization.polygonMode == VK_POLYGON_MODE_LINE);
+    CHECK(state.rasterization.depthBiasClamp == 0.125F);
     CHECK(state.multisample.sampleShadingEnable == VK_TRUE);
     CHECK(state.multisample.minSampleShading == 0.5F);
+    CHECK(state.colorBlendAttachments[0].srcColorBlendFactor == VK_BLEND_FACTOR_SRC1_COLOR);
+    CHECK(state.colorBlending.logicOpEnable == VK_TRUE);
+    CHECK(state.colorBlending.logicOp == VK_LOGIC_OP_SET);
+}
+
+TEST_CASE("PSODesc: differing blend attachments need independentBlendEnable", "[PSODesc]")
+{
+    PSODesc desc{};
+    desc.blendState.attachmentCount = 2;
+    desc.blendState.attachments[0] = ColorBlendAttachment{.blendEnable = true,
+                                                          .srcColor = BlendFactor::SRC_ALPHA,
+                                                          .dstColor = BlendFactor::ONE_MINUS_SRC_ALPHA,
+                                                          .colorOp = BlendOp::ADD,
+                                                          .srcAlpha = BlendFactor::ONE,
+                                                          .dstAlpha = BlendFactor::ZERO,
+                                                          .alphaOp = BlendOp::ADD,
+                                                          .colorWriteMask = VK_COLOR_COMPONENT_R_BIT};
+    desc.blendState.attachments[1] = desc.blendState.attachments[0];
+    const PSODescFeatureSupport independentOnly{.independentBlend = true};
+    PSODescVulkanState state{};
+
+    // Identical entries need no independent-blend declaration and produce identical converted entries.
+    CHECK_NOTHROW(BuildPSODescVulkanState(desc, "SameBlend", state, PSODescFeatureSupport{}));
+    CHECK(state.colorBlendAttachments[0].srcColorBlendFactor == VK_BLEND_FACTOR_SRC_ALPHA);
+    CHECK(state.colorBlendAttachments[1].srcColorBlendFactor == VK_BLEND_FACTOR_SRC_ALPHA);
+
+    // A single differing field is enough to break VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605
+    // when independent blending is not declared. The error names the node, the entry and the field/VUID.
+    desc.blendState.attachments[1].srcColor = BlendFactor::ONE;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(desc, "DifferingBlend", state, independentOnly), std::runtime_error);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(desc, "DifferingBlend", state, independentOnly),
+                      Catch::Matchers::ContainsSubstring("DifferingBlend") &&
+                          Catch::Matchers::ContainsSubstring("attachments[1]") &&
+                          Catch::Matchers::ContainsSubstring("attachments[0]") &&
+                          Catch::Matchers::ContainsSubstring("independentBlendEnable") &&
+                          Catch::Matchers::ContainsSubstring("00605"));
+
+    // Declaring independent blending accepts the differing entries once the feature is reported.
+    desc.blendState.independentBlendEnable = true;
+    CHECK_NOTHROW(BuildPSODescVulkanState(desc, "IndependentBlend", state, independentOnly));
+    CHECK(state.colorBlendAttachments[0].srcColorBlendFactor == VK_BLEND_FACTOR_SRC_ALPHA);
+    CHECK(state.colorBlendAttachments[1].srcColorBlendFactor == VK_BLEND_FACTOR_ONE);
+
+    // Without the feature the declaration is rejected by name, even though the entries are now allowed to
+    // differ; the graph and direct callers get the same error.
+    CHECK_THROWS_AS(BuildPSODescVulkanState(desc, "IndependentNoFeature", state, PSODescFeatureSupport{}),
+                    std::runtime_error);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(desc, "IndependentNoFeature", state, PSODescFeatureSupport{}),
+                      Catch::Matchers::ContainsSubstring("IndependentNoFeature") &&
+                          Catch::Matchers::ContainsSubstring("independentBlend"));
+
+    // An entry at or beyond attachmentCount is ignored, so it cannot make the used entries differ.
+    desc.blendState.attachmentCount = 1;
+    desc.blendState.independentBlendEnable = false;
+    desc.blendState.attachments[1].srcColor = BlendFactor::SRC1_ALPHA;
+    CHECK_NOTHROW(BuildPSODescVulkanState(desc, "IgnoredEntry", state, PSODescFeatureSupport{}));
+}
+
+TEST_CASE("PSODesc: invalid blend and logic-op enumerators throw from the conversion", "[PSODesc]")
+{
+    PSODescVulkanState state{};
+
+    PSODesc badLogic{};
+    badLogic.blendState.logicOpEnable = true;
+    badLogic.blendState.logicOp = OutOfRangeEnum<LogicOp>(200);
+    CHECK_THROWS_AS(BuildPSODescVulkanState(badLogic, "BadLogic", state, PSODescFeatureSupport{.logicOp = true}),
+                    std::invalid_argument);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(badLogic, "BadLogic", state, PSODescFeatureSupport{.logicOp = true}),
+                      Catch::Matchers::ContainsSubstring("BadLogic") && Catch::Matchers::ContainsSubstring("LogicOp") &&
+                          Catch::Matchers::ContainsSubstring("200"));
+
+    // Even with logic operations disabled, the declared value is converted and validated, so malformed state
+    // does not slip through because Vulkan ignores the field.
+    PSODesc badDisabledLogic{};
+    badDisabledLogic.blendState.logicOp = OutOfRangeEnum<LogicOp>(200);
+    CHECK_THROWS_AS(BuildPSODescVulkanState(badDisabledLogic, "BadDisabledLogic", state), std::invalid_argument);
+    CHECK_THROWS_WITH(
+        BuildPSODescVulkanState(badDisabledLogic, "BadDisabledLogic", state),
+        Catch::Matchers::ContainsSubstring("BadDisabledLogic") && Catch::Matchers::ContainsSubstring("LogicOp"));
+
+    PSODesc badFactor{};
+    badFactor.blendState.attachmentCount = 1;
+    badFactor.blendState.attachments[0].srcColor = OutOfRangeEnum<BlendFactor>(200);
+    CHECK_THROWS_AS(BuildPSODescVulkanState(badFactor, "BadFactor", state), std::invalid_argument);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(badFactor, "BadFactor", state),
+                      Catch::Matchers::ContainsSubstring("BadFactor") &&
+                          Catch::Matchers::ContainsSubstring("BlendFactor") &&
+                          Catch::Matchers::ContainsSubstring("200"));
+
+    PSODesc badOp{};
+    badOp.blendState.attachmentCount = 1;
+    badOp.blendState.attachments[0].alphaOp = OutOfRangeEnum<BlendOp>(200);
+    CHECK_THROWS_AS(BuildPSODescVulkanState(badOp, "BadOp", state), std::invalid_argument);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(badOp, "BadOp", state),
+                      Catch::Matchers::ContainsSubstring("BadOp") && Catch::Matchers::ContainsSubstring("BlendOp") &&
+                          Catch::Matchers::ContainsSubstring("200"));
 }
 
 TEST_CASE("PSODesc: invalid sample counts and stencil operations throw from the conversion", "[PSODesc]")
@@ -452,4 +700,24 @@ TEST_CASE("PSODesc: CreatePipelineFromPSODesc rejects a disabled optional featur
     CHECK_THROWS_AS(CreatePipelineFromPSODesc(desc, VK_NULL_HANDLE, twoModules, renderingInfo), std::runtime_error);
     CHECK_THROWS_WITH(CreatePipelineFromPSODesc(desc, VK_NULL_HANDLE, twoModules, renderingInfo),
                       Catch::Matchers::ContainsSubstring("depthClamp"));
+
+    // M13a (#405): the blend-state and depth-bias feature declarations fail before Vulkan through the same
+    // entry point, so a direct caller gets the named error without a device.
+    PSODesc independent{};
+    independent.blendState.independentBlendEnable = true;
+    CHECK_THROWS_WITH(CreatePipelineFromPSODesc(independent, VK_NULL_HANDLE, twoModules, renderingInfo),
+                      Catch::Matchers::ContainsSubstring("independentBlend"));
+
+    PSODesc logic{};
+    logic.blendState.logicOpEnable = true;
+    logic.blendState.logicOp = LogicOp::XOR;
+    CHECK_THROWS_WITH(
+        CreatePipelineFromPSODesc(logic, VK_NULL_HANDLE, twoModules, renderingInfo),
+        Catch::Matchers::ContainsSubstring("logicOpEnable") && Catch::Matchers::ContainsSubstring("logicOp"));
+
+    PSODesc clamp{};
+    clamp.rasterState.depthBias = true;
+    clamp.rasterState.depthBiasClamp = 0.5F;
+    CHECK_THROWS_WITH(CreatePipelineFromPSODesc(clamp, VK_NULL_HANDLE, twoModules, renderingInfo),
+                      Catch::Matchers::ContainsSubstring("depthBiasClamp"));
 }

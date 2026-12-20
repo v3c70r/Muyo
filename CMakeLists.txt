@@ -525,6 +525,7 @@ add_executable(tests
     src/tests/PSODescTest.cpp
     src/tests/PipelineStateBuilderTest.cpp
     src/tests/RenderGraphBarrierTest.cpp
+    src/tests/RenderGraphBlendDescTests.cpp
     src/tests/RenderGraphCacheTests.cpp
     src/tests/RenderGraphLaneLayoutTest.cpp
     src/tests/RenderGraphMSAADescTests.cpp
@@ -558,6 +559,7 @@ add_executable(rg_tests
     src/tests/DeviceEnumerationProbeTests.cpp
     src/tests/MuyoVersionTest.cpp
     src/tests/RenderGraphAccelerationStructureTests.cpp
+    src/tests/RenderGraphBlendTests.cpp
     src/tests/RenderGraphDepthClearTests.cpp
     src/tests/RenderGraphHeapBindingTests.cpp
     src/tests/RenderGraphHeapTests.cpp

@@ -150,8 +150,8 @@ line to every `[test device]` record and M7 adds the depth/stencil resolve field
 optional-raster/depth-resolve `[device]` line:
 
 ```text
-[test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA, loader=1.4.363) - validation: layer=enabled, messenger=installed, heap: descriptorHeap=supported (not enabled), shaderStorageBufferArrayNonUniformIndexing=not enabled, optional-raster: depthClamp=on, fillModeNonSolid=on, sampleRateShading=on, depthResolveModes=0x2f, stencilResolveModes=0x2d, independentResolve=1, independentResolveNone=1, mesh: meshShader=supported (not enabled), taskShader=supported (not enabled), timestamps: validBits gfx=64 compute=64, period=10 ns, calibrated=supported/not-requested, shared-clock=no, families graphics=0, compute=1 (dedicated compute family present, the COMPUTE segment runs on it)
-[device] AMD Radeon Graphics (RADV REMBRANDT): optional raster: depthClamp=on, fillModeNonSolid=on, sampleRateShading=on; depth/stencil resolve: depthModes=0x2f stencilModes=0x2d independentResolve=1 independentResolveNone=1
+[test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA, loader=1.4.363) - validation: layer=enabled, messenger=installed, heap: descriptorHeap=supported (not enabled), shaderStorageBufferArrayNonUniformIndexing=not enabled, optional-raster: depthClamp=on, fillModeNonSolid=on, sampleRateShading=on, independentBlend=on, logicOp=on, dualSrcBlend=on, depthBiasClamp=on, depthResolveModes=0x2f, stencilResolveModes=0x2d, independentResolve=1, independentResolveNone=1, mesh: meshShader=supported (not enabled), taskShader=supported (not enabled), timestamps: validBits gfx=64 compute=64, period=10 ns, calibrated=supported/not-requested, shared-clock=no, families graphics=0, compute=1 (dedicated compute family present, the COMPUTE segment runs on it)
+[device] AMD Radeon Graphics (RADV REMBRANDT): optional raster: depthClamp=on, fillModeNonSolid=on, sampleRateShading=on, independentBlend=on, logicOp=on, dualSrcBlend=on, depthBiasClamp=on; depth/stencil resolve: depthModes=0x2f stencilModes=0x2d independentResolve=1 independentResolveNone=1
 [heap test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA) - validation: layer enabled, messenger=installed; heap: descriptorHeap=supported (enabled), shaderStorageBufferArrayNonUniformIndexing=supported (enabled); mesh: VK_EXT_mesh_shader=supported (enabled), taskShader=supported (not enabled), maxMeshOutputVertices=256, maxMeshOutputPrimitives=256; limits: maxStorageBufferRange=4294967295, maxUniformBufferRange=4294967295, maxPushDataSize=256
 ```
 
@@ -240,8 +240,9 @@ does): it applies the same requests and also rejects a null device pointer.
 
 `CreateDevice(extensions, layers, surface, features)` enables the required features below and
 **verifies** each before `vkCreateDevice`, so a device that lacks one fails here with its name rather
-than later as a validation error or a crash. Three optional rasterization features - `depthClamp`,
-`fillModeNonSolid` and `sampleRateShading` - are enabled when the physical device reports them;
+than later as a validation error or a crash. Seven optional core rasterization and blend features -
+`depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend` and
+`depthBiasClamp` (the last four added with M13a, #405) - are enabled when the physical device reports them;
 `PSODesc` declarations that need one the device did not enable are rejected by the graph at `Build()`
 naming the feature, rather than reaching a pipeline-creation VUID. Alpha-to-coverage is not in this list:
 Vulkan has no `alphaToCoverage` feature bit (the core feature struct carries `alphaToOne`), so the graph
@@ -252,7 +253,7 @@ depth/stencil resolve properties are queried whether or not a resolve is declare
 | Category | What is enabled | When |
 | --- | --- | --- |
 | Core 1.0 features | `multiDrawIndirect`, `shaderInt64`, `shaderStorageImageReadWithoutFormat`, `shaderStorageImageWriteWithoutFormat` | always |
-| Core 1.0 optional raster features | `depthClamp`, `fillModeNonSolid`, `sampleRateShading` | when the physical device reports them; the graph rejects a `PSODesc` that needs an absent one |
+| Core 1.0 optional raster and blend features | `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend`, `depthBiasClamp` | when the physical device reports them; the graph rejects a `PSODesc` that needs an absent one |
 | Core 1.2 depth/stencil resolve | `VkPhysicalDeviceDepthStencilResolveProperties` (`supportedDepthResolveModes`, `supportedStencilResolveModes`, `independentResolve`, `independentResolveNone`) | queried always; no feature bit, the graph validates a resolve pairing's modes against it |
 | Vulkan 1.1 | `multiview`, `shaderDrawParameters`, `storageBuffer16BitAccess`, `uniformAndStorageBuffer16BitAccess` | always |
 | Vulkan 1.2 | `bufferDeviceAddress`, `timelineSemaphore`, `separateDepthStencilLayouts`, `runtimeDescriptorArray`, `shaderSampledImageArrayNonUniformIndexing`, `drawIndirectCount`, `scalarBlockLayout`, `shaderFloat16` | always |
@@ -336,7 +337,7 @@ return "unsupported" before `CreateDevice`:
 | `IsDescriptorHeapSupported()` | the physical device exposes them, whether or not they were requested |
 | `IsShaderUntypedPointersEnabled()` / `…Supported()` | the same for untyped pointers |
 | `IsShaderStorageBufferArrayNonUniformIndexingEnabled()` | the heap path enabled the storage-buffer array-indexing feature GLSL dynamic heap indices need; false if the device lacks it or the heap was not requested |
-| `IsDepthClampEnabled()` / `IsFillModeNonSolidEnabled()` / `IsSampleRateShadingEnabled()` | the physical device reported the optional rasterization feature at creation and `CreateDevice` enabled it |
+| `IsDepthClampEnabled()` / `IsFillModeNonSolidEnabled()` / `IsSampleRateShadingEnabled()` / `IsIndependentBlendEnabled()` / `IsLogicOpEnabled()` / `IsDualSrcBlendEnabled()` / `IsDepthBiasClampEnabled()` | the physical device reported the optional rasterization/blend feature at creation and `CreateDevice` enabled it |
 | `GetDepthStencilResolveProperties()` | not a predicate: returns the queried `supportedDepthResolveModes`, `supportedStencilResolveModes`, `independentResolve` and `independentResolveNone` (zeroed before `CreateDevice`); the graph uses it to accept or reject a depth/stencil resolve mode by name |
 | `IsMeshShaderSupported()` / `IsMeshShaderEnabled()` | the device exposes `VK_EXT_mesh_shader` with `meshShader` / the extension was requested and the feature enabled |
 | `IsTaskShaderSupported()` / `IsTaskShaderEnabled()` | the device reports `taskShader` / a caller feature struct requested it and `CreateDevice` enabled it (off by default) |
@@ -725,10 +726,14 @@ the reflection at `Build()` to derive heap indices and push-constant ranges.
 `PipelineStateBuilder` is a fluent builder for a graphics `VkPipeline`: each `set…` call stores one
 piece of pipeline state and returns the builder. The small state builders in the same header give
 the defaults - back-face culling, a clockwise front face, depth test and write enabled, one sample
-per pixel, no blending. Depth bias (`RasterizationStateCIBuilder`), sample count and sample shading
-(`MultisampleStateCIBuilder`), and stencil test state including masks and reference
+per pixel, no blending. Depth bias including the constant and clamp (`RasterizationStateCIBuilder`),
+sample count and sample shading (`MultisampleStateCIBuilder`), logic operations and blend constants
+(`BlendStateCIBuilder`), and stencil test state including masks and reference
 (`DepthStencilCIBuilder`) have setters, so a caller can configure those states without hand-building
-the create infos.
+the create infos. `setDynamicStates` is the builder's dynamic-state list: the graph enables viewport and
+scissor on every pipeline, plus `VK_DYNAMIC_STATE_DEPTH_BIAS` or `VK_DYNAMIC_STATE_BLEND_CONSTANTS` when a
+`PSODesc` asks for dynamic ownership; a direct caller that enables either must issue the matching
+`vkCmdSetDepthBias` or `vkCmdSetBlendConstants` before drawing.
 
 <!-- example: graphics_pipeline.cpp -->
 ```cpp

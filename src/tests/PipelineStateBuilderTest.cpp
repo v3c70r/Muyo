@@ -174,3 +174,44 @@ TEST_CASE("RayTracingPipelineBuilder: stages it cannot group are rejected by nam
     CHECK(partial.GetShaderStageInfos().size() == 1);
     CHECK(partial.GetShaderGroupInfos().size() == 1);
 }
+
+TEST_CASE("PipelineStateBuilder: the blend and raster builders set logic op, blend constants and bias clamp",
+          "[PipelineStateBuilder]")
+{
+    // M13a (#405): the builders expose the complete blend/depth-bias state the graph's PSODesc converts,
+    // so a caller using PipelineStateBuilder directly has the same fields.
+    RasterizationStateCIBuilder raster;
+    const VkPipelineRasterizationStateCreateInfo rasterInfo = raster.SetDepthBiasEnable(true)
+                                                                  .SetDepthBiasConstantFactor(-0.5F)
+                                                                  .SetDepthBiasClamp(0.25F)
+                                                                  .SetDepthBiasSlopeFactor(1.5F)
+                                                                  .Build();
+    CHECK(rasterInfo.depthBiasEnable == VK_TRUE);
+    CHECK(rasterInfo.depthBiasConstantFactor == -0.5F);
+    CHECK(rasterInfo.depthBiasClamp == 0.25F);
+    CHECK(rasterInfo.depthBiasSlopeFactor == 1.5F);
+
+    BlendStateCIBuilder blend;
+    const std::array<float, 4> constants{0.125F, 0.25F, 0.375F, 0.5F};
+    const VkPipelineColorBlendStateCreateInfo blendInfo = blend.setAttachments(1)
+                                                              .AddAttachment(VkPipelineColorBlendAttachmentState{})
+                                                              .SetLogicOpEnable(true)
+                                                              .SetLogicOp(VK_LOGIC_OP_XOR)
+                                                              .SetBlendConstants(constants)
+                                                              .Build();
+    CHECK(blendInfo.logicOpEnable == VK_TRUE);
+    CHECK(blendInfo.logicOp == VK_LOGIC_OP_XOR);
+    CHECK(blendInfo.attachmentCount == 2);
+    CHECK(blendInfo.pAttachments != nullptr);
+    CHECK(blendInfo.blendConstants[0] == 0.125F);
+    CHECK(blendInfo.blendConstants[1] == 0.25F);
+    CHECK(blendInfo.blendConstants[2] == 0.375F);
+    CHECK(blendInfo.blendConstants[3] == 0.5F);
+
+    // The defaults are unchanged: logic op off with COPY, constants zero.
+    const VkPipelineColorBlendStateCreateInfo defaultBlend = BlendStateCIBuilder{}.Build();
+    CHECK(defaultBlend.logicOpEnable == VK_FALSE);
+    CHECK(defaultBlend.logicOp == VK_LOGIC_OP_COPY);
+    CHECK(defaultBlend.blendConstants[0] == 0.0F);
+    CHECK(RasterizationStateCIBuilder{}.Build().depthBiasClamp == 0.0F);
+}

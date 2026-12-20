@@ -5,6 +5,7 @@
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_core.h>
 
+#include <array>
 #include <fstream>
 #include <optional>
 #include <span>
@@ -321,7 +322,7 @@ private:
     std::vector<VkRayTracingShaderGroupCreateInfoKHR> m_vRTShaderGroupInfos;
 };
 
-/// Builder for a `VkPipelineRasterizationStateCreateInfo` with fixed defaults and seven setters.
+/// Builder for a `VkPipelineRasterizationStateCreateInfo` with fixed defaults and eight setters.
 ///
 /// Defaults: depth clamp off, rasterizer discard off, `VK_POLYGON_MODE_FILL`, line width 1.0,
 /// `VK_CULL_MODE_BACK_BIT`, `VK_FRONT_FACE_CLOCKWISE`, and depth bias off with all three factors 0.
@@ -393,6 +394,14 @@ public:
         m_info.depthBiasConstantFactor = factor;
         return *this;
     }
+    /// Sets the depth-bias clamp.
+    /// @param clamp Maximum depth bias when positive, minimum when negative, or 0.0 for no clamp.
+    /// @return `*this`, for chaining.
+    RasterizationStateCIBuilder& SetDepthBiasClamp(float clamp)
+    {
+        m_info.depthBiasClamp = clamp;
+        return *this;
+    }
     /// Sets the slope-scaled depth-bias factor.
     /// @param factor Factor multiplied by the fragment's depth slope.
     /// @return `*this`, for chaining.
@@ -455,7 +464,8 @@ public:
     }
 };
 
-/// Builder for a `VkPipelineColorBlendStateCreateInfo`: a list of per-attachment blend states.
+/// Builder for a `VkPipelineColorBlendStateCreateInfo`: per-attachment blend states, logic op and blend
+/// constants.
 ///
 /// Defaults: logic op off (`VK_LOGIC_OP_COPY`), no attachments and all four blend constants 0. The
 /// attachment list is the builder's own storage and the create info's `pAttachments` points into it,
@@ -500,6 +510,33 @@ public:
         blendAttachmentStates.push_back(attachment);
         m_info.attachmentCount = static_cast<uint32_t>(blendAttachmentStates.size());
         m_info.pAttachments = blendAttachmentStates.data();
+        return *this;
+    }
+    /// Enables or disables logic operations.
+    /// @param isEnabled True to set `logicOpEnable`; false to clear it.
+    /// @return `*this`, for chaining.
+    BlendStateCIBuilder& SetLogicOpEnable(bool isEnabled)
+    {
+        m_info.logicOpEnable = isEnabled;
+        return *this;
+    }
+    /// Sets the logic operation applied when logic operations are enabled.
+    /// @param logicOp Logic operation applied to each active colour attachment.
+    /// @return `*this`, for chaining.
+    BlendStateCIBuilder& SetLogicOp(VkLogicOp logicOp)
+    {
+        m_info.logicOp = logicOp;
+        return *this;
+    }
+    /// Sets the four constant colour blend factors.
+    /// @param blendConstants RGBA constants used by the `CONSTANT_*` and `ONE_MINUS_CONSTANT_*` factors.
+    /// @return `*this`, for chaining.
+    BlendStateCIBuilder& SetBlendConstants(const std::array<float, 4>& blendConstants)
+    {
+        for (std::size_t i = 0; i < blendConstants.size(); ++i)
+        {
+            m_info.blendConstants[i] = blendConstants[i];
+        }
         return *this;
     }
 
