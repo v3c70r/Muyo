@@ -208,8 +208,11 @@ TEST_CASE("RenderGraphTrace: JSON carries every schema field and escapes what it
     CHECK(json.find("\"COLOR_ATTACHMENT_WRITE\"") != std::string::npos);
     CHECK(json.find("\"src_family\":0") != std::string::npos);
     CHECK(json.find("\"dst_family\":1") != std::string::npos);
-    // Schema 3: each image barrier carries the subresource range it covers.
-    CHECK(trace.schema == 3);
+    // Schema 4: earlier image barriers carry their subresource range; this version adds the transfer
+    // family/timestamp bits and queue-dependency edges for same-family queue waits.
+    CHECK(trace.schema == 4);
+    CHECK(json.find("\"transfer_family\":0") != std::string::npos);
+    CHECK(json.find("\"valid_bits_transfer\":0") != std::string::npos);
     CHECK(json.find("\"mip_base\":1") != std::string::npos);
     CHECK(json.find("\"mip_count\":1") != std::string::npos);
     CHECK(json.find("\"layer_base\":2") != std::string::npos);

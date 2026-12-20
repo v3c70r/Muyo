@@ -535,6 +535,7 @@ add_executable(tests
     src/tests/RenderGraphTimingTest.cpp
     src/tests/RenderGraphTraceTest.cpp
     src/tests/RenderGraphVertexInputDescTests.cpp
+    src/tests/RenderGraphTransferPlanTest.cpp
     src/tests/ScopedMarkerMacroTest.cpp
     src/tests/TransientMemoryPlannerTest.cpp
 )
@@ -573,6 +574,7 @@ add_executable(rg_tests
     src/tests/RenderGraphStandaloneTests.cpp
     src/tests/RenderGraphTimingDeviceTests.cpp
     src/tests/RenderGraphVertexInputTests.cpp
+    src/tests/RenderGraphTransferQueueTests.cpp
 )
 target_include_directories(rg_tests PRIVATE ${catch2_SOURCE_DIR}/src)
 target_link_libraries(rg_tests PRIVATE Catch2::Catch2WithMain muyo_rg muyo_device)

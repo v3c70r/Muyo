@@ -70,6 +70,10 @@ struct CompiledRenderGraphNode
     std::vector<VkVertexInputBindingDescription> vertexInputBindings;
     /// Vertex input attributes `BeginRendering` sets when `dynamicVertexInput` is true.
     std::vector<VkVertexInputAttributeDescription> vertexInputAttributes;
+    /// True when this is a COPY node that transfers a depth or stencil image aspect. A non-graphics transfer
+    /// queue cannot perform that copy without `maintenance10`; the plan routes such a node to the graphics
+    /// queue when the device did not enable it.
+    bool bCopyRequiresGraphicsQueue = false;
 
     /// Compiled pipeline, or `VK_NULL_HANDLE` for CPU nodes. Every graph pipeline is created with
     /// `VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT` and `layout = VK_NULL_HANDLE` (B1b).

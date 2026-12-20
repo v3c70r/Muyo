@@ -56,10 +56,12 @@ uint32_t TraceTimingLayout::QueryCountFor(QueueType queueType) const
 }
 
 TraceTimingLayout BuildTraceTimingLayout(const RenderGraphExecutionPlan& plan, uint32_t graphicsFamily,
-                                         uint32_t computeFamily, uint32_t validBitsGraphics, uint32_t validBitsCompute)
+                                         uint32_t computeFamily, uint32_t validBitsGraphics, uint32_t validBitsCompute,
+                                         uint32_t transferFamily, uint32_t validBitsTransfer)
 {
     TraceTimingLayout layout;
-    const RenderGraphQueueFamilies families{.graphics = graphicsFamily, .compute = computeFamily};
+    const RenderGraphQueueFamilies families{
+        .graphics = graphicsFamily, .compute = computeFamily, .transfer = transferFamily};
 
     for (std::size_t s = 0; s < plan.segments.size(); ++s)
     {
@@ -71,7 +73,18 @@ TraceTimingLayout BuildTraceTimingLayout(const RenderGraphExecutionPlan& plan, u
             TraceQueueTiming queue;
             queue.queueType = queueType;
             queue.family = GetQueueFamilyForQueueType(queueType, families);
-            queue.validBits = queueType == QueueType::COMPUTE ? validBitsCompute : validBitsGraphics;
+            if (queueType == QueueType::COMPUTE)
+            {
+                queue.validBits = validBitsCompute;
+            }
+            else if (queueType == QueueType::COPY)
+            {
+                queue.validBits = transferFamily != VK_QUEUE_FAMILY_IGNORED ? validBitsTransfer : validBitsGraphics;
+            }
+            else
+            {
+                queue.validBits = validBitsGraphics;
+            }
             layout.queues.push_back(std::move(queue));
             queueIt = std::prev(layout.queues.end());
         }
@@ -116,6 +129,10 @@ bool ApplyTraceTimings(RenderGraphTrace& trace, const TraceTimingLayout& layout,
         if (queue.queueType == QueueType::COMPUTE)
         {
             timestamps.validBitsCompute = queue.validBits;
+        }
+        else if (queue.queueType == QueueType::COPY)
+        {
+            timestamps.validBitsTransfer = queue.validBits;
         }
         else
         {

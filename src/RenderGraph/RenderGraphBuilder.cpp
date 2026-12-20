@@ -470,8 +470,8 @@ struct RenderGraphBuilder::Impl
         /// `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT` here even when the caller did not declare it (#337).
         ResourceDesc desc;
         TransientLiveRange liveRange;  ///< First/last execution-order use.
-        uint64_t sharingDomain = 0;    ///< Queue family, one-based; 0 means no GPU use.
-        bool canShareSlot = true;      ///< False when its uses span families or it is host-written.
+        uint64_t sharingDomain = 0;    ///< Exact Vulkan queue identity, one-based; 0 means no GPU use.
+        bool canShareSlot = true;      ///< False when its uses span queues or it is host-written.
     };
 
     /// The previous slot occupant's last-use scope, seeded into a successor's first barrier at Execute (#366).
@@ -619,8 +619,21 @@ struct RenderGraphBuilder::Impl
     {
         std::unique_ptr<TimestampQueryPool> graphicsPool;  ///< Graphics queue pool, when that queue is timed.
         std::unique_ptr<TimestampQueryPool> computePool;   ///< Compute queue pool, when that queue is timed.
+        std::unique_ptr<TimestampQueryPool> transferPool;  ///< Transfer queue pool, when that queue is timed.
         uint32_t graphicsQueries = 0;                      ///< Queries in `graphicsPool`; 0 when absent.
         uint32_t computeQueries = 0;                       ///< Queries in `computePool`; 0 when absent.
+        uint32_t transferQueries = 0;                      ///< Queries in `transferPool`; 0 when absent.
+    };
+
+    /// What the previous execution released for a resource whose ownership crosses families between
+    /// executions, so the next execution's first use can acquire it. Held per resource for persistent and
+    /// imported resources, and per in-flight slot for transients (whose instances are per slot).
+    struct PendingCrossExecutionAcquire
+    {
+        uint32_t producerFamily = VK_QUEUE_FAMILY_IGNORED;  ///< Family that recorded the release.
+        uint32_t consumerFamily = VK_QUEUE_FAMILY_IGNORED;  ///< Family the next execution's first use runs in.
+        VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;   ///< Image layout at the end of the previous execution.
+        bool bHasLayout = false;                            ///< True for image resources; buffers ignore layout.
     };
 
     /// One execution whose timings are waiting to be read back and delivered, in execution order.
@@ -1203,6 +1216,13 @@ struct RenderGraphBuilder::Impl
     /// The previous slot occupant's last-use scope for each aliased transient, computed at Build and seeded into
     /// `m_resourceAccessStates` at Execute so the successor's first barrier waits for it (#366).
     std::unordered_map<ResourceHandle, AliasHandoverSource> m_aliasHandoverSources;
+    /// Pending cross-execution acquires for non-transient resources (Persistent and Imported), keyed by
+    /// handle. A resource whose first and last uses are in different families is released at its last use
+    /// and acquired at the next execution's first use; the map survives an unchanged per-frame `Build()`.
+    std::unordered_map<ResourceHandle, PendingCrossExecutionAcquire> m_pendingCrossExecutionAcquire;
+    /// Pending cross-execution acquires for transient resources, keyed by in-flight slot: each slot owns a
+    /// separate copy of every transient, so each slot has its own ownership history.
+    std::vector<std::unordered_map<ResourceHandle, PendingCrossExecutionAcquire>> m_pendingTransientCrossExecution;
 
     std::unordered_map<std::string, RenderGraphNode> m_renderGraphNodes;
     CompiledRenderGraph m_compiledGraph;
@@ -2244,6 +2264,21 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
         result.blendConstants = rgn.psoDesc.blendState.blendConstants;
     }
     result.queueType = rgn.queueType;
+    if (rgn.queueType == QueueType::COPY)
+    {
+        // Depth/stencil aspect copies on a non-graphics queue need maintenance10; remember the declaration
+        // so the execution plan can keep this node on the graphics queue when the device lacks it.
+        for (const ResolvedResourceUse& use : result.resourceUses)
+        {
+            if (use.kind != ResourceKind::IMAGE) continue;
+            if (use.usage != ResourceUsage::TRANSFER_SOURCE && use.usage != ResourceUsage::TRANSFER_DEST) continue;
+            if (IsDepthStencilFormat(use.format))
+            {
+                result.bCopyRequiresGraphicsQueue = true;
+                break;
+            }
+        }
+    }
     result.isRayTracing = (rgn.queueType == QueueType::RAY_TRACING);
     result.bindingPoint = (rgn.queueType == QueueType::COMPUTE)       ? VK_PIPELINE_BIND_POINT_COMPUTE
                           : (rgn.queueType == QueueType::RAY_TRACING) ? VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR
@@ -4589,15 +4624,17 @@ void RenderGraphBuilder::Impl::DestroyAliasedTransients()
 std::vector<RenderGraphBuilder::Impl::TransientPlanInput> RenderGraphBuilder::Impl::GatherTransientPlanInputs(
     const std::vector<std::string>& executionOrder) const
 {
-    // A resource may share a slot only with one whose uses run on the same queue family, and never if it has a
-    // host-side use. Within a family the graph orders the hand-over explicitly, from the previous member's last use
-    // to the next member's first use (`GatherAliasHandoverSources`); across families nothing does, because the
+    // A resource may share a slot only with one whose uses run on the same Vulkan queue, and never if it has a
+    // host-side use. Within one queue the graph orders the hand-over explicitly, from the previous member's last
+    // use to the next member's first use (`GatherAliasHandoverSources`); across queues nothing does, because the
     // executor inserts a wait only for a *shared handle* and an aliased pair is two handles. A host write is
     // excluded for the same reason: CPU nodes (and host-mapped callbacks) run before the execution's GPU work is
     // submitted, so a later member's host write could land before the previous member's GPU use, and no device
-    // barrier can order that. So each resource is given the family its GPU uses run on, or none for a host-only
-    // one, and one used on both families or host-side is marked as sharing with nothing.
-    std::unordered_map<ResourceHandle, uint32_t> transientFamily;
+    // barrier can order that. So each resource is given the queue its GPU uses run on, or none for a host-only
+    // one, and one used on more than one queue or host-side is marked as sharing with nothing. The queue, not
+    // the family, is the domain: compute (RADV family 1 queue 0) and transfer (family 1 queue 1) share a
+    // family but not a queue.
+    std::unordered_map<ResourceHandle, uint64_t> transientFamily;
     std::unordered_set<ResourceHandle> spansFamilies;
     std::unordered_set<ResourceHandle> hostWritten;
     for (const std::string& nodeName : executionOrder)
@@ -4611,11 +4648,18 @@ std::vector<RenderGraphBuilder::Impl::TransientPlanInput> RenderGraphBuilder::Im
             }
         }
         if (node.queueType == QueueType::CPU) continue;
-        const uint32_t family = GetQueueFamilyForType(GetQueueKey(node.queueType, node.async));
+        const RenderGraphQueueFamilies families = GetQueueFamilies();
+        // Sharing domain is the exact queue, not only the queue family: on RADV compute (family 1 queue 0)
+        // and transfer (family 1 queue 1) share a family but are different queues, and the graph does not
+        // insert a wait for an aliased pair of resources (they are two handles). Two transients whose uses
+        // run on different queues therefore must not share a slot, or the successor could overwrite bytes
+        // the predecessor is still using.
+        const uint64_t domain =
+            GetQueueIdentity(GetQueueKey(node.queueType, node.async, families.bAsyncTransferQueue), families);
         for (const ResolvedResourceUse& use : node.resourceUses)
         {
-            const auto [it, inserted] = transientFamily.emplace(use.handle, family);
-            if (!inserted && it->second != family) spansFamilies.insert(use.handle);
+            const auto [it, inserted] = transientFamily.emplace(use.handle, domain);
+            if (!inserted && it->second != domain) spansFamilies.insert(use.handle);
         }
     }
 
@@ -4643,7 +4687,7 @@ std::vector<RenderGraphBuilder::Impl::TransientPlanInput> RenderGraphBuilder::Im
             }
         }
         input.liveRange = liveRange->second;
-        // Domain 0 is "no GPU use", so a single family is stored one-based to keep the two apart.
+        // Domain 0 is "no GPU use", so a single queue is stored one-based to keep the two apart.
         const auto familyIt = transientFamily.find(handle);
         input.sharingDomain = (familyIt == transientFamily.end()) ? 0u : static_cast<uint64_t>(1u) + familyIt->second;
         input.canShareSlot =
@@ -4672,7 +4716,7 @@ RenderGraphBuilder::Impl::GatherAliasHandoverSources(const std::vector<std::stri
     }
 
     // Find each predecessor's last use in execution order. The planner shares a slot only between resources
-    // with GPU uses on one queue family and host-written resources are excluded, so this is a GPU use and the
+    // with GPU uses on one Vulkan queue and host-written resources are excluded, so this is a GPU use and the
     // last one recorded for that resource before the successor's first node.
     std::unordered_map<ResourceHandle, AliasHandoverSource> lastUse;
     const VkPipelineStageFlags2 supportedStages = SupportedStages();
@@ -5077,6 +5121,41 @@ void RenderGraphBuilder::Impl::Build()
         {
             m_wholeImageFallbackHandles.insert(transfer.handle);
         }
+        for (const RenderGraphCrossExecutionTransfer& transfer : m_compiledGraph.GetExecutionPlan().crossExecution)
+        {
+            m_wholeImageFallbackHandles.insert(transfer.handle);
+        }
+
+        // Keep the cross-execution ownership state only for resources whose plan route still ends in the
+        // family that recorded the release. An unchanged per-frame Build() preserves it exactly; a rebuild
+        // that removes a resource or changes its queue route drops the stale seed instead of emitting an
+        // acquire from a family that no longer owns it. A plan change that alters a live resource's first or
+        // last family is a documented constraint: the caller must keep its ownership consistent.
+        std::unordered_map<ResourceHandle, std::pair<uint32_t, uint32_t>> crossExecutionRoute;
+        for (const RenderGraphCrossExecutionTransfer& transfer : m_compiledGraph.GetExecutionPlan().crossExecution)
+        {
+            crossExecutionRoute[transfer.handle] = {transfer.lastFamily, transfer.firstFamily};
+        }
+        const auto prunePending =
+            [&crossExecutionRoute](std::unordered_map<ResourceHandle, PendingCrossExecutionAcquire>& pending)
+        {
+            for (auto it = pending.begin(); it != pending.end();)
+            {
+                const auto route = crossExecutionRoute.find(it->first);
+                if (route == crossExecutionRoute.end() || route->second.first != it->second.producerFamily ||
+                    route->second.second != it->second.consumerFamily)
+                {
+                    it = pending.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+        };
+        prunePending(m_pendingCrossExecutionAcquire);
+        m_pendingTransientCrossExecution.resize(m_executor.GetInFlightCount());
+        for (auto& pending : m_pendingTransientCrossExecution) prunePending(pending);
     }
     catch (...)
     {
@@ -5540,8 +5619,16 @@ uint32_t RenderGraphBuilder::Impl::GetQueueFamilyForType(QueueType type) const
 
 RenderGraphQueueFamilies RenderGraphBuilder::Impl::GetQueueFamilies() const
 {
-    return RenderGraphQueueFamilies{m_services.device->GetGraphicsQueueFamily(),
-                                    m_services.device->GetComputeQueueFamily()};
+    return RenderGraphQueueFamilies{
+        .graphics = m_services.device->GetGraphicsQueueFamily(),
+        .compute = m_services.device->GetComputeQueueFamily(),
+        .transfer = m_services.device->GetTransferQueueFamily(),
+        .transferQueueIndex = m_services.device->GetTransferQueueIndex(),
+        .bAsyncTransferQueue = m_services.device->HasAsyncTransferQueue(),
+        .bTransferQueueSupportsDepthStencilCopy =
+            m_services.device->GetTransferQueueFamily() == m_services.device->GetGraphicsQueueFamily() ||
+            m_services.device->IsMaintenance10Enabled(),
+    };
 }
 
 void RenderGraphBuilder::Impl::EnsureMappingsReleased(const std::string& nodeName) const
@@ -5692,8 +5779,19 @@ void RenderGraphBuilder::Impl::ReadPendingTiming(PendingTiming& pending)
     for (const TraceQueueTiming& queue : pending.layout.queues)
     {
         if (queue.validBits == 0 || queue.queryCount == 0) continue;
-        TimestampQueryPool* pPool =
-            queue.queueType == QueueType::COMPUTE ? slot.computePool.get() : slot.graphicsPool.get();
+        TimestampQueryPool* pPool = nullptr;
+        switch (queue.queueType)
+        {
+            case QueueType::COMPUTE:
+                pPool = slot.computePool.get();
+                break;
+            case QueueType::COPY:
+                pPool = slot.transferPool.get();
+                break;
+            default:
+                pPool = slot.graphicsPool.get();
+                break;
+        }
         if (pPool == nullptr || pPool->GetQueryCount() != queue.queryCount)
         {
             // The pools no longer match the layout that recorded this execution; leave its samples
@@ -5741,6 +5839,7 @@ void RenderGraphBuilder::Impl::EnsureTimingPools(uint32_t slot, const TraceTimin
     };
     ensurePool(state.graphicsPool, state.graphicsQueries, QueueType::GRAPHICS);
     ensurePool(state.computePool, state.computeQueries, QueueType::COMPUTE);
+    ensurePool(state.transferPool, state.transferQueries, QueueType::COPY);
 }
 
 RenderGraph::TraceGraph RenderGraphBuilder::Impl::BuildPlanGraph() const
@@ -5788,6 +5887,7 @@ TraceScope RenderGraphBuilder::Impl::BuildTraceScope() const
     scope.deviceName = properties.deviceName;
     scope.graphicsFamily = m_services.device->GetGraphicsQueueFamily();
     scope.computeFamily = m_services.device->GetComputeQueueFamily();
+    scope.transferFamily = m_services.device->GetTransferQueueFamily();
     scope.bDedicatedCompute = m_services.device->IsComputeQueueDedicated();
     scope.inFlightCount = m_executor.GetInFlightCount();
     // Device-level timestamp facts are recorded even in a structural trace; `bKnown` and `bCalibrated` stay
@@ -5798,8 +5898,11 @@ TraceScope RenderGraphBuilder::Impl::BuildTraceScope() const
     scope.timestamps = TraceTimestamps{};
     scope.timestamps.validBitsGraphics = timestampCapabilities.validBitsGraphics;
     scope.timestamps.validBitsCompute = timestampCapabilities.validBitsCompute;
+    scope.timestamps.validBitsTransfer = timestampCapabilities.validBitsTransfer;
     scope.timestamps.periodNs = timestampCapabilities.periodNs;
-    scope.timestamps.bSharedDomain = !scope.bDedicatedCompute;
+    // Structural trace: one clock domain only when every lane the graph can use is on the graphics family.
+    // A calibrated timestamps sample decides for a distinct compute or transfer family at readback.
+    scope.timestamps.bSharedDomain = !scope.bDedicatedCompute && scope.transferFamily == scope.graphicsFamily;
     return scope;
 }
 
@@ -5837,7 +5940,8 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
     const TraceTimingLayout timingLayout =
         m_timingSink != nullptr
             ? BuildTraceTimingLayout(plan, traceScope.graphicsFamily, traceScope.computeFamily,
-                                     timestampCapabilities.validBitsGraphics, timestampCapabilities.validBitsCompute)
+                                     timestampCapabilities.validBitsGraphics, timestampCapabilities.validBitsCompute,
+                                     traceScope.transferFamily, traceScope.timestamps.validBitsTransfer)
             : TraceTimingLayout{};
     const bool bTiming = m_timingSink != nullptr && timingLayout.HasTimedQueue();
 
@@ -5912,6 +6016,34 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
     m_rootArenas[slot.index].cursor = 0;
     const std::vector<VkCommandBuffer>& segmentCmdBuffers = slot.segmentCommandBuffers;
 
+    // Seed the ownership acquire owed to the previous execution. A resource whose first use this execution
+    // is in a different family from its last use last execution was released at that last use; the first
+    // use here acquires it from the family that recorded the release. The image layout from the last
+    // execution travels with it so the acquire barrier's old layout matches where the image actually is.
+    // Transients are per in-flight slot, so their pending state is per slot; persistent and imported
+    // resources are shared and have one pending entry.
+    const auto seedPendingAcquires =
+        [this](const std::unordered_map<ResourceHandle, PendingCrossExecutionAcquire>& pending)
+    {
+        for (const auto& [handle, acquire] : pending)
+        {
+            BarrierPriorState& state = m_resourceAccessStates[handle];
+            state.pendingAcquireFamily = static_cast<int32_t>(acquire.producerFamily);
+            state.bWholeImageFallback = true;
+            if (acquire.bHasLayout)
+            {
+                state.bSeen = true;
+                state.lastLayout = acquire.layout;
+                state.lastIo = ResourceIOType::READ;
+            }
+        }
+    };
+    seedPendingAcquires(m_pendingCrossExecutionAcquire);
+    if (slot.index < m_pendingTransientCrossExecution.size())
+    {
+        seedPendingAcquires(m_pendingTransientCrossExecution[slot.index]);
+    }
+
     // AcquireSlot waited for this slot's previous execution. Read that execution's timing results before the
     // pools are reused or reset, then make the pools match the layout about to be recorded.
     if (!m_pendingTimings.empty()) ReadPendingTimingForSlot(slot.index);
@@ -5982,6 +6114,14 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
     // Queue segments and cross-queue transfers were derived from the compiled graph at Build().
     const std::vector<RenderGraphQueueSegment>& segments = plan.segments;
     const std::vector<RenderGraphQueueTransfer>& transfers = plan.transfers;
+    const std::vector<RenderGraphCrossExecutionTransfer>& crossExecution = plan.crossExecution;
+    const auto isTransientResource = [this](const ResourceHandle& handle)
+    {
+        if (m_importedResources.find(handle) != m_importedResources.end()) return false;
+        const auto desc = m_resourceDescRegistry.find(handle);
+        if (desc == m_resourceDescRegistry.end()) return false;
+        return std::visit([](const auto& d) { return d.lifetime == ResourceLifetime::Transient; }, desc->second);
+    };
 
     // ── Record each segment into its own command buffer. ───────────────────────────────────────
     // The executor owns the command buffers: it can only recycle one once that slot's fence has
@@ -6005,8 +6145,18 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
         if (pSegmentTiming != nullptr && m_timingSlots.size() > slot.index)
         {
             TimingSlotState& timingSlot = m_timingSlots[slot.index];
-            pTimestampPool = segments[s].queueType == QueueType::COMPUTE ? timingSlot.computePool.get()
-                                                                         : timingSlot.graphicsPool.get();
+            switch (segments[s].queueType)
+            {
+                case QueueType::COMPUTE:
+                    pTimestampPool = timingSlot.computePool.get();
+                    break;
+                case QueueType::COPY:
+                    pTimestampPool = timingSlot.transferPool.get();
+                    break;
+                default:
+                    pTimestampPool = timingSlot.graphicsPool.get();
+                    break;
+            }
             if (pTimestampPool != nullptr)
             {
                 pTimestampPool->Reset(cmdBuf, pSegmentTiming->beginQuery,
@@ -6171,6 +6321,18 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
             }
         }
 
+        // Release ownership of resources whose next user is in another family at the *next execution*. The
+        // release is recorded where the resource was last used, so it is in the owning queue's command
+        // buffer and scope; the next execution's first use acquires it.
+        for (const auto& transfer : crossExecution)
+        {
+            if (transfer.lastSegment == s)
+            {
+                RecordQueueTransferBarriers(cmdBuf, transfer.lastFamily, transfer.firstFamily, false, {transfer.handle},
+                                            pRecorder);
+            }
+        }
+
         if (pTimestampPool != nullptr && pSegmentTiming != nullptr)
         {
             pTimestampPool->WriteTimestamp(cmdBuf, pSegmentTiming->endQuery, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT);
@@ -6178,6 +6340,35 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
 
         VK_ASSERT(vkEndCommandBuffer(cmdBuf));
     }
+
+    // Hand the cross-execution route to the next execution. Only resources whose first and last uses are
+    // different families are listed; a single-family graph leaves both maps empty and records nothing.
+    std::unordered_map<ResourceHandle, PendingCrossExecutionAcquire> nextPersistent;
+    std::unordered_map<ResourceHandle, PendingCrossExecutionAcquire> nextTransient;
+    for (const RenderGraphCrossExecutionTransfer& transfer : crossExecution)
+    {
+        PendingCrossExecutionAcquire acquire;
+        acquire.producerFamily = transfer.lastFamily;
+        acquire.consumerFamily = transfer.firstFamily;
+        const IGraphResource* pResource = ResolveResource(transfer.handle);
+        acquire.bHasLayout = pResource != nullptr && pResource->GetResourceKind() == ResourceKind::IMAGE;
+        const auto stateIt = m_resourceAccessStates.find(transfer.handle);
+        if (acquire.bHasLayout && stateIt != m_resourceAccessStates.end() && stateIt->second.bSeen)
+        {
+            acquire.layout = stateIt->second.lastLayout;
+        }
+        if (isTransientResource(transfer.handle))
+        {
+            nextTransient[transfer.handle] = acquire;
+        }
+        else
+        {
+            nextPersistent[transfer.handle] = acquire;
+        }
+    }
+    m_pendingCrossExecutionAcquire = std::move(nextPersistent);
+    if (m_pendingTransientCrossExecution.size() <= slot.index) m_pendingTransientCrossExecution.resize(slot.index + 1);
+    m_pendingTransientCrossExecution[slot.index] = std::move(nextTransient);
 
     // ── Submit through the executor, which owns the handover semaphores and the waiting. ───────
     // The slot now owns this execution's structures until its timeline completes; replace its previous entry.

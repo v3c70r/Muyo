@@ -358,9 +358,12 @@ void CheckTimedTrace(const RenderGraphTrace& trace, const TimestampCapabilities&
     CHECK(trace.scope.timestamps.bKnown);
     CHECK(trace.scope.timestamps.validBitsGraphics == capabilities.validBitsGraphics);
     CHECK(trace.scope.timestamps.validBitsCompute == capabilities.validBitsCompute);
+    CHECK(trace.scope.timestamps.validBitsTransfer == capabilities.validBitsTransfer);
     CHECK(trace.scope.timestamps.periodNs == capabilities.periodNs);
     CHECK(trace.scope.timestamps.bCalibrated == capabilities.bCalibratedTimestampsEnabled);
-    CHECK(trace.scope.timestamps.bSharedDomain == (!bDedicatedCompute || trace.scope.timestamps.bCalibrated));
+    CHECK(trace.scope.timestamps.bSharedDomain ==
+          ((!bDedicatedCompute && trace.scope.transferFamily == trace.scope.graphicsFamily) ||
+           trace.scope.timestamps.bCalibrated));
 
     CHECK(trace.segments[0].gpu.valid == bGraphicsTimed);
     CHECK(trace.segments[1].gpu.valid == bComputeTimed);
@@ -412,6 +415,9 @@ TEST_CASE("Device timestamps: capabilities, calibrated sampling and availability
     LogTimingScope(device);
     CHECK(capabilities.validBitsGraphics == families[device.GetGraphicsQueueFamily()].timestampValidBits);
     CHECK(capabilities.validBitsCompute == families[device.GetComputeQueueFamily()].timestampValidBits);
+    CHECK(capabilities.validBitsTransfer == (device.GetTransferQueueMode() == TransferQueueMode::TransferOnlyFamily
+                                                 ? 0U
+                                                 : families[device.GetTransferQueueFamily()].timestampValidBits));
     CHECK(capabilities.periodNs == static_cast<double>(properties.limits.timestampPeriod));
     CHECK(capabilities.periodNs > 0.0);
     CHECK(capabilities.bTimestampComputeAndGraphics == (properties.limits.timestampComputeAndGraphics == VK_TRUE));

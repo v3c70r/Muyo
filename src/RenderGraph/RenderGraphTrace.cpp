@@ -196,11 +196,13 @@ std::string RenderScope(const RenderGraphTrace& trace)
     AppendJsonString(out, scope.deviceName);
     out += ",\"graphics_family\":" + std::to_string(scope.graphicsFamily);
     out += ",\"compute_family\":" + std::to_string(scope.computeFamily);
+    out += ",\"transfer_family\":" + std::to_string(scope.transferFamily);
     out += std::string(",\"dedicated_compute\":") + (scope.bDedicatedCompute ? "true" : "false");
     out += ",\"in_flight\":" + std::to_string(scope.inFlightCount);
     out += R"(,"timestamps":{"known":)" + std::string(scope.timestamps.bKnown ? "true" : "false");
     out += ",\"valid_bits_graphics\":" + std::to_string(scope.timestamps.validBitsGraphics);
     out += ",\"valid_bits_compute\":" + std::to_string(scope.timestamps.validBitsCompute);
+    out += ",\"valid_bits_transfer\":" + std::to_string(scope.timestamps.validBitsTransfer);
     out += ",\"period_ns\":" + std::to_string(scope.timestamps.periodNs);
     out += std::string(",\"shared_domain\":") + (scope.timestamps.bSharedDomain ? "true" : "false");
     out += std::string(",\"calibrated\":") + (scope.timestamps.bCalibrated ? "true" : "false");
@@ -455,6 +457,8 @@ const char* NameOf(TraceEdgeKind kind)
             return "transfer";
         case TraceEdgeKind::QueueOrder:
             return "queue-order";
+        case TraceEdgeKind::QueueDependency:
+            return "queue-dependency";
     }
     return "?";
 }
@@ -570,7 +574,8 @@ RenderGraphTrace TracePlan(const RenderGraphExecutionPlan& plan, std::span<const
 
     // Families come from the scope rather than the plan: the plan knows queue keys, and which Vulkan family a key
     // resolves to is a property of the device the trace ran on.
-    const RenderGraphQueueFamilies families{.graphics = scope.graphicsFamily, .compute = scope.computeFamily};
+    const RenderGraphQueueFamilies families{
+        .graphics = scope.graphicsFamily, .compute = scope.computeFamily, .transfer = scope.transferFamily};
     trace.segments.reserve(plan.segments.size());
     for (std::size_t s = 0; s < plan.segments.size(); ++s)
     {
@@ -609,6 +614,22 @@ RenderGraphTrace TracePlan(const RenderGraphExecutionPlan& plan, std::span<const
         edge.resource = transfer.handle;
         edge.kind = TraceEdgeKind::Transfer;
         trace.segments[transfer.consumer].dependsOn.push_back(std::move(edge));
+    }
+
+    // Two queues of one family have no implicit order either: a shared resource forces a timeline wait,
+    // but ownership stays with the family, so the edge is a dependency rather than a handover.
+    for (const RenderGraphQueueDependency& dependency : plan.dependencies)
+    {
+        if (dependency.consumer >= trace.segments.size() || dependency.producer >= trace.segments.size())
+        {
+            continue;
+        }
+        TraceEdge edge;
+        edge.from = dependency.producer;
+        edge.to = dependency.consumer;
+        edge.resource = dependency.handle;
+        edge.kind = TraceEdgeKind::QueueDependency;
+        trace.segments[dependency.consumer].dependsOn.push_back(std::move(edge));
     }
 
     // Two consecutive segments on one queue are ordered by program order. Recording it makes the edge visible
@@ -657,6 +678,10 @@ std::string ToText(const RenderGraphTrace& trace)
     out += "execution " + std::to_string(trace.execution) + "  device=\"" + trace.scope.deviceName + "\"";
     out += "  families gfx=" + std::to_string(trace.scope.graphicsFamily) +
            " compute=" + std::to_string(trace.scope.computeFamily);
+    if (trace.scope.transferFamily != VK_QUEUE_FAMILY_IGNORED)
+    {
+        out += " transfer=" + std::to_string(trace.scope.transferFamily);
+    }
     out += std::string("  dedicated-compute=") + (trace.scope.bDedicatedCompute ? "yes" : "no");
     out += "  in-flight=" + std::to_string(trace.scope.inFlightCount);
     out += std::string("  timings=") + (trace.scope.timestamps.bKnown ? "measured" : "unavailable");
@@ -666,7 +691,8 @@ std::string ToText(const RenderGraphTrace& trace)
         std::snprintf(period, sizeof(period), "%.3f", trace.scope.timestamps.periodNs);
         out += "  period=" + std::string(period) + " ns";
         out += "  valid-bits gfx=" + std::to_string(trace.scope.timestamps.validBitsGraphics) +
-               " compute=" + std::to_string(trace.scope.timestamps.validBitsCompute);
+               " compute=" + std::to_string(trace.scope.timestamps.validBitsCompute) +
+               " transfer=" + std::to_string(trace.scope.timestamps.validBitsTransfer);
         out += std::string("  shared-clock=") + (trace.scope.timestamps.bSharedDomain ? "yes" : "no");
         out += std::string("  calibrated=") + (trace.scope.timestamps.bCalibrated ? "yes" : "no");
     }

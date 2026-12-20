@@ -17,17 +17,26 @@ Muyo `d636ee7`, and the 2026-12-17/2026-12-18 hardware probes on the RDNA2, RDNA
 **Muyo side:** [Muyo-Requirements.md](Muyo-Requirements.md) lists the library requirements; the evidence and
 feasibility assessment is in [Muyo-Requirements-Feasibility.md](Muyo-Requirements-Feasibility.md).
 
-**Muyo implementation status (2026-12-19, batch 2).** The Muyo-side gaps recorded in the 2026-12-18 assessment
-below are superseded by landed work on Muyo `master`: G1 (#406), M12a/M12b (#404), M1 (#397), M2 timing (#197),
-M3 reduced (#407), M4 (#398), M5 (#399), M6 phase-3 minimum (#400) and M9 (#401). M5 proves the root-data TLAS
-for both compute ray query and RT-pipeline `TraceRay` on RDNA2 (16-byte AS); the RDNA3/RDNA4 headless stack rows
-also pass (`tests` 1714/130, `rg_tests` 99 cases / 2233 assertions), and M12b adds per-use image ranges/views.
-Renderer-side work remains: M5 shader migration and RT
-heap unskipping ([muyo-renderer#40](https://github.com/v3c70r/muyo-renderer/issues/40)), the M6
-`GetBackingBufferUsage` wrapper update ([#41](https://github.com/v3c70r/muyo-renderer/issues/41)), mesh-path
-wiring, and KTX2/mips. Statements below that describe M1/M2/M4/M5/M6/M12/M9 as unlanded record the 2026-12-18
-assessment; current state is in [Muyo-Requirements.md](Muyo-Requirements.md) and
-[RenderDevice.md](RenderDevice.md), "Supported devices".
+**Muyo implementation status (2026-12-20, batches 2–3).** The Muyo-side gaps recorded in the 2026-12-18
+assessment below are superseded by landed work on Muyo `master` and the batch-3 stack: G1 (#406), M12a/M12b
+(#404), M1 (#397), M2 timing (#197), M3 reduced (#407), M4 (#398), M5 (#399), M6 phase-3 minimum (#400), M9
+(#401), **M7 (#144)**, **M8 (#80)**, **M13a/M13b (#405)** and **M11 (#403)**. Batch-3 features: MSAA targets,
+resolve pairing and alpha-to-coverage (M7); 8-bit/DP4a tier kernels and profiles-layer lower-tier coverage
+(M8); complete blend/logic-op/dynamic-bias state (M13a); generic vertex input, configurable dynamic-state list
+and optional `vertex_input_dynamic_state` (M13b); async transfer queue, same-family dependency waits,
+cross-execution ownership and topology reporting (M11). The batch-3 top stack passes on RDNA2 (`tests`
+2213/159; `rg_tests` 133 cases / 3374 assertions in Debug/Release/RT), RDNA3 headless (`tests` 2213/159;
+`rg_tests` 133 / 3373) and RDNA4 GPU0 headless (`tests` 2213/159; `rg_tests` 133 / 3320; the M8 profiles-layer
+case self-skips because that host lacks `VK_LAYER_KHRONOS_profiles`). Remaining Muyo work: M13c (depth bounds,
+sample mask, sample locations), M10, the M2 analysis/Tracy half, P2 graph-owned AS, and the documented
+follow-ups (#417/#423/#426/#408). Renderer-side work remains: M5 shader migration/RT heap unskipping
+([muyo-renderer#40](https://github.com/v3c70r/muyo-renderer/issues/40)), M6 wrapper update
+([#41](https://github.com/v3c70r/muyo-renderer/issues/41)), M7 MSAA adoption
+([#44](https://github.com/v3c70r/muyo-renderer/issues/44)), M11 streaming integration
+([#45](https://github.com/v3c70r/muyo-renderer/issues/45)), M13a/M13b adoption
+([#46](https://github.com/v3c70r/muyo-renderer/issues/46)), mesh-path wiring, and KTX2/mips. Statements below
+that describe M1/M2/M4/M5/M6/M7/M8/M9/M11/M13 as unlanded record the 2026-12-18 assessment; current state is in
+[Muyo-Requirements.md](Muyo-Requirements.md) and [RenderDevice.md](RenderDevice.md), "Supported devices".
 
 **Decisions taken on 2026-12-17:** keep the heap-only binding floor and track RDNA2 on RADV/Linux; write a
 visibility buffer first; run the heap acceleration-structure/RT investigation in Muyo in parallel with the

@@ -752,8 +752,12 @@ TEST_CASE("RenderGraph image subresources: per-mip sampling views and ranges upl
     const ImageSubresourceRange mip1Layer0{.baseMip = 1, .mipCount = 1, .baseLayer = 0, .layerCount = 1};
     const ImageSubresourceRange mip1Layer1{.baseMip = 1, .mipCount = 1, .baseLayer = 1, .layerCount = 1};
 
+    // These transfer-role nodes use the GRAPHICS queue type, and the sampling nodes are non-async compute,
+    // so every node in this case runs on the graphics family on every topology. That keeps the subject -
+    // per-subresource tracking - independent of the queue topology; a cross-family hand-over deliberately
+    // forces whole-image barriers and is covered by its own cases.
     builder.AddNode({.nodeName = "FillMip0",
-                     .queueType = QueueType::COPY,
+                     .queueType = QueueType::GRAPHICS,
                      .resourceUses = {ImageRangeUse("SampleAtlas", ResourceIOType::TRANSFER_WRITE,
                                                     ResourceUsage::TRANSFER_DEST, ImageSubresourceRange{0, 1, 0, 2})},
                      .execute = MakeClearExecute("SampleAtlas", 0, 1, 0, 2, kBlueFloat)});
@@ -770,12 +774,12 @@ TEST_CASE("RenderGraph image subresources: per-mip sampling views and ranges upl
                      .shaderNames = {"imageSampleMips"},
                      .execute = MakeImageSampleExecute("SampleAtlas", "SampleMip0Out", mip0Layer0, mip0Layer1)});
     builder.AddNode({.nodeName = "UploadMip1Layer0",
-                     .queueType = QueueType::COPY,
+                     .queueType = QueueType::GRAPHICS,
                      .resourceUses = {ImageRangeUse("SampleAtlas", ResourceIOType::TRANSFER_WRITE,
                                                     ResourceUsage::TRANSFER_DEST, mip1Layer0)},
                      .execute = MakeClearExecute("SampleAtlas", 1, 1, 0, 1, kRedFloat)});
     builder.AddNode({.nodeName = "UploadMip1Layer1",
-                     .queueType = QueueType::COPY,
+                     .queueType = QueueType::GRAPHICS,
                      .resourceUses = {ImageRangeUse("SampleAtlas", ResourceIOType::TRANSFER_WRITE,
                                                     ResourceUsage::TRANSFER_DEST, mip1Layer1)},
                      .execute = MakeClearExecute("SampleAtlas", 1, 1, 1, 1, kGreenFloat)});
@@ -792,7 +796,7 @@ TEST_CASE("RenderGraph image subresources: per-mip sampling views and ranges upl
                      .shaderNames = {"imageSampleMips"},
                      .execute = MakeImageSampleExecute("SampleAtlas", "SampleMip1Out", mip1Layer0, mip1Layer1)});
     builder.AddNode({.nodeName = "ReadbackMip1Layer0",
-                     .queueType = QueueType::COPY,
+                     .queueType = QueueType::GRAPHICS,
                      .resourceUses = {ImageRangeUse("SampleAtlas", ResourceIOType::READ, ResourceUsage::TRANSFER_SOURCE,
                                                     mip1Layer0),
                                       {.handle = ResourceHandle("Mip1Readback"),

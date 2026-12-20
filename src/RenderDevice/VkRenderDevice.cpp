@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -156,6 +157,20 @@ std::optional<FeatureTier> FindFeatureTier(const std::string& sFeatureName)
         if (sFeatureName == FeatureTierName(tier)) return tier;
     }
     return std::nullopt;
+}
+
+const char* TransferQueueModeName(TransferQueueMode mode)
+{
+    switch (mode)
+    {
+        case TransferQueueMode::GraphicsFallback:
+            return "graphics-fallback";
+        case TransferQueueMode::NonGraphicsQueue:
+            return "non-graphics-queue";
+        case TransferQueueMode::TransferOnlyFamily:
+            return "transfer-only-family";
+    }
+    return "(unknown transfer queue mode)";
 }
 
 void VkRenderDevice::Initialize(const std::vector<const char*>& vExtensionNames,
@@ -783,6 +798,11 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     m_bCalibrationHostDomainValid = false;
     m_featureTiers = {};
     m_vCooperativeMatrixProperties.clear();
+    m_bMaintenance10Enabled = false;
+    m_maintenance10Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_10_FEATURES_KHR};
+    m_transferQueueMode = TransferQueueMode::GraphicsFallback;
+    m_transferQueueFamily = UINT32_MAX;
+    m_transferQueueIndex = 0;
     m_accelerationStructureFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
     m_rayQueryFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
     m_rayTracingPipelineFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
@@ -794,6 +814,16 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     vkGetPhysicalDeviceQueueFamilyProperties(m_physicalDevice, &queueFamilyCount, nullptr);
     std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
     vkGetPhysicalDeviceQueueFamilyProperties(m_physicalDevice, &queueFamilyCount, queueFamilies.data());
+    m_queueFamilyTopology.clear();
+    m_queueFamilyTopology.reserve(queueFamilies.size());
+    for (uint32_t i = 0; i < static_cast<uint32_t>(queueFamilies.size()); ++i)
+    {
+        const VkQueueFamilyProperties& family = queueFamilies[i];
+        m_queueFamilyTopology.push_back(QueueFamilyTopology{.index = i,
+                                                            .flags = family.queueFlags,
+                                                            .queueCount = family.queueCount,
+                                                            .timestampValidBits = family.timestampValidBits});
+    }
 
     struct ExtensionHeader  // Helper struct to link extensions together
     {
@@ -1746,14 +1776,11 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     float fQueuePriority = 1.0f;
     // Create a queue for each of the family
 
-    auto cmp = [](VkDeviceQueueCreateInfo info1, VkDeviceQueueCreateInfo info2)
-    { return info1.queueFamilyIndex < info2.queueFamilyIndex; };
-    std::set<VkDeviceQueueCreateInfo, decltype(cmp)> sQueueCreateInfos(cmp);
-
     // Find the first queue families support all the queues
     m_queueFamilyIndices.nGraphicsQueueFamily = -1;
     m_queueFamilyIndices.nPresentQueneFamily = -1;
     m_queueFamilyIndices.nComputeQueueFamily = -1;
+    m_queueFamilyIndices.nTransferQueueFamily = -1;
     bool bComputeFamilyIsDedicated = false;
     for (uint32_t i = 0; i < static_cast<uint32_t>(queueFamilies.size()); ++i)
     {
@@ -1799,46 +1826,138 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         FatalError("no graphics queue family was found on this device; Muyo cannot run without one");
     }
 
-    sQueueCreateInfos.insert(VkDeviceQueueCreateInfo({
-        VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,           // sType;
-        nullptr,                                              // pNext;
-        0,                                                    // flags;
-        (uint32_t)m_queueFamilyIndices.nGraphicsQueueFamily,  // queueFamilyIndex;
-        1,                                                    // queueCount;
-        &fQueuePriority                                       // pQueuePriorities;
-    }));
+    // Select the transfer queue by flags, never by family index: family numbering differs between the
+    // RADV rows (RDNA2 and RDNA3/RDNA4 put compute+transfer in family 1, but nothing guarantees it).
+    // Order: a transfer-only family, then a second queue on a transfer-capable non-graphics family, then
+    // the graphics queue as the fallback. On the RADV rows family 1 is compute+transfer with four queues:
+    // queue 0 stays the compute queue and queue 1 becomes the transfer queue, so compute and transfer
+    // share a family but are two queues that need an execution-order dependency rather than an ownership
+    // transfer. llvmpipe reports one graphics+compute+transfer family, so it takes the fallback.
+    m_transferQueueMode = TransferQueueMode::GraphicsFallback;
+    m_transferQueueFamily = static_cast<uint32_t>(m_queueFamilyIndices.nGraphicsQueueFamily);
+    m_transferQueueIndex = 0;
+    for (uint32_t i = 0; i < static_cast<uint32_t>(queueFamilies.size()); ++i)
+    {
+        const VkQueueFamilyProperties& family = queueFamilies[i];
+        if (family.queueCount == 0 || (family.queueFlags & VK_QUEUE_TRANSFER_BIT) == 0) continue;
+        if ((family.queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) == 0)
+        {
+            m_transferQueueMode = TransferQueueMode::TransferOnlyFamily;
+            m_transferQueueFamily = i;
+            m_transferQueueIndex = 0;
+            break;
+        }
+    }
+    if (m_transferQueueMode == TransferQueueMode::GraphicsFallback)
+    {
+        for (uint32_t i = 0; i < static_cast<uint32_t>(queueFamilies.size()); ++i)
+        {
+            const VkQueueFamilyProperties& family = queueFamilies[i];
+            if (family.queueCount < 2 || (family.queueFlags & VK_QUEUE_TRANSFER_BIT) == 0 ||
+                (family.queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0)
+            {
+                continue;
+            }
+            m_transferQueueMode = TransferQueueMode::NonGraphicsQueue;
+            m_transferQueueFamily = i;
+            m_transferQueueIndex = 1;  // queue 0 is the compute queue whenever this family is the compute family
+            break;
+        }
+    }
+    m_queueFamilyIndices.nTransferQueueFamily = static_cast<int>(m_transferQueueFamily);
 
+    // Request just enough queues per family: one for each of graphics, present and compute (which may
+    // share a family), and queue index 1 for a same-family second transfer queue. Two queues of one
+    // family were previously impossible to request because the set was keyed by family alone.
+    std::map<uint32_t, uint32_t> queueCounts;
+    const auto requestQueue = [&queueCounts](uint32_t family, uint32_t index)
+    {
+        auto [it, inserted] = queueCounts.emplace(family, index + 1);
+        if (!inserted && it->second < index + 1) it->second = index + 1;
+    };
+    requestQueue(static_cast<uint32_t>(m_queueFamilyIndices.nGraphicsQueueFamily), 0);
     if (m_queueFamilyIndices.nPresentQueneFamily >= 0)
     {
-        sQueueCreateInfos.insert(VkDeviceQueueCreateInfo({
-            VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,          // sType;
-            nullptr,                                             // pNext;
-            0,                                                   // flags;
-            (uint32_t)m_queueFamilyIndices.nPresentQueneFamily,  // queueFamilyIndex;
-            1,                                                   // queueCount;
-            &fQueuePriority                                      // pQueuePriorities;
-        }));
+        requestQueue(static_cast<uint32_t>(m_queueFamilyIndices.nPresentQueneFamily), 0);
     }
-
     if (m_queueFamilyIndices.nComputeQueueFamily >= 0)
     {
-        sQueueCreateInfos.insert(VkDeviceQueueCreateInfo({
-            VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,          // sType;
-            nullptr,                                             // pNext;
-            0,                                                   // flags;
-            (uint32_t)m_queueFamilyIndices.nComputeQueueFamily,  // queueFamilyIndex;
-            1,                                                   // queueCount;
-            &fQueuePriority                                      // pQueuePriorities;
-        }));
+        requestQueue(static_cast<uint32_t>(m_queueFamilyIndices.nComputeQueueFamily), 0);
     }
+    requestQueue(m_transferQueueFamily, m_transferQueueIndex);
 
-    // Make sure we have at least one queue
-    if (sQueueCreateInfos.empty())
+    uint32_t maxQueueCount = 1;
+    for (const auto& [familyIndex, count] : queueCounts) maxQueueCount = std::max(maxQueueCount, count);
+    std::vector<float> vQueuePriorities(maxQueueCount, fQueuePriority);
+    std::vector<VkDeviceQueueCreateInfo> vQueueCreateInfos;
+    vQueueCreateInfos.reserve(queueCounts.size());
+    for (const auto& [familyIndex, count] : queueCounts)
+    {
+        // One priority per requested queue: the queue create info reads `queueCount` floats.
+        vQueueCreateInfos.push_back(VkDeviceQueueCreateInfo{
+            .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+            .queueFamilyIndex = familyIndex,
+            .queueCount = count,
+            .pQueuePriorities = vQueuePriorities.data(),
+        });
+    }
+    if (vQueueCreateInfos.empty())
     {
         FatalError("no queue was selected for device creation; Muyo cannot run without one");
     }
 
-    std::vector<VkDeviceQueueCreateInfo> vQueueCreateInfos(sQueueCreateInfos.begin(), sQueueCreateInfos.end());
+    // A transfer queue on a non-graphics family may not copy depth or stencil image aspects unless
+    // VK_KHR_maintenance10's maintenance10 feature is enabled (VUID-vkCmdCopyImageToBuffer-commandBuffer-10216 and
+    // its siblings). That is a correctness requirement of the queue this device just selected, not an
+    // optional consumer feature, so the device enables it when the physical device reports both the
+    // extension and the feature. A caller that supplied its own maintenance10 feature struct keeps control;
+    // a device without the feature keeps the transfer queue for buffer, colour and compute work and the
+    // graph routes a depth/stencil-aspect COPY node to the graphics queue instead.
+    std::vector<const char*> vEnabledDeviceExtensions(vDeviceExtensions.begin(), vDeviceExtensions.end());
+    m_maintenance10Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_10_FEATURES_KHR};
+    m_bMaintenance10Enabled = false;
+    const VkPhysicalDeviceMaintenance10FeaturesKHR* pCallerMaintenance10 = nullptr;
+    for (void* pFeature : callerFeatures)
+    {
+        const auto* pHeader = reinterpret_cast<const FeatureChainHeader*>(pFeature);
+        if (pHeader->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_10_FEATURES_KHR)
+        {
+            pCallerMaintenance10 = reinterpret_cast<const VkPhysicalDeviceMaintenance10FeaturesKHR*>(pFeature);
+        }
+    }
+    if (pCallerMaintenance10 != nullptr)
+    {
+        m_bMaintenance10Enabled = pCallerMaintenance10->maintenance10 == VK_TRUE;
+    }
+    else if (m_transferQueueMode != TransferQueueMode::GraphicsFallback)
+    {
+        const bool bMaintenance10Extension =
+            HasDeviceExtension(vSupportedDeviceExtensions, VK_KHR_MAINTENANCE_10_EXTENSION_NAME);
+        bool bMaintenance10Supported = false;
+        if (bMaintenance10Extension)
+        {
+            VkPhysicalDeviceMaintenance10FeaturesKHR supportedMaintenance10{
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_10_FEATURES_KHR};
+            VkPhysicalDeviceFeatures2 maintenance10Query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            maintenance10Query.pNext = &supportedMaintenance10;
+            vkGetPhysicalDeviceFeatures2(m_physicalDevice, &maintenance10Query);
+            bMaintenance10Supported = supportedMaintenance10.maintenance10 == VK_TRUE;
+        }
+        if (bMaintenance10Supported)
+        {
+            const bool bAlreadyRequested =
+                std::find_if(vEnabledDeviceExtensions.begin(), vEnabledDeviceExtensions.end(),
+                             [](const char* sName) {
+                                 return sName != nullptr && strcmp(sName, VK_KHR_MAINTENANCE_10_EXTENSION_NAME) == 0;
+                             }) != vEnabledDeviceExtensions.end();
+            if (!bAlreadyRequested) vEnabledDeviceExtensions.push_back(VK_KHR_MAINTENANCE_10_EXTENSION_NAME);
+            m_maintenance10Features.maintenance10 = VK_TRUE;
+            appendFeatureStruct(&m_maintenance10Features);
+            m_bMaintenance10Enabled = true;
+        }
+    }
 
     VkDeviceCreateInfo createInfo = {};
     createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -1853,8 +1972,8 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     createInfo.pEnabledFeatures = nullptr;
     createInfo.pNext = &features2;
 
-    createInfo.enabledExtensionCount = static_cast<uint32_t>(vDeviceExtensions.size());
-    createInfo.ppEnabledExtensionNames = vDeviceExtensions.data();
+    createInfo.enabledExtensionCount = static_cast<uint32_t>(vEnabledDeviceExtensions.size());
+    createInfo.ppEnabledExtensionNames = vEnabledDeviceExtensions.data();
 
     // Always zero: device layers are not a thing since Vulkan 1.0 (see above).
     createInfo.enabledLayerCount = 0;
@@ -1876,6 +1995,13 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         m_timestampCapabilities.validBitsCompute =
             queueFamilies[m_queueFamilyIndices.nComputeQueueFamily].timestampValidBits;
     }
+    // The transfer queue's own family valid bits. On RADV family 1 is compute+transfer, so this equals the
+    // compute bits. A transfer-only family cannot execute query-pool commands at all
+    // (`VUID-vkCmdResetQueryPool-commandBuffer-cmdpool` requires graphics, compute, video or optical-flow),
+    // so its lane is reported as unmeasurable (0) even though the family advertises timestamp bits.
+    m_timestampCapabilities.validBitsTransfer = m_transferQueueMode == TransferQueueMode::TransferOnlyFamily
+                                                    ? 0
+                                                    : queueFamilies[m_transferQueueFamily].timestampValidBits;
     m_timestampCapabilities.periodNs = static_cast<double>(deviceProperties.limits.timestampPeriod);
     m_timestampCapabilities.bTimestampComputeAndGraphics =
         deviceProperties.limits.timestampComputeAndGraphics == VK_TRUE;
@@ -1909,10 +2035,15 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         }
     }
     // A calibrated-timestamps implementation uses one time domain for all of its queues, so enabling it
-    // makes the graphics and compute lanes comparable. Without it, only one queue family is one clock.
+    // makes every queue lane comparable. Without it, only one queue family is one clock: compute must
+    // resolve to the graphics family and the transfer queue must too (the fallback), or else at least one
+    // lane is on a different family and the intervals are not comparable.
+    const bool bComputeUsesGraphicsFamily =
+        m_queueFamilyIndices.nComputeQueueFamily < 0 ||
+        m_queueFamilyIndices.nComputeQueueFamily == m_queueFamilyIndices.nGraphicsQueueFamily;
     m_timestampCapabilities.bSharedClockDomain =
-        (m_queueFamilyIndices.nComputeQueueFamily >= 0 &&
-         m_queueFamilyIndices.nComputeQueueFamily == m_queueFamilyIndices.nGraphicsQueueFamily) ||
+        (bComputeUsesGraphicsFamily &&
+         m_transferQueueFamily == static_cast<uint32_t>(m_queueFamilyIndices.nGraphicsQueueFamily)) ||
         m_timestampCapabilities.bCalibratedTimestampsEnabled;
 
     {
@@ -1970,6 +2101,16 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
                 nameQueue(m_computeQueue, "Compute Queue");
             }
         }
+
+        if (m_transferQueueMode == TransferQueueMode::GraphicsFallback)
+        {
+            m_transferQueue = m_graphicsQueue;
+        }
+        else
+        {
+            vkGetDeviceQueue(m_device, m_transferQueueFamily, m_transferQueueIndex, &m_transferQueue);
+            nameQueue(m_transferQueue, "Transfer Queue");
+        }
     }
 }
 
@@ -1988,9 +2129,17 @@ void VkRenderDevice::DestroyDevice()
     m_graphicsQueue = VK_NULL_HANDLE;
     m_presentQueue = VK_NULL_HANDLE;
     m_computeQueue = VK_NULL_HANDLE;
+    m_transferQueue = VK_NULL_HANDLE;
+    m_transferQueueFamily = UINT32_MAX;
+    m_transferQueueIndex = 0;
+    m_transferQueueMode = TransferQueueMode::GraphicsFallback;
+    m_queueFamilyTopology.clear();
+    m_queueFamilyIndices.nTransferQueueFamily = -1;
     m_bDescriptorHeapEnabled = false;
     m_bShaderUntypedPointersEnabled = false;
     m_bShaderStorageBufferArrayNonUniformIndexingEnabled = false;
+    m_bMaintenance10Enabled = false;
+    m_maintenance10Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_10_FEATURES_KHR};
     m_bDepthClampEnabled = false;
     m_bFillModeNonSolidEnabled = false;
     m_bSampleRateShadingEnabled = false;
@@ -2043,6 +2192,13 @@ void VkRenderDevice::CreateCommandPools()
         commandPoolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         VK_ASSERT(vkCreateCommandPool(m_device, &commandPoolInfo, nullptr, &m_aCommandPools[COMPUTE_CMD_POOL]));
     }
+
+    // Transfer pool: on the selected transfer family, which is the graphics family in the fallback case.
+    {
+        commandPoolInfo.queueFamilyIndex = m_transferQueueFamily;
+        commandPoolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        VK_ASSERT(vkCreateCommandPool(m_device, &commandPoolInfo, nullptr, &m_aCommandPools[TRANSFER_CMD_POOL]));
+    }
 }
 
 void VkRenderDevice::DestroyCommandPools()
@@ -2085,6 +2241,16 @@ VkCommandBuffer VkRenderDevice::AllocateComputeCommandBuffer()
 void VkRenderDevice::FreeComputeCommandBuffer(VkCommandBuffer& commandBuffer)
 {
     FreePrimaryCommandbuffer(commandBuffer, COMPUTE_CMD_POOL);
+}
+
+VkCommandBuffer VkRenderDevice::AllocateTransferCommandBuffer()
+{
+    return AllocatePrimaryCommandbuffer(TRANSFER_CMD_POOL);
+}
+
+void VkRenderDevice::FreeTransferCommandBuffer(VkCommandBuffer& commandBuffer)
+{
+    FreePrimaryCommandbuffer(commandBuffer, TRANSFER_CMD_POOL);
 }
 
 VkCommandBuffer VkRenderDevice::AllocateStaticPrimaryCommandbuffer()
