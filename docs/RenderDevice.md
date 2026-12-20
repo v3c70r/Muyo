@@ -91,6 +91,80 @@ A translation unit in the source tree includes the headers by bare name, as abov
 package the same headers are `<RenderDevice/VkRenderDevice.h>`, `<RenderDevice/Debug.h>` and so on; the
 validation example below is written in that installed form.
 
+## Supported devices
+
+The RenderGraph path is descriptor-heap-only (design decision D1): every graphics, compute and
+ray-tracing pipeline it creates is heap-flagged with no pipeline layout, so a graph with a shader node
+needs a device created with `VK_EXT_descriptor_heap` (`descriptorHeap`) and
+`VK_KHR_shader_untyped_pointers` (`shaderUntypedPointers`). There is no descriptor-set fallback and no
+second binding tier. The device layer can still be created without those extensions, and a graph whose
+nodes declare no shaders (CPU, COPY or shaderless GPU nodes) runs without the heap; a node with a shader
+on a heap-less device fails at `Build()` naming the node and the missing descriptor heap
+([RenderGraph.md](RenderGraph.md), "Failure index").
+
+**D1 answer (2026-12-19, #401).** Keep the heap-only floor and do not schedule a second binding tier.
+D1 reopens only if a supported consumer device without the extension is found; **Windows RDNA2 is
+pending AMD Windows driver capability**, not permanently excluded, and is the candidate to watch. A
+second binding tier would be a 60–120+ engineer-day project.
+
+The supported-device matrix is:
+
+| OS / driver / GPU | Status | Evidence and caveats |
+| --- | --- | --- |
+| **Linux / RADV, Mesa 26.1+**: RDNA2, RDNA3, RDNA4 | **Supported** | Heap support merged in Mesa 26.1 and is enabled by default from 26.2; verified on Mesa 26.3.1 (RDNA2, RDNA3) and Mesa 26.3.2 (RDNA4) with loader and validation layer 1.4.363. Measured rows below. |
+| **Windows / AMD Adrenalin**: RDNA3, RDNA4 (RX 7000/9000) | Untested; not an acceptance row | The AMD Software Adrenalin 25.30.17.02 release notes list `VK_EXT_descriptor_heap` on RX 7000/9000. No Muyo run is recorded. |
+| **Windows / AMD Adrenalin**: RDNA2 (RX 6000) | **Pending AMD Windows driver capability** — not permanently unsupported | The same AMD release notes list RX 7000/9000, not RX 6000; DXVK v3.2 disabled `VK_EXT_descriptor_heap` on AMD's Windows driver "due to reported issues". Both are external claims, not Muyo measurements. Revisit when AMD's Windows driver exposes the heap on RX 6000. |
+| **AMDVLK** | **Excluded** by the heap floor | AMDVLK 2025.Q2.1 lacks `VK_EXT_descriptor_heap` and `VK_KHR_shader_untyped_pointers`; with AMDVLK selected, `rg_tests` skips the heap cases loudly (at `325700f` + M9: 74 cases, 41 passed / 33 skipped, 748 assertions, `heap: descriptorHeap=unsupported`; 27 passed / 24 skipped at `d636ee7`). RADV is the AMD validation driver. |
+| **Non-heap devices / llvmpipe (lavapipe)** | Correctness and validation only — not a support or heap-evidence row | llvmpipe exposes `VK_EXT_descriptor_heap` only on newer Mesa builds (Mesa 26.3.1 does; older builds do not, including the LLVM 20.1.2 review-machine build). The Linux and Windows CI runners use lavapipe; a green run there says nothing about a hardware driver's heap path. |
+| **NVIDIA RTX 30/40/50** | **Relaxed / outside current acceptance** | The heap extensions enumerate, but structured-buffer heap reads diverge on the RTX 3090 (#262; #233 suspected): array-typed struct members return garbage and non-zero-offset member reads may drop the offset. Scalar/vector/matrix members, top-level runtime arrays and element-stride indexing read correctly. #223, #238, #233, #262 and [muyo-renderer #18](https://github.com/v3c70r/muyo-renderer/issues/18) stay open; NVIDIA returns to the matrix only if root-cause work is scheduled. |
+| **RDNA3.5** | Not in the matrix | No hardware or driver evidence. |
+
+**Measured RADV rows.** Descriptor sizes are `sampler / image / buffer / AS` bytes from
+`vkGetPhysicalDeviceDescriptorSizeEXT`; `AS=16` on all three rows. Since M5 (#399), the graph binds acceleration
+structures through root data (`GetAccelerationStructureAddress` → `OpConvertUToAccelerationStructureKHR`)
+rather than a heap AS descriptor, so the AS descriptor width does not gate the graph path; Slang's 8-byte
+`.Handle` remains only for direct consumers whose descriptor is 8 bytes (not the graph). The `image` size also governs the
+shader-side stride of texel buffers and storage images (AGENTS.md section 8): on RDNA2,
+`UNIFORM_TEXEL_BUFFER` reports 16 and `STORAGE_IMAGE` 32 while the shader indexes them at 64.
+Re-verifying that stride rule on the RDNA3/RDNA4 hosts (where `imageDescriptorSize` is 32) stays in #408.
+
+| Row | Device / host | Driver, Mesa, API | Loader / VVL | Descriptor sizes (S/I/B/AS) | Run record |
+| --- | --- | --- | --- | --- | --- |
+| RDNA2 | `AMD Radeon Graphics (RADV REMBRANDT)` / `qgu-z13`, Radeon 680M | RADV, Mesa 26.3.1 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 64 / 16 / 16 | **Measured on the batch-2 stack head (M12b+M4+M5+M6+M9, 2026-12-19), Debug / Release / Debug+RT / Release+RT:** `tests` 1714 assertions / 130 cases; `rg_tests` 99 cases (98 passed, 1 skipped) / 2234 assertions in all four; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages; skip is the pre-existing `maxResourceHeapSize` case. M9 alone at `325700f`: `tests` 1395/114, `rg_tests` 74 cases / 1413 assertions (RT 1414). |
+| RDNA3 | `AMD Radeon 740M Graphics (RADV PHOENIX2)` / `qgu-mini-builder` | RADV, Mesa 26.3.1 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 32 / 16 / 16 | **Measured on the batch-2 stack head (M12b+M4+M5+M6+M9, `c304cc3`, 2026-12-19), headless Debug:** `tests` 1714 assertions / 130 cases; `rg_tests` 99 cases (98 passed, 1 skipped) / 2233 assertions; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages; skip is `maxResourceHeapSize`; mesh, task, ray-query, RT-pipeline, AS and cooperative-matrix tiers supported. Earlier: 2026-12-18 `d636ee7` row (`tests` 1012/95; `rg_tests` 49+2 / 656) and `325700f` stack (1395/114; 73 cases / 1409). |
+| RDNA4 | `AMD Radeon AI PRO R9700 (RADV GFX1201)` / `qgu-big-brain`, GPU0 (`0000:03:00.0`) | RADV, Mesa 26.3.2 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 32 / 16 / 16 | **Measured on the batch-2 stack head (M12b+M4+M5+M6+M9, `c304cc3`, 2026-12-19), headless Debug, GPU0 only (`DRI_PRIME=pci-0000_03_00_0!`, GPU1 untouched):** `tests` 1714 assertions / 130 cases; `rg_tests` 99 cases (98 passed, 1 skipped) / 2233 assertions; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages; skip is `maxResourceHeapSize`; mesh, task, ray-query, RT-pipeline, AS and cooperative-matrix tiers supported. Earlier: 2026-12-18 `d636ee7` row (`tests` 1012/95; `rg_tests` 49+2 / 656) and `325700f` stack (1395/114; 73 cases / 1409). |
+
+The single default and RT RDNA2 skip is `Descriptor heap: a failed Initialize leaves the service shut down`
+(the device's `maxResourceHeapSize` is too large to exceed with a `uint32_t` `ringSlots`). The earlier
+RT-only `DescriptorHeapService: AS direct decision follows the queried descriptor size` skip was removed by
+M4's runtime tiers and M5's root-data representation. The two `VUID-vkWaitForFences-pFences-parameter`
+messages are deliberate: one provoked validation error from the `Debug callback: a validation error aborts in
+every build configuration` case, printed once as `[ERROR]` and once in the `[FATAL]` abort report.
+
+The RDNA2 device lines recorded from the heap-enabled `[StructuredProbe]` run on the batch-2 stack
+(2026-12-19); M4 adds a `feature tiers:` line to every `[test device]` record:
+
+```text
+[test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA, loader=1.4.363) - validation: layer=enabled, messenger=installed, heap: descriptorHeap=supported (enabled), shaderStorageBufferArrayNonUniformIndexing=enabled, optional-raster: depthClamp=on, fillModeNonSolid=on, sampleRateShading=on, mesh: meshShader=supported (enabled), taskShader=supported (not enabled), timestamps: validBits gfx=64 compute=64, period=10 ns, calibrated=supported/not-requested, shared-clock=no, families graphics=0, compute=1 (dedicated compute family present, the COMPUTE segment runs on it)
+[heap test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA) - validation: layer enabled, messenger=installed; heap: descriptorHeap=supported (enabled), shaderStorageBufferArrayNonUniformIndexing=supported (enabled); mesh: VK_EXT_mesh_shader=supported (enabled), taskShader=supported (not enabled), maxMeshOutputVertices=256, maxMeshOutputPrimitives=256; limits: maxStorageBufferRange=4294967295, maxUniformBufferRange=4294967295, maxPushDataSize=256
+[heap structured probe] 3 records x 61 words matched the uploaded bytes exactly (record stride 448; offsets 0/16/20/24/48/60/64/320/416/432)
+```
+
+For RDNA3 and RDNA4 the recorded device-line fields are `AMD Radeon 740M Graphics (RADV PHOENIX2)` /
+`driver=radv Mesa 26.3.1 - kisak-mesa PPA` / `loader=1.4.363` and `AMD Radeon AI PRO R9700 (RADV GFX1201)` /
+`driver=radv Mesa 26.3.2 - kisak-mesa PPA` / `loader=1.4.363`, both with `heap: descriptorHeap=supported
+(enabled)`; the full lines and the 2026-12-18 run logs are in
+[#408](https://github.com/v3c70r/Muyo/issues/408) and
+[DescriptorHeap-Bindless-Design.md](https://github.com/v3c70r/Muyo/blob/master/docs/DescriptorHeap-Bindless-Design.md).
+
+**External references.** AMD Software Adrenalin 25.30.17.02, "Expanded Vulkan Extension Support":
+<https://www.amd.com/en/resources/support-articles/release-notes/RN-RAD-WIN-25-30-17-02-EXPANDED-VLK-SUPPORT.html>
+(compatibility list). DXVK v3.2 release notes: <https://github.com/doitsujin/dxvk/releases/tag/v3.2>
+(the release notes state that it disabled `VK_EXT_descriptor_heap` on AMD's Windows driver due to reported
+issues). Design decision D1 is in
+[DescriptorHeap-Bindless-Design.md](https://github.com/v3c70r/Muyo/blob/master/docs/DescriptorHeap-Bindless-Design.md);
+the hardware rows are tracked in [#408](https://github.com/v3c70r/Muyo/issues/408).
+
 ## Initialization
 
 ### Creating the instance
