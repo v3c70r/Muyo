@@ -718,6 +718,12 @@ commit that deprecated it (#87).
 
 ### Fixed
 
+- **CI sanitize treated a suite with skipped cases as failed when an external leak appeared (#431).**
+  `.github/workflows/ci.yml` accepted only Catch2's `All tests passed` summary as a passing suite;
+  Catch2 omits that line whenever a case is skipped and prints `test cases: N | X passed | Y skipped`
+  instead, so the sanitize job exited before `scripts/check_sanitizer_report.py` could classify an
+  external lavapipe leak. `scripts/check_catch2_summary.py` accepts both passing forms and rejects any
+  failed summary; its self-test runs in the docs + format job.
 - **#287: the allocator's SBT and BVH pools were a validation failure on non-RT devices.** In an
   `FEATURE_RAY_TRACING=ON` build `VkMemoryAllocator::Initalize` created both pools unconditionally, and
   their buffer usage bits require `VK_KHR_ray_tracing_pipeline`/`VK_KHR_acceleration_structure` to be

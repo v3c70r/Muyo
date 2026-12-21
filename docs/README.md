@@ -46,10 +46,11 @@ one script, and CI runs all of them on every pull request.
 | The Doxygen comments | same | Doxygen warns (a `@param` that names no parameter), or a public entity breaks a rule of the standard: no description, no summary, an undocumented parameter or return value, an undocumented throw or abort, a header with no `@file` brief |
 | The examples | `cmake --build build --target doc_examples` | a guide's example no longer compiles or links against the public targets; `tests` depends on this target, so every test build compiles them |
 | The references | same `--check` | a checked-in reference differs from a fresh generation, or drops a `@param`, `@return` or `@throws` section the headers document |
-| The checks themselves | `python3 scripts/api_docs.py --self-test` | a parser or a finder gives the wrong answer on input whose answer is known |
+| The checks themselves | `python3 scripts/api_docs.py --self-test`; `python3 scripts/check_catch2_summary.py --self-test` | a parser or a finder gives the wrong answer on input whose answer is known; the sanitize suite-summary classifier accepts a failed Catch2 summary or rejects the skipped-cases form |
 
-`scripts/sanity.sh docs` runs the self-test and the check; the `docs + format` job in CI runs the
-same two commands, and the build jobs compile the examples through `tests`.
+`scripts/sanity.sh docs` runs the API-docs self-test and the check; the `docs + format` job in CI
+runs the same two commands, also runs the suite-summary classifier self-test, and the build jobs
+compile the examples through `tests`.
 
 ## Generating and checking
 

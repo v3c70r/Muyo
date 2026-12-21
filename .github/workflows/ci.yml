@@ -88,8 +88,11 @@ jobs:
       - name: The checkers' self-tests
         # Proves the checks still have teeth: a header commented out of an install list must no longer
         # parse as installed (#299 review P1), the comment checker must find the throw in FatalError,
-        # and the example extractor must reject a malformed marker.
-        run: python3 scripts/api_docs.py --self-test
+        # the example extractor must reject a malformed marker, and the suite-summary classifier must
+        # accept Catch2's skipped-cases form while rejecting a failed summary (#431).
+        run: |
+          python3 scripts/api_docs.py --self-test
+          python3 scripts/check_catch2_summary.py --self-test
 
       - name: No descriptor-set path on the graph path
         run: python3 scripts/check_descriptor_path.py
@@ -383,9 +386,13 @@ jobs:
           if [ "$status" -eq 0 ] && [ "$rg_status" -ne 0 ]; then
             status=$rg_status
           fi
-          # "The suite passed" must mean both binaries said so: one Catch2 summary line per binary.
+          # "The suite passed" must mean both binaries reported a passing Catch2 summary. Catch2
+          # prints "All tests passed ..." only when no case is skipped and prints
+          # "test cases: N | X passed | Y skipped" when cases are skipped (#431); the helper accepts
+          # either passing form and rejects any failed summary. Its self-test runs in the
+          # docs + format job so the classifier keeps its teeth.
           suite_passed=0
-          if [ "$(grep -c 'All tests passed' tests.out)" -ge 2 ]; then
+          if python3 ../scripts/check_catch2_summary.py --file tests.out; then
             suite_passed=1
           fi
           set -e
