@@ -6049,6 +6049,23 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
     // `VUID-VkRenderingAttachmentInfo-imageView-12486` at `vkCmdBeginRendering` (#404).
     for (const CompiledRenderGraphNode& node : nodes)
     {
+        // An imported handle may have been re-pointed to a different kind since Build without a
+        // rebuild (#83): the compiled uses still declare the kind AddNode validated, and every
+        // validator below resolves the handle through that declaration - a mismatched use would
+        // inspect the wrong object or be skipped silently (#382). Name it before anything resolves.
+        for (const ResolvedResourceUse& use : node.resourceUses)
+        {
+            if (!IsImportedResource(use.handle)) continue;
+            const auto importedKind = m_importedResourceKinds.find(use.handle);
+            if (importedKind == m_importedResourceKinds.end() || importedKind->second == use.kind) continue;
+            throw std::runtime_error("Node '" + node.name + "' uses resource '" + use.handle + "' as " +
+                                     ArticleForKind(use.kind) + NameOfKind(use.kind) +
+                                     ", but the handle is "
+                                     "imported as " +
+                                     ArticleForKind(importedKind->second) + NameOfKind(importedKind->second) +
+                                     "; ImportResource re-pointed it after the graph was compiled (#83), so "
+                                     "re-point it back or rebuild the graph with Build().");
+        }
         ValidateNodeAttachmentImageShapes(node.name, node.resourceUses);
         ValidateNodeAttachmentSampleSupport(node.name, node.resourceUses);
         // A re-pointed imported attachment may also report a different sample count; the compiled pipeline
