@@ -791,7 +791,7 @@ Nodes with no edges are still scheduled.
   `attachmentClearValues`; a depth/stencil clear comes from `depthStencilClearValue` and defaults to
   `{1.0f, 0}`. A reversed-Z node declares `VkClearDepthStencilValue{.depth = 0.0f, .stencil = 0}` and
   `PSODesc::depthStencilState.depthCompare = CompareOp::GREATER`; the value is used only when the
-  node's first use of the depth attachment is a `WRITE` (READ/READ_WRITE keeps LOAD). `depth` must be
+  node's first use of the depth attachment is a `WRITE` (READ/READ_WRITE keeps LOAD). A depth/stencil attachment read and written in one node declares `READ_WRITE`, which has its own barrier policy row (#433): both fragment-test stages and the read and write depth/stencil accesses, so the ordering barrier carries `READ|WRITE` rather than the graph rejecting the declaration. `depth` must be
   finite and in [0, 1] because the graph does not enable `VK_EXT_depth_range_unrestricted`, `stencil`
   must be in [0, 255], and a non-zero `stencil` requires a depth+stencil format. A node declares at
   most one depth/stencil attachment, and a combined depth+stencil attachment is recorded as both the

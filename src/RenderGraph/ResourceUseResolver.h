@@ -181,6 +181,14 @@ inline constexpr std::pair<UsageKey, UsagePolicy> K_USAGE_POLICIES[] = {
     {{ResourceUsage::DEPTH_STENCIL_ATTACHMENT, ResourceIOType::WRITE},
      {VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
       VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL}},
+    // #433: a depth/stencil attachment read and written in one node - a depth test reading the stored
+    // value alongside a stencil write, or a preserve-then-write - declares READ_WRITE, the same
+    // direction the colour row above covers. Both fragment-test stages and both access bits; the layout
+    // is the one the WRITE row already targets.
+    {{ResourceUsage::DEPTH_STENCIL_ATTACHMENT, ResourceIOType::READ_WRITE},
+     {VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+      VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+      VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL}},
     {{ResourceUsage::INPUT_ATTACHMENT, ResourceIOType::READ},
      {VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT,
       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}},
