@@ -18,6 +18,26 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **Depth bounds, sample masks and `VK_EXT_sample_locations` sample positions in `PSODesc` (#405, M13c).**
+  `PSODesc::depthStencilState` gains `depthBoundsTestEnable`, `depthBoundsMinValue` and
+  `depthBoundsMaxValue`; `PSODesc::multisampleState` gains `sampleMask` (owned words, null `pSampleMask`
+  when empty) and `sampleLocations` (`SampleLocationsState`: enable, per-pixel count, grid and one
+  `SampleLocation` per location). `BuildPSODescVulkanState` validates the declaration by name:
+  `depthBounds` feature 00598, range 02510, ordering 10913; sample-locations count bit 01526, entry count
+  01527, grid divisibility 07610/07611 against the device's per-sample-count maximum, and per-pixel count
+  equality 07612; `PSODescVulkanState` owns the mask words and `VkSampleLocationsInfoEXT` storage, and
+  `CreatePipelineFromPSODesc` chains the sample-locations state. `PipelineStateBuilder` gains
+  `MultisampleStateCIBuilder::SetSampleMask` and `DepthStencilCIBuilder::setDepthBounds`. `VkRenderDevice`
+  enables and records `depthBounds`, treats `VK_EXT_sample_locations` as a properties-only extension
+  (support, enablement, `VkPhysicalDeviceSampleLocationsPropertiesEXT` and the per-count maximum grid via
+  `vkGetPhysicalDeviceMultisamplePropertiesEXT`) and exposes `IsDepthBoundsEnabled()`,
+  `IsSampleLocationsSupported()`/`IsSampleLocationsEnabled()`, `GetSampleLocationProperties()` and
+  `GetMaxSampleLocationGridSize()`; the device line reports `depthBounds` and sample locations. The graph
+  fills `PSODescFeatureSupport` from the device (sample locations gated on enablement, not support) and
+  keys the sample mask, depth bounds and every sample-location field. Tests: `PSODescTest.cpp`,
+  `PipelineStateBuilderTest.cpp`, `RenderGraphMSAADescTests.cpp` and `DeviceFeatureTierTests.cpp`.
+  Not covered on this host: RADV hardware rows (llvmpipe only); alphaToOne and dynamic sample-locations
+  state remain follow-ups.
 - **GPU trace analysis, summaries and a duration lane view (#197, M2 analysis half).** `RenderGraphTrace.h`
   gains `Analyse(trace)`, `Summarise(traces)` and `Diff(before, after)`: per-lane occupancy and bubbles with
   the dependency edge that blocks each one (a producer ending strictly inside the gap; comparability is per

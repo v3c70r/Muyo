@@ -23,7 +23,7 @@ Coverage is enforced: `docs/check_api_coverage.py` fails the build when a public
 | [`RenderGraphResourceHandle.h`](#rendergraphresourcehandle8h) | The string-named handle every resource is referred to by, and the hashing behind it (`ResourceHandle`) (RenderGraph). |
 | [`RenderGraphResources.h`](#rendergraphresources8h) | The allocator interface the graph owns and the device implements: graph buffers, images, acceleration structures and aliasing memory blocks (RenderGraph). |
 | [`RenderGraphShader.h`](#rendergraphshader8h) | The keys that identify a loaded shader - by name, and by name and SPIR-V content - and the shader asset a cache holds (`ShaderKey`, `ShaderAssetKey`, `ShaderAsset`) (RenderGraph). |
-| [`RenderGraphTrace.h`](#rendergraphtrace8h) | The record of one execution a trace sink receives, and the text forms it is rendered to: JSON, Mermaid and Graphviz (RenderGraph). |
+| [`RenderGraphTrace.h`](#rendergraphtrace8h) | The record of one execution a trace sink receives, the analysis it supports (Summarise, Diff, Analyse), and the text forms it is rendered to: JSON, Mermaid and Graphviz (RenderGraph). |
 | [`ShaderCache.h`](#shadercache8h) | A device-scoped cache of loaded shaders: `VkShaderModule`, SPIR-V words and reflection, keyed by name and content hash (RenderGraph). |
 | [`ShaderSourceProvider.h`](#shadersourceprovider8h) | Where a node's shaders come from: the `IShaderSourceProvider` interface and its file-based default (RenderGraph). |
 | [`TransientMemoryPlan.h`](#transientmemoryplan8h) | What a build decided about transient memory: the blocks, the slots bound into them and the two byte totals (RenderGraph). |
@@ -460,22 +460,6 @@ The owning device is a parameter rather than a lookup: a caller can own a device
 | `name` | Label text; consumed by the call. |
 | `color` | Unused; the label is colourless. |
 
-<a id="namespacemuyo1ac49e4c7b50106d9340e358bc82faa5f5"></a>
-### `LaneLayout Muyo::BuildLaneLayout(const RenderGraph::RenderGraphTrace &trace, const LaneViewport &viewport)`
-
-Lay one execution out as lanes.
-
-**This is a sequence view, not a time view.** A block's width follows its node count, so the picture answers "what ran, in what order, on which queue, and what was handed to what" - which is what validates a plan by eye. Durations are phase 2 (#56): when they exist, only the width formula changes here and the widget keeps its shape.
-
-Device-free and pure, so the geometry is asserted without a window, an ImGui context or a GPU. That split is the point: the panel's *drawing* cannot be tested in this repository, and its *layout* can.
-
-| Parameter | Description |
-| --- | --- |
-| `trace` | Execution to lay out. |
-| `viewport` | Space available, zoom and per-lane metrics. |
-
-**Returns** — Blocks, arrows and lane order, in view units.
-
 <a id="namespacemuyo11rendergraph1ad2133d99ae57cf1bda7f5e80f60a05c9"></a>
 ### `VkImageCreateInfo Muyo::RenderGraph::MakeImageCreateInfo(VkPhysicalDevice physicalDevice, const ImageResourceDesc &desc)`
 
@@ -527,6 +511,22 @@ Resolves a queue type to the queue index inside its family.
 | `families` | Queue family indices for this device. |
 
 **Returns** — The queue index. Graphics, compute and ray tracing use queue 0 (the compute family's first queue); COPY uses `families.transferQueueIndex`, which is 1 when the transfer queue is the second queue of a family that also hosts the compute queue.
+
+<a id="namespacemuyo1ac49e4c7b50106d9340e358bc82faa5f5"></a>
+### `LaneLayout Muyo::BuildLaneLayout(const RenderGraph::RenderGraphTrace &trace, const LaneViewport &viewport)`
+
+Lay one execution out as lanes.
+
+The default is a **sequence view**: a block's width follows its node count, so the picture answers "what ran, in what order, on which queue, and what was handed to what" - which is what validates a plan by eye. When the trace carries measured, comparable timestamps (`scope.timestamps.bKnown` and `bSharedDomain`) the view becomes a **duration view** instead (#197): a measured block sits at its measured begin and spans its measured duration, and unmeasured blocks and host nodes trail the measured span at `minSegmentWidth`. The widget keeps its shape either way - only the x and width formula changes here.
+
+Device-free and pure, so the geometry is asserted without a window, an ImGui context or a GPU. That split is the point: the panel's *drawing* cannot be tested in this repository, and its *layout* can.
+
+| Parameter | Description |
+| --- | --- |
+| `trace` | Execution to lay out. |
+| `viewport` | Space available, zoom and per-lane metrics. |
+
+**Returns** — Blocks, arrows and lane order, in view units.
 
 <a id="namespacemuyo1afc9dd11f9b133c38784f8b764cfc1710"></a>
 ### `ICaptureTool & Muyo::GetCaptureTool()`
@@ -1027,7 +1027,7 @@ A graph-owned vocabulary rather than VMA's memory-usage enum, so the graph's pub
 
 `Unknown` is the default when a declaration states no usage. The graph's host-visible promise is the two-value set `CpuToGpu` and `CpuOnly`: a `ResourceIOType::HOST_WRITE` on a declared buffer with any other value is rejected when the node is added (throwing `std::runtime_error`), and a transient buffer with no `TRANSFER_DST` usage bit throws from `SetData()` unless its usage is one of those two. No other value carries that promise regardless of what an allocator maps it to: the VMA-backed allocator maps `GpuToCpu` to a mode that guarantees `HOST_VISIBLE` memory and `CpuCopy` to one that does not prefer device-local memory, yet the graph still does not treat either as host-visible.
 
-Failure modes belong to the allocator implementation. The VMA-backed allocator aborts via [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511) when an allocation fails; `GpuLazilyAllocated` needs a lazily allocated memory type to exist on the device, and VMA's `Auto*` modes are accepted only where the allocator has the resource's create info - a transient buffer reaches `AllocateAliasingBlock` and aborts inside VMA instead of failing as a named declaration error (#381).
+Failure modes belong to the allocator implementation. The VMA-backed allocator aborts via [VK_ASSERT](#namespacemuyo1a53ed75132ed4c6d4a266dde23dcf3511) when an allocation fails; `GpuLazilyAllocated` needs a lazily allocated memory type to exist on the device, and VMA's `Auto*` modes are accepted only where the allocator has the resource's create info: the graph-owned aliasing path (`AllocateAliasingBlock`) does not have one, so `AddResource` rejects an `Auto*` usage on a transient buffer by name (#381) while `CreateBuffer`, `CreateImage` and `AllocateBuffer` still pass `Auto*` through to VMA.
 
 <a id="namespacemuyo11rendergraph1a9c23d8219d60d48d80dbc030b07bb81c"></a>
 ### `constexpr VkCompareOp Muyo::RenderGraph::ToVkCompareOp(CompareOp compareOp)`
@@ -1080,6 +1080,108 @@ Maps a `VkStencilOp` value stored in [StencilOpState](#structmuyo11rendergraph11
 
 - `std::invalid_argument` — when `stencilOp` is not one of the `VkStencilOp` enumerators.
 
+<a id="namespacemuyo11rendergraph1ad2f11e588ad2398e9dedf5084f7d1ef9"></a>
+### `using RenderGraphNodeCallback = std::function<void(RenderGraphNodeContext &)>`
+
+Callback a node provides to record its GPU or host work.
+
+<a id="namespacemuyo11rendergraph1ab903d14465aa006956b1b7a74ff83b0e"></a>
+### `void Muyo::RenderGraph::ValidateImageSubresourceRange(const ResourceHandle &nodeName, const ResourceHandle &handle, const ImageSubresourceRange &range, uint32_t mipLevels, uint32_t arrayLayers)`
+
+Validate a declared image subresource range against the image's mip-level and array-layer counts.
+
+Free and device-free, like [ValidateBufferRange](#namespacemuyo11rendergraph1aa38fa5fab34d4e5ee6b2af2bd5d192ed), so the bounds rule is testable on any machine. Called from `AddNode()` at the declaration, and again at `Build()` and `Execute()` against the counts the resource, or a re-pointed import, currently reports.
+
+| Parameter | Description |
+| --- | --- |
+| `nodeName` | Node that declared the range; named in the message. |
+| `handle` | Image handle; named in the message. |
+| `range` | The declared range. |
+| `mipLevels` | Mip level count the image was created with; at least 1. |
+| `arrayLayers` | Array layer count the image was created with; at least 1. |
+
+**Throws**
+
+- `std::runtime_error` — if the range covers no mip levels or array layers, or extends past the image's mip-level or array-layer count.
+
+<a id="namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea"></a>
+### `constexpr uint32_t MAX_COLOR_ATTACHMENTS`
+
+Maximum number of color attachments a node can declare.
+
+<a id="namespacemuyo11rendergraph1ac22afcb9ea526693d531ac61db6e6811"></a>
+### `enum class BlendFactor`
+
+Blend factor for color/alpha blending.
+
+<a id="namespacemuyo11rendergraph1a65dd6f3610cc1e7f488bf85ad7c6481a"></a>
+### `enum class ResolveMode`
+
+How a graphics node's multisample resolve combines the samples of its source attachment.
+
+The graph maps this to `VkResolveModeFlagBits`. A colour source accepts only `AVERAGE` (non-integer colour formats) or `SAMPLE_ZERO` (integer colour formats); a depth/stencil source accepts any mode the device reports in `VkPhysicalDeviceDepthStencilResolveProperties::supportedDepthResolveModes` or `supportedStencilResolveModes`. `MIN` and `MAX` are depth/stencil modes and are rejected for colour by name.
+
+<a id="namespacemuyo11rendergraph1a2cfc87ec83762d8cf6118e8c12ac5375"></a>
+### `constexpr const char * Muyo::RenderGraph::NameOf(ResolveMode mode)`
+
+Names a resolve mode, for diagnostics.
+
+| Parameter | Description |
+| --- | --- |
+| `mode` | The resolve mode to name. |
+
+**Returns** — The name used in diagnostics.
+
+<a id="namespacemuyo11rendergraph1a27096613f1b397d55be9442032811e4f"></a>
+### `constexpr VkBlendFactor Muyo::RenderGraph::ToVkBlendFactor(BlendFactor blendFactor)`
+
+Maps [BlendFactor](#namespacemuyo11rendergraph1ac22afcb9ea526693d531ac61db6e6811) to the Vulkan enum.
+
+| Parameter | Description |
+| --- | --- |
+| `blendFactor` | The graph's blend factor value to convert. |
+
+**Returns** — The `VkBlendFactor` it maps to.
+
+**Throws**
+
+- `std::invalid_argument` — when `blendFactor` is not one of its enumerators.
+
+<a id="namespacemuyo11rendergraph1abb9da71a2f365cc44f5409c91ad9dc95"></a>
+### `constexpr VkResolveModeFlagBits Muyo::RenderGraph::ToVkResolveMode(ResolveMode mode)`
+
+Maps a [ResolveMode](#namespacemuyo11rendergraph1a65dd6f3610cc1e7f488bf85ad7c6481a) to the Vulkan resolve-mode bit it names.
+
+| Parameter | Description |
+| --- | --- |
+| `mode` | The graph's resolve mode. |
+
+**Returns** — The `VkResolveModeFlagBits` for that mode.
+
+**Throws**
+
+- `std::invalid_argument` — when `mode` is not one of the enumerators.
+
+<a id="namespacemuyo11rendergraph1a4ba5a1de8d808eaca6a66aa2b261eac1"></a>
+### `enum class BlendOp`
+
+Blend operation.
+
+<a id="namespacemuyo11rendergraph1aa7b12f28038f5d58efbce5c667eb8887"></a>
+### `constexpr VkBlendOp Muyo::RenderGraph::ToVkBlendOp(BlendOp blendOp)`
+
+Maps [BlendOp](#namespacemuyo11rendergraph1a4ba5a1de8d808eaca6a66aa2b261eac1) to the Vulkan enum.
+
+| Parameter | Description |
+| --- | --- |
+| `blendOp` | The graph's blend operation value to convert. |
+
+**Returns** — The `VkBlendOp` it maps to.
+
+**Throws**
+
+- `std::invalid_argument` — when `blendOp` is not one of its enumerators.
+
 <a id="namespacemuyo11rendergraph1a78155a74e34b88f19ccf49b76fbed7d6"></a>
 ### `RenderGraphTrace Muyo::RenderGraph::TracePlan(const RenderGraphExecutionPlan &plan, std::span<const TraceNodeView> nodes, const TraceScope &scope)`
 
@@ -1106,6 +1208,11 @@ Names an edge kind for a serialised trace.
 
 **Returns** — The name used in serialised traces, e.g. `transfer`.
 
+<a id="namespacemuyo11rendergraph1afb6ba8c570521166ac3f18d0f218de3e"></a>
+### `enum class LogicOp`
+
+Logic operation applied to a colour attachment when [BlendState::logicOpEnable](#structmuyo11rendergraph11blendstate1a257302e3ed6575858d89cbda2f614c1e) is true.
+
 <a id="namespacemuyo11rendergraph1ac8e47abde1fbdca245454d37f4f7b34a"></a>
 ### `const char * Muyo::RenderGraph::NameOf(TraceBarrierKind kind)`
 
@@ -1127,6 +1234,13 @@ Names an image layout for a serialised trace.
 | `layout` | Image layout to name. |
 
 **Returns** — The layout's short name (e.g. `shader_read`), or `unknown` for a value this version does not know.
+
+<a id="namespacemuyo11rendergraph1ac23bc9dc39efb4a992179a2b56ef6f38"></a>
+### `enum class GraphBufferPool`
+
+Which allocation pool a buffer belongs to.
+
+A graph-owned enum rather than the device allocator's [PoolType](#namespacemuyo1aeb833fe9301b153d621a23c3929a3238), so the graph can ask for the shader-binding-table alignment without including a device header. VMA's SBT pool exists because a shader binding table's device address must meet `shaderGroupBaseAlignment`; the caller states the intent and the implementation maps it.
 
 <a id="namespacemuyo11rendergraph1a51102c645b0d2f30c22ba01dd3ac192a"></a>
 ### `const char * Muyo::RenderGraph::NameOf(TraceWaitReason reason)`
@@ -1150,29 +1264,20 @@ Names a queue type for a serialised trace.
 
 **Returns** — The name used in serialised traces, e.g. `compute`.
 
-<a id="namespacemuyo11rendergraph1ad2f11e588ad2398e9dedf5084f7d1ef9"></a>
-### `using RenderGraphNodeCallback = std::function<void(RenderGraphNodeContext &)>`
+<a id="namespacemuyo11rendergraph1a440a76156438b6a5aa6474abaadcde77"></a>
+### `constexpr VkLogicOp Muyo::RenderGraph::ToVkLogicOp(LogicOp logicOp)`
 
-Callback a node provides to record its GPU or host work.
-
-<a id="namespacemuyo11rendergraph1ab903d14465aa006956b1b7a74ff83b0e"></a>
-### `void Muyo::RenderGraph::ValidateImageSubresourceRange(const ResourceHandle &nodeName, const ResourceHandle &handle, const ImageSubresourceRange &range, uint32_t mipLevels, uint32_t arrayLayers)`
-
-Validate a declared image subresource range against the image's mip-level and array-layer counts.
-
-Free and device-free, like [ValidateBufferRange](#namespacemuyo11rendergraph1aa38fa5fab34d4e5ee6b2af2bd5d192ed), so the bounds rule is testable on any machine. Called from `AddNode()` at the declaration, and again at `Build()` and `Execute()` against the counts the resource, or a re-pointed import, currently reports.
+Maps [LogicOp](#namespacemuyo11rendergraph1afb6ba8c570521166ac3f18d0f218de3e) to the Vulkan enum.
 
 | Parameter | Description |
 | --- | --- |
-| `nodeName` | Node that declared the range; named in the message. |
-| `handle` | Image handle; named in the message. |
-| `range` | The declared range. |
-| `mipLevels` | Mip level count the image was created with; at least 1. |
-| `arrayLayers` | Array layer count the image was created with; at least 1. |
+| `logicOp` | The graph's logic operation value to convert. |
+
+**Returns** — The `VkLogicOp` it maps to.
 
 **Throws**
 
-- `std::runtime_error` — if the range covers no mip levels or array layers, or extends past the image's mip-level or array-layer count.
+- `std::invalid_argument` — when `logicOp` is not one of its enumerators.
 
 <a id="namespacemuyo11rendergraph1a92b0830e8b579fb48a58e98e6eb044f2"></a>
 ### `std::string Muyo::RenderGraph::NameOfPipelineStages(VkPipelineStageFlags2 stages)`
@@ -1187,11 +1292,6 @@ An unrecognised bit renders as `0x…` rather than disappearing, so a new stage 
 
 **Returns** — A name such as `COLOR_ATTACHMENT_OUTPUT` or `EARLY_FRAGMENT\|LATE_FRAGMENT`.
 
-<a id="namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea"></a>
-### `constexpr uint32_t MAX_COLOR_ATTACHMENTS`
-
-Maximum number of color attachments a node can declare.
-
 <a id="namespacemuyo11rendergraph1aacc19cd32b7d579aeed06873ed6e9a43"></a>
 ### `std::string Muyo::RenderGraph::NameOfAccesses(VkAccessFlags2 accesses)`
 
@@ -1202,11 +1302,6 @@ Render an access mask as names, joined by `\|`, with `NONE` for an empty mask.
 | `accesses` | Access mask to render. |
 
 **Returns** — A name such as `SHADER_READ`, with unrecognised bits rendered as `0x…`.
-
-<a id="namespacemuyo11rendergraph1ac22afcb9ea526693d531ac61db6e6811"></a>
-### `enum class BlendFactor`
-
-Blend factor for color/alpha blending.
 
 <a id="namespacemuyo11rendergraph1ac34ff501eb91418bd91941054f1d1ebd"></a>
 ### `std::span<const TraceField> Muyo::RenderGraph::TraceFields()`
@@ -1228,13 +1323,6 @@ NDJSON rather than an array so a capture file stays streamable and `tail -1` is 
 
 **Returns** — The object, without a trailing newline.
 
-<a id="namespacemuyo11rendergraph1a65dd6f3610cc1e7f488bf85ad7c6481a"></a>
-### `enum class ResolveMode`
-
-How a graphics node's multisample resolve combines the samples of its source attachment.
-
-The graph maps this to `VkResolveModeFlagBits`. A colour source accepts only `AVERAGE` (non-integer colour formats) or `SAMPLE_ZERO` (integer colour formats); a depth/stencil source accepts any mode the device reports in `VkPhysicalDeviceDepthStencilResolveProperties::supportedDepthResolveModes` or `supportedStencilResolveModes`. `MIN` and `MAX` are depth/stencil modes and are rejected for colour by name.
-
 <a id="namespacemuyo11rendergraph1af2525d8bcd2aa4b0e4eab5eed6e67228"></a>
 ### `std::string Muyo::RenderGraph::ToText(const RenderGraphTrace &trace)`
 
@@ -1247,37 +1335,6 @@ This is what a person reads in a log and what the debug panel's text tab shows, 
 | `trace` | Trace to render. |
 
 **Returns** — A multi-line block.
-
-<a id="namespacemuyo11rendergraph1a27096613f1b397d55be9442032811e4f"></a>
-### `constexpr VkBlendFactor Muyo::RenderGraph::ToVkBlendFactor(BlendFactor blendFactor)`
-
-Maps [BlendFactor](#namespacemuyo11rendergraph1ac22afcb9ea526693d531ac61db6e6811) to the Vulkan enum.
-
-| Parameter | Description |
-| --- | --- |
-| `blendFactor` | The graph's blend factor value to convert. |
-
-**Returns** — The `VkBlendFactor` it maps to.
-
-**Throws**
-
-- `std::invalid_argument` — when `blendFactor` is not one of its enumerators.
-
-<a id="namespacemuyo11rendergraph1a2cfc87ec83762d8cf6118e8c12ac5375"></a>
-### `constexpr const char * Muyo::RenderGraph::NameOf(ResolveMode mode)`
-
-Names a resolve mode, for diagnostics.
-
-| Parameter | Description |
-| --- | --- |
-| `mode` | The resolve mode to name. |
-
-**Returns** — The name used in diagnostics.
-
-<a id="namespacemuyo11rendergraph1a4ba5a1de8d808eaca6a66aa2b261eac1"></a>
-### `enum class BlendOp`
-
-Blend operation.
 
 <a id="namespacemuyo11rendergraph1ab87949e827a652da14f353f2de458c71"></a>
 ### `TraceGraph Muyo::RenderGraph::ToGraph(const RenderGraphTrace &trace)`
@@ -1301,21 +1358,6 @@ Render a graph as Graphviz DOT, which `dot -Tsvg` turns into an image with no br
 
 **Returns** — A DOT document.
 
-<a id="namespacemuyo11rendergraph1abb9da71a2f365cc44f5409c91ad9dc95"></a>
-### `constexpr VkResolveModeFlagBits Muyo::RenderGraph::ToVkResolveMode(ResolveMode mode)`
-
-Maps a [ResolveMode](#namespacemuyo11rendergraph1a65dd6f3610cc1e7f488bf85ad7c6481a) to the Vulkan resolve-mode bit it names.
-
-| Parameter | Description |
-| --- | --- |
-| `mode` | The graph's resolve mode. |
-
-**Returns** — The `VkResolveModeFlagBits` for that mode.
-
-**Throws**
-
-- `std::invalid_argument` — when `mode` is not one of the enumerators.
-
 <a id="namespacemuyo11rendergraph1a3bb414be09a8814057d13e19ccd80d5f"></a>
 ### `std::string Muyo::RenderGraph::ToMermaid(const TraceGraph &graph)`
 
@@ -1327,47 +1369,43 @@ Render a graph as a Mermaid flowchart, which GitHub renders inline in issues, pu
 
 **Returns** — A Mermaid document.
 
-<a id="namespacemuyo11rendergraph1aa7b12f28038f5d58efbce5c667eb8887"></a>
-### `constexpr VkBlendOp Muyo::RenderGraph::ToVkBlendOp(BlendOp blendOp)`
+<a id="namespacemuyo11rendergraph1a84cea158657f1a09e81a1ac6a86c183b"></a>
+### `TraceSummary Muyo::RenderGraph::Summarise(std::span<const RenderGraphTrace> traces)`
 
-Maps [BlendOp](#namespacemuyo11rendergraph1a4ba5a1de8d808eaca6a66aa2b261eac1) to the Vulkan enum.
+Aggregate node GPU time and execution spans across a set of traces.
 
-| Parameter | Description |
-| --- | --- |
-| `blendOp` | The graph's blend operation value to convert. |
-
-**Returns** — The `VkBlendOp` it maps to.
-
-**Throws**
-
-- `std::invalid_argument` — when `blendOp` is not one of its enumerators.
-
-<a id="namespacemuyo11rendergraph1afb6ba8c570521166ac3f18d0f218de3e"></a>
-### `enum class LogicOp`
-
-Logic operation applied to a colour attachment when [BlendState::logicOpEnable](#structmuyo11rendergraph11blendstate1a257302e3ed6575858d89cbda2f614c1e) is true.
-
-<a id="namespacemuyo11rendergraph1ac23bc9dc39efb4a992179a2b56ef6f38"></a>
-### `enum class GraphBufferPool`
-
-Which allocation pool a buffer belongs to.
-
-A graph-owned enum rather than the device allocator's [PoolType](#namespacemuyo1aeb833fe9301b153d621a23c3929a3238), so the graph can ask for the shader-binding-table alignment without including a device header. VMA's SBT pool exists because a shader binding table's device address must meet `shaderGroupBaseAlignment`; the caller states the intent and the implementation maps it.
-
-<a id="namespacemuyo11rendergraph1a440a76156438b6a5aa6474abaadcde77"></a>
-### `constexpr VkLogicOp Muyo::RenderGraph::ToVkLogicOp(LogicOp logicOp)`
-
-Maps [LogicOp](#namespacemuyo11rendergraph1afb6ba8c570521166ac3f18d0f218de3e) to the Vulkan enum.
+Node durations are each node's own [TraceNode::gpu](#structmuyo11rendergraph11tracenode1a48670a53a6e4854397020298a6d3b1f4) interval per trace, reduced to p50/p95 with the nearest-rank rule. Totals are per-trace execution spans - earliest valid begin to latest valid end - and are valid only when every trace reports a shared clock domain and has at least one measured segment.
 
 | Parameter | Description |
 | --- | --- |
-| `logicOp` | The graph's logic operation value to convert. |
+| `traces` | Traces to aggregate; an empty set produces empty node summaries and no valid totals. |
 
-**Returns** — The `VkLogicOp` it maps to.
+**Returns** — Per-node summaries, the topology-match flag and the execution-span statistics.
 
-**Throws**
+<a id="namespacemuyo11rendergraph1ae4e76dcf78721492b2ec804a7762a705"></a>
+### `TraceDiff Muyo::RenderGraph::Diff(const TraceSummary &before, const TraceSummary &after)`
 
-- `std::invalid_argument` — when `logicOp` is not one of its enumerators.
+Difference between two summaries, per node and in total.
+
+| Parameter | Description |
+| --- | --- |
+| `before` | Summary of the earlier run. |
+| `after` | Summary of the later run. |
+
+**Returns** — Per-node deltas over the union of both node sets, and the signed execution-span delta.
+
+<a id="namespacemuyo11rendergraph1af029c43eeae41df187ef7fd6ecc00d0b"></a>
+### `TraceAnalysis Muyo::RenderGraph::Analyse(const RenderGraphTrace &trace)`
+
+Derive occupancy, bubbles and the critical path from one trace's timings.
+
+Only measured intervals count; invalid intervals are reported as unavailable rather than as zero. Bubble attribution is per edge: same-family producers are always comparable, cross-family ones only with a shared domain. The critical path needs comparable clocks, a fully measured trace and edges in execution order, and is marked unavailable otherwise.
+
+| Parameter | Description |
+| --- | --- |
+| `trace` | Execution whose timings to analyse. |
+
+**Returns** — Lane occupancy, bubbles and the critical path.
 
 <a id="namespacemuyo11rendergraph1afc18a2c24ebbfdced6587ac6a533fc3c"></a>
 ### `constexpr VkSampleCountFlagBits Muyo::RenderGraph::ToVkSampleCount(uint8_t sampleCount)`
@@ -1444,24 +1482,6 @@ Reports whether a Vulkan dynamic-state list contains `state`.
 
 **Returns** — True when `states` contains `state`.
 
-<a id="namespacemuyo11rendergraph1abc8869cee7235d63c3a1c6bbb5d19433"></a>
-### `void Muyo::RenderGraph::ValidateGraphicsShaderStages(std::span<const VkShaderStageFlagBits> shaderStages, std::string_view nodeName={})`
-
-Validate a graphics pipeline's shader stage layout.
-
-A graphics pipeline uses one of three stage sets: vertex + fragment, mesh + fragment, or task + mesh + fragment. The render graph derives a node's layout from its shaders' reflection; this function is the single definition of a valid layout, and [BuildPSODescVulkanState](#namespacemuyo11rendergraph1af7ba6f3a5097bfc904a77ab3f0278734) and [CreatePipelineFromPSODesc](#namespacemuyo11rendergraph1abc138702fbc13f82106c9e37e75891dd) call it too, so a direct caller gets the same named rejection.
-
-Stage order is not significant: the validator checks the set of stages.
-
-| Parameter | Description |
-| --- | --- |
-| `shaderStages` | Stages of the pipeline's shader modules, one per module. |
-| `nodeName` | Name prefixed to the error message; empty when there is no node. |
-
-**Throws**
-
-- `std::runtime_error` — if `shaderStages` is empty, contains a stage more than once, mixes vertex with mesh or task stages, omits a fragment stage, declares a task stage without a mesh stage, or names a stage a graphics pipeline cannot use; the message names the rejected stage and, when given, the node.
-
 <a id="namespacemuyo1a8645ad062527c1de7560040baff898f0"></a>
 ### `VkShaderModule Muyo::CreateShaderModule(VkDevice device, const std::vector<char> &code)`
 
@@ -1497,6 +1517,24 @@ Opens the file in binary mode and returns its whole content as `char`s. The size
 
 See also: [ReadSpirvFile](#namespacemuyo1a98615242afb7dc1685e77028f6144dc4)
 
+<a id="namespacemuyo11rendergraph1abc8869cee7235d63c3a1c6bbb5d19433"></a>
+### `void Muyo::RenderGraph::ValidateGraphicsShaderStages(std::span<const VkShaderStageFlagBits> shaderStages, std::string_view nodeName={})`
+
+Validate a graphics pipeline's shader stage layout.
+
+A graphics pipeline uses one of three stage sets: vertex + fragment, mesh + fragment, or task + mesh + fragment. The render graph derives a node's layout from its shaders' reflection; this function is the single definition of a valid layout, and [BuildPSODescVulkanState](#namespacemuyo11rendergraph1af7ba6f3a5097bfc904a77ab3f0278734) and [CreatePipelineFromPSODesc](#namespacemuyo11rendergraph1abc138702fbc13f82106c9e37e75891dd) call it too, so a direct caller gets the same named rejection.
+
+Stage order is not significant: the validator checks the set of stages.
+
+| Parameter | Description |
+| --- | --- |
+| `shaderStages` | Stages of the pipeline's shader modules, one per module. |
+| `nodeName` | Name prefixed to the error message; empty when there is no node. |
+
+**Throws**
+
+- `std::runtime_error` — if `shaderStages` is empty, contains a stage more than once, mixes vertex with mesh or task stages, omits a fragment stage, declares a task stage without a mesh stage, or names a stage a graphics pipeline cannot use; the message names the rejected stage and, when given, the node.
+
 <a id="namespacemuyo11rendergraph1a5e0867d886e3a199f28b6f7a0de78f10"></a>
 ### `bool Muyo::RenderGraph::IsMeshPipeline(std::span<const VkShaderStageFlagBits> shaderStages)`
 
@@ -1530,7 +1568,7 @@ A table indexed by the enum, for the reason [ToVkIndexed](#namespacemuyo11render
 
 Fill `state` with the Vulkan pipeline state that `psoDesc` describes, without creating a pipeline.
 
-The conversion validates the descriptor's caller-supplied values and its optional feature prerequisites before any Vulkan call: the blend attachment count is bounded, declarations needing `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend`, `depthBiasClamp` or `vertexInputDynamicState` are checked against `featureSupport`, and the sample count, `minSampleShading`, stencil operations and enum fields are validated. A declaration whose used attachment entries differ must set `independentBlendEnable`; when it is false the entries must be identical (`VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605`). `alphaToCoverageEnable` is core Vulkan state with no feature bit, so it is converted unconditionally. The graph calls this with the node's name, the device's enabled features and the node's derived stage layout; callers outside a graph can leave `nodeName` empty and pass the capabilities of their device.
+The conversion validates the descriptor's caller-supplied values and its optional feature prerequisites before any Vulkan call: the blend attachment count is bounded, declarations needing `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `depthBounds`, `independentBlend`, `logicOp`, `dualSrcBlend`, `depthBiasClamp`, `vertexInputDynamicState` or `VK_EXT_sample_locations` support are checked against `featureSupport`; the sample count, `minSampleShading`, stencil operations and enum fields are validated. Enabled sample locations are checked against the extension's rules (per-pixel count bit and rasterization-sample equality, per-count grid divisibility, entry count and coordinate range). A declaration whose used attachment entries differ must set `independentBlendEnable`; when it is false the entries must be identical (`VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605`). `alphaToCoverageEnable` is core Vulkan state with no feature bit, so it is converted unconditionally. The graph calls this with the node's name, the device's enabled features and the node's derived stage layout; callers outside a graph can leave `nodeName` empty and pass the capabilities of their device.
 
 Vertex input follows [PSODesc::vertexInputMode](#structmuyo11rendergraph11psodesc1af4ddbb2df7a39b2552a2d8d22b281071). `BUILTIN` resolves `vertexType` through [ToVertexLayout](#namespacemuyo11rendergraph1a2b3aac2a2880ae2b4565c3528b38a429), `CUSTOM` uses [PSODesc::vertexInput](#structmuyo11rendergraph11psodesc1a3f63301bedd6f5c8b102279869ded7d6), and `NONE` produces an explicit zero-binding, zero-attribute state. The resolved layout is validated against the binding/attribute rules (distinct locations and bindings, attributes referencing declared bindings, non-zero stride, offset inside the stride, input rate, defined format) and against the `featureSupport` limits (`maxVertexInputBindings`, `maxVertexInputAttributes`, `maxVertexInputBindingStride`, `maxVertexInputAttributeOffset`, defaulting to the Vulkan minimum limits). A `CUSTOM` layout with no bindings or no attributes, a `BUILTIN`/`NONE` declaration that leaves [PSODesc::vertexInput](#structmuyo11rendergraph11psodesc1a3f63301bedd6f5c8b102279869ded7d6) filled, and any custom layout on a mesh pipeline are rejected by name.
 
@@ -1656,6 +1694,9 @@ Depth and stencil state.
 | <a id="structmuyo11rendergraph11depthstencilstate1adfbe696f7f70cc68d61823f11cafe539"></a> `bool depthTestEnable` | Enable depth testing. |
 | <a id="structmuyo11rendergraph11depthstencilstate1a8f2c960c1abd669be661ada0820468e4"></a> `bool depthWriteEnable` | Enable depth writes. |
 | <a id="structmuyo11rendergraph11depthstencilstate1a7e8595db9487d6e576863198148661e0"></a> `CompareOp depthCompare` | Depth comparison operation. |
+| <a id="structmuyo11rendergraph11depthstencilstate1ae02e98e9931159bf018f8c51e6c430d7"></a> `bool depthBoundsTestEnable` | Enable depth bounds testing; requires the Vulkan `depthBounds` feature, which the graph's device enables when the physical device reports it (VUID-VkPipelineDepthStencilStateCreateInfo- depthBoundsTestEnable-00598).<br><br>Only meaningful with the depth test on. |
+| <a id="structmuyo11rendergraph11depthstencilstate1a39383da447f2d789a1b01435151e7625"></a> `float depthBoundsMinValue` | Lower depth bound; finite, in [0, 1] and no greater than [depthBoundsMaxValue](#structmuyo11rendergraph11depthstencilstate1aef7711dcafc440bb6344ee65c7995f20).<br><br>This conversion enforces [0, 1] unconditionally (VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-02510); the spec relaxes the range with `VK_EXT_depth_range_unrestricted`, which M13c does not request. |
+| <a id="structmuyo11rendergraph11depthstencilstate1aef7711dcafc440bb6344ee65c7995f20"></a> `float depthBoundsMaxValue` | Upper depth bound; finite, in [0, 1] (VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-02510) and no smaller than [depthBoundsMinValue](#structmuyo11rendergraph11depthstencilstate1a39383da447f2d789a1b01435151e7625) (VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-10913). |
 | <a id="structmuyo11rendergraph11depthstencilstate1a5e5fda193e0db2ef0d08784f0530b702"></a> `bool stencilEnable` | Enable stencil testing. |
 | <a id="structmuyo11rendergraph11depthstencilstate1a8d134bbd2ef58527ddaf41346b905063"></a> `StencilOpState front` | Front-face stencil state. |
 | <a id="structmuyo11rendergraph11depthstencilstate1a2b90fb9ea1fe722e5c6216dc3306d5a9"></a> `StencilOpState back` | Back-face stencil state. |
@@ -1691,6 +1732,33 @@ Blend state for all color attachments of a node.
 | <a id="structmuyo11rendergraph11blendstate1afa2fa86a3bbe066d95718c2a327b3b21"></a> `LogicOp logicOp` | Logic operation applied to each active colour attachment when [logicOpEnable](#structmuyo11rendergraph11blendstate1a257302e3ed6575858d89cbda2f614c1e) is true (`VUID-VkPipelineColorBlendStateCreateInfo-logicOpEnable-00607`).<br><br>Ignored by Vulkan when [logicOpEnable](#structmuyo11rendergraph11blendstate1a257302e3ed6575858d89cbda2f614c1e) is false; still converted, validated and recorded in the pipeline key. |
 | <a id="structmuyo11rendergraph11blendstate1a255896522bd54affddb2ed6bb2f3de25"></a> `bool dynamicBlendConstants` | Make blend constants dynamic: equivalent to adding `DynamicState::BLEND_CONSTANTS` to [PSODesc::dynamicStates](#structmuyo11rendergraph11psodesc1a2988dcb577d0975b9c80678ee3bd1521).<br><br>The pipeline enables `VK_DYNAMIC_STATE_BLEND_CONSTANTS` and the graph calls `vkCmdSetBlendConstants` at `BeginRendering` with [blendConstants](#structmuyo11rendergraph11blendstate1a2245ec812b206ce168539b2bf44a76eb). A node callback may override them with `vkCmdSetBlendConstants` before its draws. A direct caller of [CreatePipelineFromPSODesc](#namespacemuyo11rendergraph1abc138702fbc13f82106c9e37e75891dd) that makes blend constants dynamic must call `vkCmdSetBlendConstants` itself before drawing. |
 
+<a id="structmuyo11rendergraph11samplelocation"></a>
+### `struct Muyo::RenderGraph::SampleLocation`
+
+One sample's position within a pixel, in the extension's coordinate space.
+
+Mirrors `VkSampleLocationEXT`: two floats. [BuildPSODescVulkanState](#namespacemuyo11rendergraph1af7ba6f3a5097bfc904a77ab3f0278734) requires every entry to be finite and to lie within `PSODescFeatureSupport::sampleLocationCoordinateRange`.
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11samplelocation1a324f6180f1923419e6dfb8b494b531ae"></a> `float x` | Horizontal position; 0.0 is the pixel centre. |
+| <a id="structmuyo11rendergraph11samplelocation1a6e74f3566991005721ffb128cf0c9905"></a> `float y` | Vertical position; 0.0 is the pixel centre. |
+
+<a id="structmuyo11rendergraph11samplelocationsstate"></a>
+### `struct Muyo::RenderGraph::SampleLocationsState`
+
+`VK_EXT_sample_locations` pipeline state: where each sample of a pixel sits.
+
+Enabling it chains `VkPipelineSampleLocationsStateCreateInfoEXT` into the pipeline and requires [PSODescFeatureSupport::sampleLocations](#structmuyo11rendergraph11psodescfeaturesupport1a2dd48e73c2ff8b2a32d9643adc48d37a). [sampleLocationsPerPixel](#structmuyo11rendergraph11samplelocationsstate1ac845527af28bbdb5996fa2fcd7d80b22) must equal [MultisampleState::sampleCount](#structmuyo11rendergraph11multisamplestate1ab2dac4b3e098a1faeca4058368016164) (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07612`), each grid dimension must evenly divide the device's per-sample-count maximum (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07610` for width, `-07611` for height), and [sampleLocations](#structmuyo11rendergraph11samplelocationsstate1a96e03c7888fc1f93c8d24dc65a927eb7) must hold exactly `[sampleLocationsPerPixel](#structmuyo11rendergraph11samplelocationsstate1ac845527af28bbdb5996fa2fcd7d80b22) * [sampleLocationGridWidth](#structmuyo11rendergraph11samplelocationsstate1a1e186debdc56a7e5d8c2894d126368bd) * [sampleLocationGridHeight](#structmuyo11rendergraph11samplelocationsstate1a67872dc222e5a37ca79cae9c1b0a4894)` entries (`VUID-VkSampleLocationsInfoEXT-sampleLocationsCount-01527`).
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11samplelocationsstate1ad0292a0d56dec457a485c32cc1c3dfa7"></a> `bool sampleLocationsEnable` | Chain the state into the pipeline; requires device support. |
+| <a id="structmuyo11rendergraph11samplelocationsstate1ac845527af28bbdb5996fa2fcd7d80b22"></a> `uint8_t sampleLocationsPerPixel` | Samples per pixel for the location grid: one of 1, 2, 4, 8, 16, 32 or 64, and its bit must be set in [PSODescFeatureSupport::sampleLocationSampleCounts](#structmuyo11rendergraph11psodescfeaturesupport1ab5d2f903aeab22e0bb7af061bcc13e0a) (`VUID-VkSampleLocationsInfoEXT-sampleLocationsPerPixel-01526`). |
+| <a id="structmuyo11rendergraph11samplelocationsstate1a1e186debdc56a7e5d8c2894d126368bd"></a> `uint32_t sampleLocationGridWidth` | Grid width; at least 1 and at most the device's maximum. |
+| <a id="structmuyo11rendergraph11samplelocationsstate1a67872dc222e5a37ca79cae9c1b0a4894"></a> `uint32_t sampleLocationGridHeight` | Grid height; at least 1 and at most the device's maximum. |
+| <a id="structmuyo11rendergraph11samplelocationsstate1a96e03c7888fc1f93c8d24dc65a927eb7"></a> `std::vector<SampleLocation> sampleLocations` | One position per grid cell times samples per pixel, in row-major order; see [SampleLocation](#structmuyo11rendergraph11samplelocation). |
+
 <a id="structmuyo11rendergraph11multisamplestate"></a>
 ### `struct Muyo::RenderGraph::MultisampleState`
 
@@ -1701,7 +1769,9 @@ Multisample state.
 | <a id="structmuyo11rendergraph11multisamplestate1ab2dac4b3e098a1faeca4058368016164"></a> `uint8_t sampleCount` | Number of samples per pixel; one of 1, 2, 4, 8, 16, 32 or 64.<br><br>For a graphics node with shaders, the graph requires it to equal the sample count of every rendered attachment and rejects a mismatch at `Build()` naming the node, the attachment image(s) and this value; [alphaToCoverageEnable](#structmuyo11rendergraph11multisamplestate1ac286a7027e25ebc9c1f4fcc10a574041) is applied with no optional feature bit. |
 | <a id="structmuyo11rendergraph11multisamplestate1ad13d718b9199f8b46bc978292f4660e7"></a> `bool sampleShadingEnable` | Enable sample shading; requires the device's `sampleRateShading` feature. |
 | <a id="structmuyo11rendergraph11multisamplestate1aa995fa2495eb764f3e0aa4ebaf5ef308"></a> `float minSampleShading` | Minimum fraction of sample shading; finite and in [0, 1]. |
-| <a id="structmuyo11rendergraph11multisamplestate1ac286a7027e25ebc9c1f4fcc10a574041"></a> `bool alphaToCoverageEnable` | Generate coverage from the fragment's alpha.<br><br>The graph applies this to the pipeline's `VkPipelineMultisampleStateCreateInfo::alphaToCoverageEnable` and records it in the pipeline key. Alpha-to-coverage is core Vulkan 1.0 functionality with no `VkPhysicalDeviceFeatures` bit (the feature struct carries `alphaToOne`, not `alphaToCoverage`), so there is nothing to enable, query or reject; the field reaches the pipeline whenever the declaration sets it. Sample masks and sample locations are owned by M13 (#405), not here. |
+| <a id="structmuyo11rendergraph11multisamplestate1ac286a7027e25ebc9c1f4fcc10a574041"></a> `bool alphaToCoverageEnable` | Generate coverage from the fragment's alpha.<br><br>The graph applies this to the pipeline's `VkPipelineMultisampleStateCreateInfo::alphaToCoverageEnable` and records it in the pipeline key. Alpha-to-coverage is core Vulkan 1.0 functionality with no `VkPhysicalDeviceFeatures` bit (the feature struct carries `alphaToOne`, not `alphaToCoverage`), so there is nothing to enable, query or reject; the field reaches the pipeline whenever the declaration sets it. |
+| <a id="structmuyo11rendergraph11multisamplestate1afad226f55e9498863c7b4a50b882077c"></a> `std::vector<uint32_t> sampleMask` | Per-sample coverage mask, one bit per sample in `ceil([sampleCount](#structmuyo11rendergraph11multisamplestate1ab2dac4b3e098a1faeca4058368016164) / 32)` words.<br><br>Empty (the default) passes a null `pSampleMask`, which enables every sample; bits beyond [sampleCount](#structmuyo11rendergraph11multisamplestate1ab2dac4b3e098a1faeca4058368016164) are ignored by Vulkan. A mask holding fewer words than the sample count requires is rejected at [BuildPSODescVulkanState](#namespacemuyo11rendergraph1af7ba6f3a5097bfc904a77ab3f0278734). |
+| <a id="structmuyo11rendergraph11multisamplestate1a1f940a33faccebc3f1d73a4bffa083b5"></a> `SampleLocationsState sampleLocations` | Per-sample positions from `VK_EXT_sample_locations`; see [SampleLocationsState](#structmuyo11rendergraph11samplelocationsstate).<br><br>The default state chains nothing; enabling it requires the device's sample-locations support. |
 
 <a id="structmuyo11rendergraph11psodesc"></a>
 ### `struct Muyo::RenderGraph::PSODesc`
@@ -1738,6 +1808,7 @@ Optional device features a [PSODesc](#structmuyo11rendergraph11psodesc) declarat
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1addf75a1b82e46a671084d3baf7e02249"></a> `bool logicOp` | `VkPhysicalDeviceFeatures::logicOp` is enabled. |
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1add15d146d3c8bdada7ab81fc37d429bd"></a> `bool dualSrcBlend` | `VkPhysicalDeviceFeatures::dualSrcBlend` is enabled. |
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1a807cf3c79c2ad6628bb0d6f96a582097"></a> `bool depthBiasClamp` | `VkPhysicalDeviceFeatures::depthBiasClamp` is enabled. |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1af05552287574917be2b9eac4d7fa3e22"></a> `bool depthBounds` | `VkPhysicalDeviceFeatures::depthBounds` is enabled. |
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1a224acb186808f5c9e9aa249f1af3a8ed"></a> `bool meshShader` | `VK_EXT_mesh_shader`'s [meshShader](#structmuyo11rendergraph11psodescfeaturesupport1a224acb186808f5c9e9aa249f1af3a8ed) feature is enabled on the device. |
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1a13c0074a7261eb0e88f0e44ef2cc0d1b"></a> `bool taskShader` | `VK_EXT_mesh_shader`'s [taskShader](#structmuyo11rendergraph11psodescfeaturesupport1a13c0074a7261eb0e88f0e44ef2cc0d1b) feature is enabled on the device. |
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1adc481d948616baaba879d05b1ea4f150"></a> `bool vertexInputDynamicState` | `VK_EXT_vertex_input_dynamic_state`'s [vertexInputDynamicState](#structmuyo11rendergraph11psodescfeaturesupport1adc481d948616baaba879d05b1ea4f150) feature is enabled on the device; a declaration that lists `DynamicState::VERTEX_INPUT` requires it. |
@@ -1745,6 +1816,12 @@ Optional device features a [PSODesc](#structmuyo11rendergraph11psodesc) declarat
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1a0137d6a09984d731f5780139dcb3bb83"></a> `uint32_t maxVertexInputAttributes` | `VkPhysicalDeviceLimits::maxVertexInputAttributes`; defaults to the Vulkan minimum (16). |
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1a0df18c95fc4f817f1184425a5964b01c"></a> `uint32_t maxVertexInputBindingStride` | `VkPhysicalDeviceLimits::maxVertexInputBindingStride`; defaults to the Vulkan minimum (2048). |
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1acadc249bd2e20657dd987ec6882b088c"></a> `uint32_t maxVertexInputAttributeOffset` | `VkPhysicalDeviceLimits::maxVertexInputAttributeOffset`; defaults to the Vulkan minimum (2047). |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1a2dd48e73c2ff8b2a32d9643adc48d37a"></a> `bool sampleLocations` | The VK_EXT_sample_locations extension is enabled on the device, not merely supported: a declaration that enables [MultisampleState::sampleLocations](#structmuyo11rendergraph11multisamplestate1a1f940a33faccebc3f1d73a4bffa083b5) requires the enablement, since the pipeline cannot chain `VkPipelineSampleLocationsStateCreateInfoEXT` without it. |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1ab25c12fa9f840971da53e518ecf95fa7"></a> `VkSampleLocationEXT sampleLocationCoordinateRangeMin` | `VkPhysicalDeviceSampleLocationsPropertiesEXT::sampleLocationCoordinateRange` lower bound; defaults to the Vulkan minimum (-1, -1). |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1a888f029de743cce4dbc8c5ecf4ccf72c"></a> `VkSampleLocationEXT sampleLocationCoordinateRangeMax` | `VkPhysicalDeviceSampleLocationsPropertiesEXT::sampleLocationCoordinateRange` upper bound; defaults to the Vulkan maximum (1, 1). |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1a7346f8411fe28dfd995d017b136fc0d9"></a> `VkExtent2D maxSampleLocationGridSize` | The [maxSampleLocationGridSize](#structmuyo11rendergraph11psodescfeaturesupport1a7346f8411fe28dfd995d017b136fc0d9) of `VkMultisamplePropertiesEXT` for the sample count being converted, as `vkGetPhysicalDeviceMultisamplePropertiesEXT` reports it; defaults to 16 x 16.<br><br>The graph fills it from the device for the node's `sampleCount`; each grid dimension must evenly divide it (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07610`/`-07611`). |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1a1ad6ac7b1779398fd3f08ed54a153bfd"></a> `uint32_t sampleLocationSubPixelBits` | `VkPhysicalDeviceSampleLocationsPropertiesEXT::sampleLocationSubPixelBits`; defaults to 4. |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1ab5d2f903aeab22e0bb7af061bcc13e0a"></a> `uint32_t sampleLocationSampleCounts` | `VkPhysicalDeviceSampleLocationsPropertiesEXT::sampleLocationSampleCounts`; defaults to every sample count bit (0x7F). |
 
 <a id="structmuyo11rendergraph11psodescvulkanstate"></a>
 ### `struct Muyo::RenderGraph::PSODescVulkanState`
@@ -1769,6 +1846,10 @@ A Vulkan pipeline-state snapshot whose create infos point into its own storage.
 | <a id="structmuyo11rendergraph11psodescvulkanstate1af4626894a269c6b7463c595d9ff56151"></a> `VertexInputLayout vertexInputLayout` | Storage [vertexInput](#structmuyo11rendergraph11psodescvulkanstate1ab08da14ab83bcbf89444563e6ff0bc13) points into (empty for a mesh pipeline). |
 | <a id="structmuyo11rendergraph11psodescvulkanstate1ab243012f41f07ffe6ca2ecd544712562"></a> `std::vector<VkDynamicState> dynamicStates` | Canonical effective dynamic-state list (`VkDynamicState` values in [DynamicState](#namespacemuyo11rendergraph1a855b1de99a16008315e53f8d4c95f396) order) the pipeline enables, including `VIEWPORT`, `SCISSOR` and the M13a dynamic-state flags.<br><br>The graph reads this to decide which states `BeginRendering` sets; [CreatePipelineFromPSODesc](#namespacemuyo11rendergraph1abc138702fbc13f82106c9e37e75891dd) passes it to the pipeline. |
 | <a id="structmuyo11rendergraph11psodescvulkanstate1a2386d2df2bd4418c03f990dd5bb6a1bb"></a> `std::array<VkPipelineColorBlendAttachmentState, MAX_COLOR_ATTACHMENTS> colorBlendAttachments` | Storage `colorBlending.pAttachments` points into. |
+| <a id="structmuyo11rendergraph11psodescvulkanstate1a3f9653ad98bab101cd67f2c204987449"></a> `std::vector<uint32_t> sampleMask` | Storage `multisample.pSampleMask` points into; empty when no mask is declared, and `multisample.pSampleMask` is then null (every sample enabled).<br><br>Owned by this non-copyable state: the vector buffer moves with the object, so a copy would leave `pSampleMask` naming the source's buffer - one more reason the copy and move operations are deleted above. |
+| <a id="structmuyo11rendergraph11psodescvulkanstate1a3be406e27f95580dd2e1d153a81c72f7"></a> `std::vector<VkSampleLocationEXT> sampleLocations` | Storage `sampleLocationsInfo.pSampleLocations` points into; empty when sample locations are not enabled.<br><br>Owned by this non-copyable state, like [sampleMask](#structmuyo11rendergraph11psodescvulkanstate1a3f9653ad98bab101cd67f2c204987449). |
+| <a id="structmuyo11rendergraph11psodescvulkanstate1a62bd8bd5f0e29eaa74d2119d18e9f986"></a> `VkSampleLocationsInfoEXT sampleLocationsInfo` | `VK_EXT_sample_locations` location info; zero-filled (`sType == 0`) when not enabled. |
+| <a id="structmuyo11rendergraph11psodescvulkanstate1a888233130a636e070ef9ac2f4237e0ea"></a> `VkPipelineSampleLocationsStateCreateInfoEXT sampleLocationsState` | Pipeline sample-locations state chained into the pipeline's `pNext`; zero-filled (`sType == 0`) when not enabled.<br><br>[CreatePipelineFromPSODesc](#namespacemuyo11rendergraph1abc138702fbc13f82106c9e37e75891dd) passes it to the builder. |
 
 
 <a id="pipelinecache8h"></a>
@@ -2442,7 +2523,7 @@ One loaded shader: its identity, SPIR-V words, module and reflection.
 <a id="rendergraphtrace8h"></a>
 ## `RenderGraphTrace.h`
 
-The record of one execution a trace sink receives, and the text forms it is rendered to: JSON, Mermaid and Graphviz (RenderGraph).
+The record of one execution a trace sink receives, the analysis it supports (Summarise, Diff, Analyse), and the text forms it is rendered to: JSON, Mermaid and Graphviz (RenderGraph).
 
 <a id="structmuyo11rendergraph11traceinterval"></a>
 ### `struct Muyo::RenderGraph::TraceInterval`
@@ -2607,7 +2688,7 @@ Three layers live in one object:
 
 - **structural**: nodes, segments, transfers, dependency edges and barriers;
 - **temporal**: the GPU intervals on nodes, segments and whole queues, and the timestamp scope. Every interval is `valid == false` in the structural trace; a timing trace delivered after query readback fills them;
-- **derived**: occupancy, bubbles and critical path are computed by consumers from the two above (#197 follow-ups; not part of the trace).
+- **derived**: occupancy, bubbles, critical path and cross-trace statistics are computed by [Analyse](#namespacemuyo11rendergraph1af029c43eeae41df187ef7fd6ecc00d0b), [Summarise](#namespacemuyo11rendergraph1a84cea158657f1a09e81a1ac6a86c183b) and [Diff](#namespacemuyo11rendergraph1ae4e76dcf78721492b2ec804a7762a705) from the two above (#197); they are never stored in the trace itself.
 
 | Member | Description |
 | --- | --- |
@@ -2620,6 +2701,131 @@ Three layers live in one object:
 | <a id="structmuyo11rendergraph11rendergraphtrace1a781fd27053fc92786d47ecd37b11bcca"></a> `std::vector<TraceQueueInterval> queues` | Whole-queue intervals, in first-appearance order. |
 | <a id="structmuyo11rendergraph11rendergraphtrace1a8789157a7c77fe48d62cf38817dee279"></a> `std::vector<TraceSignal> signals` | Timeline values signalled, filled at submit. |
 | <a id="structmuyo11rendergraph11rendergraphtrace1ae410499864d6f377f7faa8ad91c0ebfc"></a> `std::vector<TraceWait> waits` | Waits, filled at submit. |
+
+<a id="structmuyo11rendergraph11tracenodesummary"></a>
+### `struct Muyo::RenderGraph::TraceNodeSummary`
+
+One node's aggregated GPU time across a set of traces.
+
+A node's duration in one trace is its own [TraceNode::gpu](#structmuyo11rendergraph11tracenode1a48670a53a6e4854397020298a6d3b1f4) interval, not the duration of the segment that covers it - a multi-node segment would otherwise charge its whole duration to every node it covers. The percentile uses the nearest-rank rule: sort the durations ascending and take index `ceil(k * n / 100) - 1`, clamped to the list - no interpolation, so p50 of one sample is that sample, p50 of two samples is the first and p95 of two samples is the second.
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11tracenodesummary1a47d860bd465c373e178d4b07f95a19bf"></a> `std::size_t node` | Node index the samples were matched by. |
+| <a id="structmuyo11rendergraph11tracenodesummary1a6eb4e16877096f734ebedb5643f5e663"></a> `std::string name` | Node name from the first trace that names this index. |
+| <a id="structmuyo11rendergraph11tracenodesummary1adb3bc4dfd82bf4422d85fc3a85b4f71c"></a> `std::size_t samples` | Valid per-trace durations collected; zero means nothing was measured. |
+| <a id="structmuyo11rendergraph11tracenodesummary1a0194a992e0215409dde367243e0b8378"></a> `uint64_t p50Ns` | Median duration in nanoseconds; meaningless when [samples](#structmuyo11rendergraph11tracenodesummary1adb3bc4dfd82bf4422d85fc3a85b4f71c) is zero. |
+| <a id="structmuyo11rendergraph11tracenodesummary1a406ad9be647dbf718d9935c5890d4299"></a> `uint64_t p95Ns` | 95th-percentile duration in nanoseconds; meaningless when [samples](#structmuyo11rendergraph11tracenodesummary1adb3bc4dfd82bf4422d85fc3a85b4f71c) is zero. |
+
+<a id="structmuyo11rendergraph11tracesummary"></a>
+### `struct Muyo::RenderGraph::TraceSummary`
+
+What a set of traces says about node GPU time and execution span.
+
+Traces are matched by node index: a trace whose node names disagree with the first trace's, or whose node count differs, is a topology mismatch and is flagged rather than silently merged. The total is the per-trace execution span - the earliest valid begin to the latest valid end of one trace's segments - reduced to p50/p95 over traces, never a sum across lanes or traces: lanes on different clock domains are not comparable, so any trace without [TraceTimestamps::bSharedDomain](#structmuyo11rendergraph11tracetimestamps1a3c0085084d5142b7b779800114c576e9), or with no valid segment, marks the totals unavailable instead of mixing clocks.
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11tracesummary1a66d72daa8d9954842ca717f83a722b1b"></a> `std::vector<TraceNodeSummary> nodes` | Per-node summaries, in node-index order. |
+| <a id="structmuyo11rendergraph11tracesummary1a56b81e16333cf292eebf0f4178504f19"></a> `bool bTopologyMatch` | True when every trace agrees on node count and names. |
+| <a id="structmuyo11rendergraph11tracesummary1a278f6b0610b1b4f1e388d04e91735a7d"></a> `bool bTotalsValid` | True when every trace reported a comparable execution span. |
+| <a id="structmuyo11rendergraph11tracesummary1a8346f0ee963299dc83ba1ad3d53508ae"></a> `std::size_t samples` | Execution spans collected; zero means no trace reported one. |
+| <a id="structmuyo11rendergraph11tracesummary1aa9c35cde2ba2b63a7e12754ef4675af8"></a> `uint64_t minNs` | Shortest execution span, nanoseconds; meaningless when `!bTotalsValid`. |
+| <a id="structmuyo11rendergraph11tracesummary1a8fb796f1cf98d8b6671f057c918f38cf"></a> `uint64_t p50Ns` | Median execution span, nanoseconds; meaningless when `!bTotalsValid`. |
+| <a id="structmuyo11rendergraph11tracesummary1a5cf5409b34be5fa1b230b310d5b7d07c"></a> `uint64_t p95Ns` | 95th-percentile execution span, nanoseconds; meaningless when `!bTotalsValid`. |
+| <a id="structmuyo11rendergraph11tracesummary1ac6d6728239eede7e377df2241658fbfd"></a> `uint64_t maxNs` | Longest execution span, nanoseconds; meaningless when `!bTotalsValid`. |
+
+<a id="structmuyo11rendergraph11tracenodedelta"></a>
+### `struct Muyo::RenderGraph::TraceNodeDelta`
+
+One node's change between two summaries.
+
+A delta is reported only when both summaries measured the node; a node measured on only one side gets a zero delta, which reads as "no change" only when both sides actually measured it.
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11tracenodedelta1a7312809870674f8aa87a0dd4c0b17ae5"></a> `std::size_t node` | Node index. |
+| <a id="structmuyo11rendergraph11tracenodedelta1a577010640f9a443515092b55922abc88"></a> `std::string name` | Node name from whichever side has one. |
+| <a id="structmuyo11rendergraph11tracenodedelta1a63000f6f8140cf1c0dcd0ba74d41c2d5"></a> `int64_t p50DeltaNs` | after minus before, nanoseconds; zero when either side has no samples. |
+| <a id="structmuyo11rendergraph11tracenodedelta1af2eda420ca91dc6d03875d83dac183a1"></a> `int64_t p95DeltaNs` | after minus before, nanoseconds; zero when either side has no samples. |
+
+<a id="structmuyo11rendergraph11tracediff"></a>
+### `struct Muyo::RenderGraph::TraceDiff`
+
+The change between two summaries, per node and in total.
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11tracediff1a316eec6ee7188d031a7a0be09373550d"></a> `std::vector<TraceNodeDelta> nodes` | Per-node deltas over the union of both node sets, in node-index order. |
+| <a id="structmuyo11rendergraph11tracediff1acadf48ee552778c4858d3f09e4cdb51f"></a> `bool bTopologyMatch` | True when neither summary reports a topology mismatch. |
+| <a id="structmuyo11rendergraph11tracediff1aa684f4e72e622472bdb4a72343cf80c5"></a> `bool bTotalsValid` | True when both summaries reported a valid execution span. |
+| <a id="structmuyo11rendergraph11tracediff1a87e0573ca8d5c83014219004506a54a2"></a> `int64_t spanDeltaNs` | after minus before execution span (the p50 of each side), nanoseconds; meaningless when `!bTotalsValid`. |
+
+<a id="structmuyo11rendergraph11tracelaneoccupancy"></a>
+### `struct Muyo::RenderGraph::TraceLaneOccupancy`
+
+One lane's measured occupancy in a trace.
+
+A lane with no valid segment is not reported at all: a zero would read as "measured, instantaneous", which is exactly what the validity flag exists to prevent.
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11tracelaneoccupancy1a4bab26f0a5619f8b7e1887bed72604d4"></a> `QueueType lane` | Lane this occupancy belongs to. |
+| <a id="structmuyo11rendergraph11tracelaneoccupancy1a44d0e6b8011f459e9e4890c02d8d2f49"></a> `uint64_t busyNs` | Sum of valid segment durations on the lane, nanoseconds. |
+| <a id="structmuyo11rendergraph11tracelaneoccupancy1ab5ca8b2dcff06f0ad183455b054f9b5f"></a> `uint64_t spanNs` | Last valid end minus first valid begin on the lane, nanoseconds. |
+
+<a id="structmuyo11rendergraph11tracebubble"></a>
+### `struct Muyo::RenderGraph::TraceBubble`
+
+A gap between two adjacent measured segments of one lane, and what blocks it.
+
+The blocking producer is the next segment's `dependsOn` producer whose measured end falls strictly inside the gap - end after the gap start and at or before its end; a producer ending exactly at the gap start is the previous segment, not a blocker. The latest such end wins. Comparability is per edge, not per trace: a producer in the consumer's own queue family is always comparable, and a cross-family producer only when [TraceTimestamps::bSharedDomain](#structmuyo11rendergraph11tracetimestamps1a3c0085084d5142b7b779800114c576e9) says the clocks agree. A cross-family producer that is not comparable is skipped and flagged by [bCrossFamilySkipped](#structmuyo11rendergraph11tracebubble1acd0dea88d69835538432ab00accc781e): the gap may be blocked by one of those, which this trace cannot prove.
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11tracebubble1ae205888b36f22179d679934d873828aa"></a> `QueueType lane` | Lane the gap is on. |
+| <a id="structmuyo11rendergraph11tracebubble1ace431353b5989b3fdc809267cf6d1f8c"></a> `uint64_t beginNs` | Gap start: the previous segment's end. |
+| <a id="structmuyo11rendergraph11tracebubble1a02000e4ebf7504e766f89f4ca9d254ef"></a> `uint64_t endNs` | Gap end: the next segment's begin. |
+| <a id="structmuyo11rendergraph11tracebubble1a0408945e0a51479619683cde6e36c308"></a> `uint64_t durationNs` | `[endNs](#structmuyo11rendergraph11tracebubble1a02000e4ebf7504e766f89f4ca9d254ef) - [beginNs](#structmuyo11rendergraph11tracebubble1ace431353b5989b3fdc809267cf6d1f8c)`, nanoseconds. |
+| <a id="structmuyo11rendergraph11tracebubble1a7812d4b12b33c39659ea82d9bfcadb90"></a> `bool bAttributable` | True when at least one candidate producer was comparable. |
+| <a id="structmuyo11rendergraph11tracebubble1aad997550b68dfc9242eafcb360792fca"></a> `bool bHasBlockingEdge` | True when a comparable producer's measured end falls in the gap. |
+| <a id="structmuyo11rendergraph11tracebubble1acd0dea88d69835538432ab00accc781e"></a> `bool bCrossFamilySkipped` | True when a cross-family producer was skipped for lack of a shared domain. |
+| <a id="structmuyo11rendergraph11tracebubble1a0bc382c6076547cf2d04d16054fef583"></a> `TraceEdge blockingEdge` | The blocking dependency edge, with its cause; default when `!bHasBlockingEdge`. |
+
+<a id="structmuyo11rendergraph11tracecriticalpathsegment"></a>
+### `struct Muyo::RenderGraph::TraceCriticalPathSegment`
+
+One segment on the critical path.
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11tracecriticalpathsegment1ae87f1cfde0cac7dbe512330aa8116167"></a> `std::size_t segment` | Segment index on the path. |
+| <a id="structmuyo11rendergraph11tracecriticalpathsegment1a94e95216e89a3c092b13400c84fa3a01"></a> `std::vector<std::size_t> nodes` | Node indices the segment covers, in compiled order. |
+| <a id="structmuyo11rendergraph11tracecriticalpathsegment1a4ea0817ed490363fe32bc6da7203c2e6"></a> `uint64_t durationNs` | Valid duration of the segment, nanoseconds. |
+
+<a id="structmuyo11rendergraph11tracecriticalpath"></a>
+### `struct Muyo::RenderGraph::TraceCriticalPath`
+
+The longest measured path through the execution's segments, or an explicit statement that it is unavailable.
+
+Available only when the clocks are comparable, every segment is measured, and every `dependsOn` edge points from a lower segment index to a higher one: the dynamic program below walks indices ascending and reads `dist[from]` for each edge, so an edge that breaks execution order would be read before it is computed, and is marked unavailable instead. Ties resolve to the lowest segment index, so the result is deterministic.
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11tracecriticalpath1a000d9f4e44ac1fc4029708d0032b7f4c"></a> `bool bAvailable` | True when the path was computed from measured, comparable timings. |
+| <a id="structmuyo11rendergraph11tracecriticalpath1a4649eea0127730a119068b40563b1867"></a> `uint64_t totalNs` | Sum of the path's segment durations; meaningless when `!bAvailable`. |
+| <a id="structmuyo11rendergraph11tracecriticalpath1a6bf502153946a5dcfb87a9e7b38bd960"></a> `std::vector<TraceCriticalPathSegment> segments` | Path in order; empty when `!bAvailable`. |
+
+<a id="structmuyo11rendergraph11traceanalysis"></a>
+### `struct Muyo::RenderGraph::TraceAnalysis`
+
+What one trace's timings say: lane occupancy, bubbles and the critical path.
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11traceanalysis1af3f3f6466f7cb256ffcdc625b5b201a5"></a> `std::vector<TraceLaneOccupancy> lanes` | Per-lane occupancy, in first-appearance order. |
+| <a id="structmuyo11rendergraph11traceanalysis1abcf763abfd9e8cc15be2d38a349b1dde"></a> `std::vector<TraceBubble> bubbles` | Gaps between adjacent measured segments of one lane, in lane order. |
+| <a id="structmuyo11rendergraph11traceanalysis1ab160379558e79fdd91b328b6d7e91cc9"></a> `TraceCriticalPath criticalPath` | Longest measured path; unavailable when incomparable or unmeasured. |
 
 <a id="structmuyo11rendergraph11traceuseview"></a>
 ### `struct Muyo::RenderGraph::TraceUseView`
