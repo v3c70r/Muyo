@@ -87,7 +87,8 @@ LaneLayout BuildLaneLayout(const RenderGraph::RenderGraphTrace& trace, const Lan
     std::stable_sort(ordered.begin(), ordered.end(),
                      [](const OrderedBlock& a, const OrderedBlock& b) { return a.firstNode < b.firstNode; });
 
-    // Node counts give the relative widths, so a segment of four nodes is four times as wide as a single node.
+    // Node counts give the relative widths in the sequence view, so a segment of four nodes is four times as
+    // wide as a single node.
     std::size_t totalNodes = 0;
     for (const OrderedBlock& block : ordered)
     {
@@ -107,7 +108,46 @@ LaneLayout BuildLaneLayout(const RenderGraph::RenderGraphTrace& trace, const Lan
     const float usable = std::max(1.0F, viewport.width) * std::max(0.0F, viewport.zoom);
     const float unit = usable / static_cast<float>(totalNodes);
 
+    // Duration axis (#197): when the trace carries measured, comparable timestamps, a block's position and width
+    // follow its measured span instead of its node count. Unmeasured segments and host blocks have no span of
+    // their own, so they trail the measured span at minSegmentWidth - the picture still shows everything, without
+    // claiming a position it did not measure.
+    uint64_t minBegin = 0;
+    uint64_t maxEnd = 0;
+    std::size_t measured = 0;
+    for (const OrderedBlock& block : ordered)
+    {
+        if (block.bHost)
+        {
+            continue;
+        }
+        const RenderGraph::TraceSegment& segment = trace.segments[block.segment];
+        if (!segment.gpu.valid)
+        {
+            continue;
+        }
+        if (measured == 0 || segment.gpu.beginNs < minBegin)
+        {
+            minBegin = segment.gpu.beginNs;
+        }
+        if (measured == 0 || segment.gpu.endNs > maxEnd)
+        {
+            maxEnd = segment.gpu.endNs;
+        }
+        ++measured;
+    }
+    const RenderGraph::TraceTimestamps& timestamps = trace.scope.timestamps;
+    const bool bDurationAxis = timestamps.bKnown && timestamps.bSharedDomain && measured > 0;
+    const double span = bDurationAxis ? static_cast<double>(maxEnd - minBegin) : 0.0;
+    const double scale = span > 0.0 ? usable / span : 0.0;
+    float trailing = viewport.leftGutter;
+    if (bDurationAxis)
+    {
+        trailing = viewport.leftGutter + static_cast<float>(span * scale);
+    }
+
     float cursor = viewport.leftGutter;
+    float maxX = viewport.leftGutter;
     for (const OrderedBlock& block : ordered)
     {
         LaneRect rect;
@@ -119,20 +159,46 @@ LaneLayout BuildLaneLayout(const RenderGraph::RenderGraphTrace& trace, const Lan
         {
             rect.firstNode = block.firstNode;
             rect.nodeCount = 1;
-            rect.x = cursor;
-            rect.w = std::max(viewport.minSegmentWidth, unit);
             rect.label = LabelFor(trace, block.firstNode, 1);
+            if (bDurationAxis)
+            {
+                rect.x = trailing;
+                rect.w = viewport.minSegmentWidth;
+                trailing += rect.w;
+            }
+            else
+            {
+                rect.x = cursor;
+                rect.w = std::max(viewport.minSegmentWidth, unit);
+                cursor += rect.w;
+            }
         }
         else
         {
             const RenderGraph::TraceSegment& segment = trace.segments[block.segment];
             rect.firstNode = segment.begin;
             rect.nodeCount = std::max<std::size_t>(1, segment.end - segment.begin);
-            rect.x = cursor;
-            rect.w = std::max(viewport.minSegmentWidth, unit * static_cast<float>(rect.nodeCount));
             rect.label = LabelFor(trace, segment.begin, rect.nodeCount);
+            if (bDurationAxis && segment.gpu.valid)
+            {
+                rect.x = viewport.leftGutter + static_cast<float>((segment.gpu.beginNs - minBegin) * scale);
+                rect.w = std::max(viewport.minSegmentWidth,
+                                  static_cast<float>((segment.gpu.endNs - segment.gpu.beginNs) * scale));
+            }
+            else if (bDurationAxis)
+            {
+                rect.x = trailing;
+                rect.w = viewport.minSegmentWidth;
+                trailing += rect.w;
+            }
+            else
+            {
+                rect.x = cursor;
+                rect.w = std::max(viewport.minSegmentWidth, unit * static_cast<float>(rect.nodeCount));
+                cursor += rect.w;
+            }
         }
-        cursor += rect.w;
+        maxX = std::max(maxX, rect.x + rect.w);
         layout.blocks.push_back(std::move(rect));
     }
 
@@ -174,7 +240,7 @@ LaneLayout BuildLaneLayout(const RenderGraph::RenderGraphTrace& trace, const Lan
         }
     }
 
-    layout.width = cursor;
+    layout.width = bDurationAxis ? maxX : cursor;
     layout.height = static_cast<float>(layout.lanes.size()) * (viewport.laneHeight + viewport.laneGap);
     return layout;
 }
