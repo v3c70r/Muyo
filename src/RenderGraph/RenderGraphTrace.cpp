@@ -983,6 +983,27 @@ TraceDiff Diff(const TraceSummary& before, const TraceSummary& after)
 {
     TraceDiff diff;
     diff.bTopologyMatch = before.bTopologyMatch && after.bTopologyMatch;
+    // Each side's flag only says that side's traces agree with each other; a diff compares two summaries, so
+    // the two node sets themselves must agree too: a different node count, or the same count under different
+    // names, is a mismatch the per-node deltas would silently straddle.
+    if (diff.bTopologyMatch)
+    {
+        if (before.nodes.size() != after.nodes.size())
+        {
+            diff.bTopologyMatch = false;
+        }
+        else
+        {
+            for (std::size_t i = 0; i < before.nodes.size(); ++i)
+            {
+                if (before.nodes[i].name != after.nodes[i].name)
+                {
+                    diff.bTopologyMatch = false;
+                    break;
+                }
+            }
+        }
+    }
     diff.bTotalsValid = before.bTotalsValid && after.bTotalsValid;
     // Both sides are distributions over their own traces; the comparable total is each side's p50 span.
     diff.spanDeltaNs = diff.bTotalsValid ? static_cast<int64_t>(after.p50Ns) - static_cast<int64_t>(before.p50Ns) : 0;
@@ -1118,8 +1139,9 @@ TraceAnalysis Analyse(const RenderGraphTrace& trace)
     }
 
     // Critical path: the longest path through the segment DAG, weighted by durations. Available only when the
-    // clocks are comparable and every segment is measured; a path through an unmeasured segment, or across
-    // incomparable domains, would be a fabricated number.
+    // trace has at least one segment, the clocks are comparable and every segment is measured; a path through
+    // an unmeasured segment, or across incomparable domains, would be a fabricated number. An empty trace has
+    // nothing to walk - the backtracking below reads `pred[0]` - so it is unavailable, not vacuously empty.
     TraceCriticalPath& path = analysis.criticalPath;
     const bool bAllMeasured = std::all_of(trace.segments.begin(), trace.segments.end(),
                                           [](const TraceSegment& segment) { return segment.gpu.valid; });
@@ -1140,7 +1162,7 @@ TraceAnalysis Analyse(const RenderGraphTrace& trace)
             }
         }
     }
-    path.bAvailable = bComparable && bAllMeasured && bInExecutionOrder;
+    path.bAvailable = !trace.segments.empty() && bComparable && bAllMeasured && bInExecutionOrder;
     if (!path.bAvailable)
     {
         return analysis;
