@@ -856,14 +856,25 @@ uint64_t IntervalDurationNs(const TraceInterval& interval)
     return interval.valid ? interval.endNs - interval.beginNs : 0;
 }
 
-/// Percentile of a sorted duration list: the sample at index `floor((n - 1) * k / 100)`, no interpolation.
+/// Nearest-rank percentile of a sorted duration list: index `ceil(k * n / 100) - 1`, clamped to [1, n].
+/// No interpolation: p50 of two samples is the first, p95 of two samples is the second.
 uint64_t PercentileNs(const std::vector<uint64_t>& sorted, uint32_t k)
 {
     if (sorted.empty())
     {
         return 0;
     }
-    return sorted[(sorted.size() - 1) * k / 100];
+    const std::size_t n = sorted.size();
+    std::size_t rank = (static_cast<std::size_t>(k) * n + 99) / 100;  // ceil(k * n / 100).
+    if (rank < 1)
+    {
+        rank = 1;
+    }
+    if (rank > n)
+    {
+        rank = n;
+    }
+    return sorted[rank - 1];
 }
 }  // namespace
 
@@ -872,18 +883,43 @@ TraceSummary Summarise(std::span<const RenderGraphTrace> traces)
     TraceSummary summary;
     std::vector<std::string> names;             ///< Node name per index, from the first trace that names it.
     std::vector<std::vector<uint64_t>> samples;  ///< Valid per-trace durations per node index.
+    std::vector<uint64_t> spans;                 ///< One execution span per trace that reported one.
     bool bTopologyMatch = true;
-    bool bTotalsValid = true;
-    uint64_t totalNs = 0;
     bool bFirstTrace = true;
     std::size_t firstNodeCount = 0;
 
     for (const RenderGraphTrace& trace : traces)
     {
-        // Totals add durations across lanes, which is only meaningful when every lane shares one clock domain.
-        if (!trace.scope.timestamps.bSharedDomain)
+        // The execution span is one trace's earliest valid begin to its latest valid end, across its lanes.
+        // That needs one clock domain: lanes on different families are not comparable, so a trace without a
+        // shared domain contributes no span and marks the totals unavailable instead of mixing clocks.
+        if (trace.scope.timestamps.bSharedDomain)
         {
-            bTotalsValid = false;
+            uint64_t firstBegin = 0;
+            uint64_t lastEnd = 0;
+            bool bAny = false;
+            for (const TraceSegment& segment : trace.segments)
+            {
+                if (!segment.gpu.valid)
+                {
+                    continue;
+                }
+                if (!bAny)
+                {
+                    firstBegin = segment.gpu.beginNs;
+                    lastEnd = segment.gpu.endNs;
+                    bAny = true;
+                }
+                else
+                {
+                    firstBegin = std::min(firstBegin, segment.gpu.beginNs);
+                    lastEnd = std::max(lastEnd, segment.gpu.endNs);
+                }
+            }
+            if (bAny)
+            {
+                spans.push_back(lastEnd - firstBegin);
+            }
         }
         if (bFirstTrace)
         {
@@ -906,24 +942,18 @@ TraceSummary Summarise(std::span<const RenderGraphTrace> traces)
                 bTopologyMatch = false;
             }
         }
-        for (const TraceSegment& segment : trace.segments)
+        // A node's duration is its own recorded interval, not the duration of the segment that covers it:
+        // a segment of four nodes would otherwise charge its whole duration to each of the four.
+        for (std::size_t i = 0; i < trace.nodes.size() && i < samples.size(); ++i)
         {
-            if (!segment.gpu.valid)
+            if (trace.nodes[i].gpu.valid)
             {
-                continue;
-            }
-            const uint64_t duration = IntervalDurationNs(segment.gpu);
-            totalNs += duration;
-            for (std::size_t node = segment.begin; node < segment.end && node < samples.size(); ++node)
-            {
-                samples[node].push_back(duration);
+                samples[i].push_back(IntervalDurationNs(trace.nodes[i].gpu));
             }
         }
     }
 
     summary.bTopologyMatch = bTopologyMatch;
-    summary.bTotalsValid = bTotalsValid;
-    summary.totalNs = totalNs;
     summary.nodes.reserve(names.size());
     for (std::size_t i = 0; i < names.size(); ++i)
     {
@@ -937,6 +967,15 @@ TraceSummary Summarise(std::span<const RenderGraphTrace> traces)
         node.p95Ns = PercentileNs(sorted, 95);
         summary.nodes.push_back(std::move(node));
     }
+    // The totals are valid only when every trace contributed a span: one missing span would silently turn
+    // the percentiles into a distribution over the traces that happened to measure.
+    summary.bTotalsValid = !traces.empty() && spans.size() == traces.size();
+    std::sort(spans.begin(), spans.end());
+    summary.samples = spans.size();
+    summary.minNs = spans.empty() ? 0 : spans.front();
+    summary.p50Ns = PercentileNs(spans, 50);
+    summary.p95Ns = PercentileNs(spans, 95);
+    summary.maxNs = spans.empty() ? 0 : spans.back();
     return summary;
 }
 
@@ -945,8 +984,10 @@ TraceDiff Diff(const TraceSummary& before, const TraceSummary& after)
     TraceDiff diff;
     diff.bTopologyMatch = before.bTopologyMatch && after.bTopologyMatch;
     diff.bTotalsValid = before.bTotalsValid && after.bTotalsValid;
-    diff.totalDeltaNs =
-        diff.bTotalsValid ? static_cast<int64_t>(after.totalNs) - static_cast<int64_t>(before.totalNs) : 0;
+    // Both sides are distributions over their own traces; the comparable total is each side's p50 span.
+    diff.spanDeltaNs = diff.bTotalsValid
+                           ? static_cast<int64_t>(after.p50Ns) - static_cast<int64_t>(before.p50Ns)
+                           : 0;
     const std::size_t count = std::max(before.nodes.size(), after.nodes.size());
     diff.nodes.reserve(count);
     for (std::size_t i = 0; i < count; ++i)
@@ -1015,7 +1056,9 @@ TraceAnalysis Analyse(const RenderGraphTrace& trace)
     }
 
     // Bubbles: gaps between adjacent measured segments of one lane, sorted by begin. The geometry lives in
-    // the lane's own clock, so it is valid even when the trace's clocks are not comparable; attribution is not.
+    // the lane's own clock, so it is valid even when the trace's clocks are not comparable. Attribution is
+    // per edge: a producer in the consumer's own queue family is comparable without a shared domain, and a
+    // cross-family producer only when `bSharedDomain` says the clocks agree.
     for (const QueueType lane : lanes)
     {
         std::vector<const TraceSegment*> measured;
@@ -1041,44 +1084,37 @@ TraceAnalysis Analyse(const RenderGraphTrace& trace)
             bubble.beginNs = prev.gpu.endNs;
             bubble.endNs = next.gpu.beginNs;
             bubble.durationNs = bubble.endNs - bubble.beginNs;
-            bubble.bAttributable = bComparable;
-            if (bComparable)
+            // The blocking producer: a comparable dependsOn producer whose measured end falls strictly
+            // inside the gap - a producer ending exactly at the gap start is the previous segment, not a
+            // blocker. The latest such end wins. None: "no valid blocking edge".
+            uint64_t bestEnd = 0;
+            bool bFound = false;
+            for (const TraceEdge& edge : next.dependsOn)
             {
-                // The blocking producer: the next segment's dependsOn producer whose measured end falls
-                // inside the gap; the latest such end wins. None: "no valid blocking edge".
-                uint64_t bestEnd = 0;
-                std::size_t bestSegment = 0;
-                bool bFound = false;
-                for (const TraceEdge& edge : next.dependsOn)
+                if (edge.from >= trace.segments.size())
                 {
-                    if (edge.from >= trace.segments.size())
-                    {
-                        continue;
-                    }
-                    const TraceSegment& producer = trace.segments[edge.from];
-                    if (!producer.gpu.valid || producer.gpu.endNs < bubble.beginNs ||
-                        producer.gpu.endNs > bubble.endNs)
-                    {
-                        continue;
-                    }
-                    if (!bFound || producer.gpu.endNs > bestEnd)
-                    {
-                        bFound = true;
-                        bestEnd = producer.gpu.endNs;
-                        bestSegment = edge.from;
-                    }
+                    continue;
                 }
-                bubble.bHasBlockingEdge = bFound;
-                bubble.blockingSegment = bestSegment;
-                if (bFound)
+                const TraceSegment& producer = trace.segments[edge.from];
+                if (!trace.scope.timestamps.bSharedDomain && producer.family != next.family)
                 {
-                    const TraceSegment& producer = trace.segments[bestSegment];
-                    if (producer.begin < trace.nodes.size())
-                    {
-                        bubble.blockingNode = trace.nodes[producer.begin].name;
-                    }
+                    bubble.bCrossFamilySkipped = true;
+                    continue;
+                }
+                bubble.bAttributable = true;
+                if (!producer.gpu.valid || producer.gpu.endNs <= bubble.beginNs ||
+                    producer.gpu.endNs > bubble.endNs)
+                {
+                    continue;
+                }
+                if (!bFound || producer.gpu.endNs > bestEnd)
+                {
+                    bFound = true;
+                    bestEnd = producer.gpu.endNs;
+                    bubble.blockingEdge = edge;
                 }
             }
+            bubble.bHasBlockingEdge = bFound;
             analysis.bubbles.push_back(std::move(bubble));
         }
     }
@@ -1089,7 +1125,24 @@ TraceAnalysis Analyse(const RenderGraphTrace& trace)
     TraceCriticalPath& path = analysis.criticalPath;
     const bool bAllMeasured = std::all_of(trace.segments.begin(), trace.segments.end(),
                                           [](const TraceSegment& segment) { return segment.gpu.valid; });
-    path.bAvailable = bComparable && bAllMeasured;
+    // The dynamic program below walks segment indices ascending and reads `dist[edge.from]` for every
+    // `dependsOn` edge, so it assumes execution order: every edge points from a strictly lower segment
+    // index to a higher one. An edge that breaks that - a producer recorded at or after its consumer, or a
+    // self-loop - would be read before it is computed, so the path is marked unavailable instead of
+    // returning a wrong number.
+    bool bInExecutionOrder = true;
+    for (std::size_t s = 0; s < trace.segments.size() && bInExecutionOrder; ++s)
+    {
+        for (const TraceEdge& edge : trace.segments[s].dependsOn)
+        {
+            if (edge.from >= s)
+            {
+                bInExecutionOrder = false;
+                break;
+            }
+        }
+    }
+    path.bAvailable = bComparable && bAllMeasured && bInExecutionOrder;
     if (!path.bAvailable)
     {
         return analysis;
