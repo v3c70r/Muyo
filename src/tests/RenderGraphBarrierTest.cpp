@@ -808,6 +808,47 @@ TEST_CASE("RenderGraphBarrier: image barriers cover the image's real mip and lay
     CheckImageRange(combined.barriers.images[0].subresourceRange, depthStencil, 2, 4);
 }
 
+TEST_CASE("RenderGraphBarrier: a depth/stencil attachment read and written in one node keeps both accesses",
+          "[RenderGraphBarrier]")
+{
+    // #433. The policy table gave `DEPTH_STENCIL_ATTACHMENT` only a `WRITE` row, so a node declaring the
+    // attachment `READ_WRITE` - a depth test reading the stored value alongside a stencil write, or a
+    // preserve-then-write - was rejected by `ResolveResourceUse` with "no barrier policy". The row added
+    // for it mirrors the colour `READ_WRITE` row: both fragment-test stages, both access bits, and the
+    // attachment layout the `WRITE` row already targets. Checked device-free, because a run cannot tell
+    // the access masks apart.
+    constexpr VkPipelineStageFlags2 kDepthTestStages =
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    constexpr VkAccessFlags2 kDepthRead = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+    constexpr VkAccessFlags2 kDepthWrite = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
+    const ResolvedResourceUse writeUse =
+        MakeImageUse("Depth", ResourceIOType::WRITE, ResourceUsage::DEPTH_STENCIL_ATTACHMENT);
+    CHECK(writeUse.stages == kDepthTestStages);
+    CHECK(writeUse.access == kDepthWrite);
+
+    const ResolvedResourceUse readWriteUse =
+        MakeImageUse("Depth", ResourceIOType::READ_WRITE, ResourceUsage::DEPTH_STENCIL_ATTACHMENT);
+    CHECK(readWriteUse.stages == kDepthTestStages);
+    CHECK(readWriteUse.access == (kDepthRead | kDepthWrite));
+
+    // First touch: the layout transition alone needs a barrier, and it lands in the attachment layout.
+    const BarrierMasks first = DeriveBarrierMasks(BarrierPriorState{}, readWriteUse, 0);
+    CHECK(first.bNeeded);
+    CHECK(first.dstStage == kDepthTestStages);
+    CHECK(first.dstAccess == (kDepthRead | kDepthWrite));
+    CHECK(first.newLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+    // A write followed by the read/write use: a hazard barrier over both accesses, with no layout change.
+    const BarrierPriorState written = RecordAccess(BarrierPriorState{}, writeUse);
+    const BarrierMasks second = DeriveBarrierMasks(written, readWriteUse, 0);
+    CHECK(second.bNeeded);
+    CHECK(second.srcAccess == kDepthWrite);
+    CHECK(second.dstAccess == (kDepthRead | kDepthWrite));
+    CHECK(second.oldLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    CHECK(second.newLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+}
+
 TEST_CASE("RenderGraphBarrier: a handover's image barriers cover the image's full subresource extent",
           "[RenderGraphBarrier]")
 {
