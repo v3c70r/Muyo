@@ -49,14 +49,9 @@ endif()
 # An embedder that takes this project as a subdirectory keeps its own install and export decisions, so
 # the package rules are opt-in there and on by default at the top level (#73).
 option(MUYO_RG_INSTALL "Generate the muyo_rg install rules and CMake package" ${MUYO_TOP_LEVEL})
-# Compile time features
+# Test fixture build configuration. The descriptor-heap path is always on and the device features
+# are runtime-queried, so the ray-tracing pipeline request is the only build-time switch left.
 option (FEATURE_RAY_TRACING "Request the ray-tracing pipeline in the test fixtures (device features are runtime-queried)" off)
-option (FEATURE_SYNCHRONIZATION2 "Compile with ray tracing feature" off)
-option (FEATURE_USE_SDL "Use SDL as window system" off)
-
-if (${FEATURE_SYNCHRONIZATION2})
-    add_compile_definitions(FEATURE_SYNCHRONIZATION2)
-endif()
 
 # MUYO_BINARY_ROOT rather than CMAKE_BINARY_DIR: when embedded, the latter is the consumer's build
 # root, so Muyo's artefacts would be scattered into it (#68). At top level the two are the same

@@ -731,6 +731,12 @@ commit that deprecated it (#87).
 
 ### Removed
 
+- **Two dead build options: `FEATURE_SYNCHRONIZATION2` and `FEATURE_USE_SDL`.** Neither had a use site under
+  `src/`: `FEATURE_SYNCHRONIZATION2` only defined itself (with a copied ray-tracing description in
+  `CMakeLists.txt`) and `FEATURE_USE_SDL` had no reader at all. Device features are runtime-queried and the
+  descriptor-heap path is always on, so removing them changes no target. The untracked-by-process root
+  `todo.md` was also removed; deferred work lives in issues.
+
 - **Breaking: the unused pipeline builders from `PipelineStateBuilder.h`.** `ComputePipelineBuilder`,
   `ViewportBuilder` and `RenderPassBeginInfoBuilder` had no in-tree or first-party caller, and the
   `VertexBuffer` forward declaration named no declared type; all four leave the installed header.
