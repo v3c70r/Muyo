@@ -417,7 +417,7 @@ void VkRenderDevice::PickPhysicalDevice()
         // a silent pick here is exactly the failure this pin exists to make visible.
         VkPhysicalDeviceProperties fallbackProperties{};
         vkGetPhysicalDeviceProperties(devices[0], &fallbackProperties);
-        std::cerr << "[WARNING]: this process started on '" << m_pinnedPhysicalDeviceName
+        std::cerr << "[WARNING]: this process started on '" << m_initialPhysicalDeviceName
                   << "', which is no longer enumerated; falling back to '" << fallbackProperties.deviceName
                   << "'. Fixtures from here on run on the new device, so per-device claims cover only the "
                      "part of the run before this point."
@@ -428,6 +428,13 @@ void VkRenderDevice::PickPhysicalDevice()
     VkPhysicalDeviceProperties selectedProperties{};
     vkGetPhysicalDeviceProperties(m_physicalDevice, &selectedProperties);
     m_pinnedPhysicalDeviceName = selectedProperties.deviceName;
+    // #386: keep the first pick separate from the pin. The pin is re-pinned to the fallback device below
+    // and on every later pick, so the fallback warning - which names the device the process started on -
+    // reads this instead, or reports the first fallback device as the original.
+    if (m_initialPhysicalDeviceName.empty())
+    {
+        m_initialPhysicalDeviceName = selectedProperties.deviceName;
+    }
 }
 
 namespace

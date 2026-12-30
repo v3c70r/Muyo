@@ -948,6 +948,10 @@ private:  // Members
     /// Name of the device this process first picked. A re-created instance re-finds it by name, so a
     /// re-initialisation cannot silently move to a different device mid-process (#141).
     std::string m_pinnedPhysicalDeviceName;
+    /// The name picked on this object's first `PickPhysicalDevice`, kept for the fallback warning:
+    /// `m_pinnedPhysicalDeviceName` is re-pinned to the fallback device, and the warning must name the
+    /// device the process actually started on (#386).
+    std::string m_initialPhysicalDeviceName;
 
     std::array<VkCommandPool, NUM_CMD_POOLS> m_aCommandPools;
 
