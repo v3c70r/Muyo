@@ -174,7 +174,7 @@ One block in the lane view: a segment, or a host-side node.
 | <a id="structmuyo11lanerect1acc80cd1f7355d6d428ac0af7c8f293c0"></a> `RenderGraph::QueueType lane` | Lane the block is drawn in. |
 | <a id="structmuyo11lanerect1a6702cab3f59f07946868c023d6804bfc"></a> `std::size_t segment` | Segment index, or the node index for a host block ([bHostBlock](#structmuyo11lanerect1a3f982b3bb1466b8f6eaad1708fd97e68)). |
 | <a id="structmuyo11lanerect1aec94e9f45b5e8240bae5c1b93ababc67"></a> `std::size_t firstNode` | First compiled node the block covers. |
-| <a id="structmuyo11lanerect1a11f69dd4008a8a228c41d00f3aff49a3"></a> `std::size_t nodeCount` | How many nodes it covers; its width follows from this. |
+| <a id="structmuyo11lanerect1a11f69dd4008a8a228c41d00f3aff49a3"></a> `std::size_t nodeCount` | How many nodes it covers; the sequence view sizes the block from this, the duration view (#197) from its measured span. |
 | <a id="structmuyo11lanerect1a3f982b3bb1466b8f6eaad1708fd97e68"></a> `bool bHostBlock` | True for a host-side node, which belongs to no segment. |
 | <a id="structmuyo11lanerect1a9e654dfb13c0dc164989daf164e19ee8"></a> `float x` | Left edge, in view units. |
 | <a id="structmuyo11lanerect1ac5b71ab1590baa5afcf8c8479682b92c"></a> `float w` | Width, in view units. |
