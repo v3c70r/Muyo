@@ -111,7 +111,7 @@ The supported-device matrix is:
 
 | OS / driver / GPU | Status | Evidence and caveats |
 | --- | --- | --- |
-| **Linux / RADV, Mesa 26.1+**: RDNA2, RDNA3, RDNA4 | **Supported** | Heap support merged in Mesa 26.1 and is enabled by default from 26.2; verified on Mesa 26.3.1 (RDNA2, RDNA3) and Mesa 26.3.2 (RDNA4) with loader and validation layer 1.4.363. Measured rows below. |
+| **Linux / RADV, Mesa 26.1+**: RDNA2, RDNA3, RDNA4 | **Supported** | Heap support merged in Mesa 26.1 and is enabled by default from 26.2; verified on Mesa 26.3.1 (RDNA2, RDNA3), Mesa 26.3.2 (RDNA4) and Mesa 26.3.3 (RDNA2, Batch 4) with loader and validation layer 1.4.363. Measured rows below. |
 | **Windows / AMD Adrenalin**: RDNA3, RDNA4 (RX 7000/9000) | Untested; not an acceptance row | The AMD Software Adrenalin 25.30.17.02 release notes list `VK_EXT_descriptor_heap` on RX 7000/9000. No Muyo run is recorded. |
 | **Windows / AMD Adrenalin**: RDNA2 (RX 6000) | **Pending AMD Windows driver capability** — not permanently unsupported | The same AMD release notes list RX 7000/9000, not RX 6000; DXVK v3.2 disabled `VK_EXT_descriptor_heap` on AMD's Windows driver "due to reported issues". Both are external claims, not Muyo measurements. Revisit when AMD's Windows driver exposes the heap on RX 6000. |
 | **AMDVLK** | **Excluded** by the heap floor | AMDVLK 2025.Q2.1 lacks `VK_EXT_descriptor_heap` and `VK_KHR_shader_untyped_pointers`; with AMDVLK selected, `rg_tests` skips the heap cases loudly (at `325700f` + M9: 74 cases, 41 passed / 33 skipped, 748 assertions, `heap: descriptorHeap=unsupported`; 27 passed / 24 skipped at `d636ee7`). RADV is the AMD validation driver. |
@@ -130,13 +130,13 @@ Re-verifying that stride rule on the RDNA3/RDNA4 hosts (where `imageDescriptorSi
 
 | Row | Device / host | Driver, Mesa, API | Loader / VVL | Descriptor sizes (S/I/B/AS) | Run record |
 | --- | --- | --- | --- | --- | --- |
-| RDNA2 | `AMD Radeon Graphics (RADV REMBRANDT)` / `qgu-z13`, Radeon 680M | RADV, Mesa 26.3.1 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 64 / 16 / 16 | **Measured on the M11 stack head (M12b+M4+M5+M6+M9+M8+M7+M13a+M13b+M11, 2026-12-20), Debug / Release / Debug+RT / Release+RT:** `tests` 2213 assertions / 159 cases; `rg_tests` 133 cases (130 passed, 3 skipped) / 3374 assertions in all four; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages. Skips: the pre-existing `maxResourceHeapSize` case plus M11's two topology rows (`dedicated transfer-only family` and `single-family fallback`, both skipped loudly on RADV). M11 topology: `non-graphics-queue`, family 1 queue 1, `maintenance10=enabled`, `validBitsTransfer=64`. The MSAA cases ran on 2x/4x RGBA8 colour resolves (resolved target sampled from the dedicated compute queue), alpha-to-coverage, every reported depth resolve mode (`supportedDepthResolveModes=0x2f`), a combined `D32_SFLOAT_S8_UINT` resolve and the queried stencil mask (`supportedStencilResolveModes=0x2d`, `independentResolve=1`, `independentResolveNone=1`); `D24_UNORM_S8_UINT` reports unsupported. Earlier: M7 stack head `tests` 1802/137, `rg_tests` 112 (111/1 skipped) / 2836; batch-2 stack head `tests` 1714/130, `rg_tests` 99 / 2234; M9 alone at `325700f` `tests` 1395/114, `rg_tests` 74 / 1413 (RT 1414). |
+| RDNA2 | `AMD Radeon Graphics (RADV REMBRANDT)` / `qgu-z13`, Radeon 680M | RADV, Mesa 26.3.1 (M11) / 26.3.3 (Batch 4) - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 64 / 16 / 16 | **Measured on Batch 4 (2026-12-30, `qgu-z13`, Mesa 26.3.3 - kisak-mesa PPA, loader/VVL 1.4.363), Debug / Release / Debug+RT / Release+RT:** `tests` 2476 assertions / 177 cases; `rg_tests` 140 cases (137 passed, 3 skipped) / 3447 assertions in all four; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages; skips are the same three as the M11 row below. M13c evidence: the `[device]` line reports `depthBounds=on` and `sample locations: off` (the fixture does not request `VK_EXT_sample_locations`; the depth-bounds feature check and the sample-location properties and per-count grid comparisons against direct physical-device queries ran and passed); no sample-location pipeline/draw or depth-bounds/sample-mask draw was created (#434). The custom-border positive case registers once; RADV rejects a second `requestIndex=VK_TRUE` registration (#437). **Measured on the M11 stack head (M12b+M4+M5+M6+M9+M8+M7+M13a+M13b+M11, 2026-12-20), Debug / Release / Debug+RT / Release+RT:** `tests` 2213 assertions / 159 cases; `rg_tests` 133 cases (130 passed, 3 skipped) / 3374 assertions in all four; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages. Skips: the pre-existing `maxResourceHeapSize` case plus M11's two topology rows (`dedicated transfer-only family` and `single-family fallback`, both skipped loudly on RADV). M11 topology: `non-graphics-queue`, family 1 queue 1, `maintenance10=enabled`, `validBitsTransfer=64`. The MSAA cases ran on 2x/4x RGBA8 colour resolves (resolved target sampled from the dedicated compute queue), alpha-to-coverage, every reported depth resolve mode (`supportedDepthResolveModes=0x2f`), a combined `D32_SFLOAT_S8_UINT` resolve and the queried stencil mask (`supportedStencilResolveModes=0x2d`, `independentResolve=1`, `independentResolveNone=1`); `D24_UNORM_S8_UINT` reports unsupported. Earlier: M7 stack head `tests` 1802/137, `rg_tests` 112 (111/1 skipped) / 2836; batch-2 stack head `tests` 1714/130, `rg_tests` 99 / 2234; M9 alone at `325700f` `tests` 1395/114, `rg_tests` 74 / 1413 (RT 1414). |
 | RDNA3 | `AMD Radeon 740M Graphics (RADV PHOENIX2)` / `qgu-mini-builder` | RADV, Mesa 26.3.1 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 32 / 16 / 16 | **Measured on the batch-3 stack head (M8+M7+M13a+M13b+M11, `89b51ac`, 2026-12-20), headless Debug:** `tests` 2213 assertions / 159 cases; `rg_tests` 133 cases (130 passed, 3 skipped) / 3373 assertions; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages; skips are `maxResourceHeapSize` plus M11's two topology rows; `VK_LAYER_KHRONOS_profiles` was available (M8 lower-tier cases ran); mesh, task, ray-query, RT-pipeline, AS, cooperative-matrix, independentBlend/logicOp/dualSrcBlend/depthBiasClamp and vertexInputDynamicState tiers supported. M11 topology: families 0 (graphics+compute+transfer, 1 queue), 1 (compute+transfer, 4 queues), 2 and 3 (`[none]`, 1 queue each, ts=64), 4 (sparse, 1 queue, ts=0) - `non-graphics-queue`, family 1 queue 1, `maintenance10=enabled`, `validBitsTransfer=64`. Earlier: batch-2 `c304cc3` (`tests` 1714/130; `rg_tests` 99 (98+1) / 2233), 2026-12-18 `d636ee7` (`tests` 1012/95; `rg_tests` 49+2 / 656) and `325700f` stack (1395/114; 73 cases / 1409). |
 | RDNA4 | `AMD Radeon AI PRO R9700 (RADV GFX1201)` / `qgu-big-brain`, GPU0 (`0000:03:00.0`) | RADV, Mesa 26.3.2 - kisak-mesa PPA, Vulkan 1.4.363 | 1.4.363 / 1.4.363 | 16 / 32 / 16 / 16 | **Measured on the batch-3 stack head (M8+M7+M13a+M13b+M11, `89b51ac`, 2026-12-20), headless Debug, GPU0 only (`DRI_PRIME=pci-0000_03_00_0!`, GPU1 untouched):** `tests` 2213 assertions / 159 cases; `rg_tests` 133 cases (129 passed, 4 skipped) / 3320 assertions; two deliberate `VUID-vkWaitForFences-pFences-parameter` messages; 0 `[WARNING]` messages; skips are `maxResourceHeapSize`, M11's two topology rows and the M8 profiles-layer case (`VK_LAYER_KHRONOS_profiles` is not available from this host's loader/SDK, so the lower-tier profiles case self-skipped loudly and its assertions are absent: 3320 vs 3373); mesh, task, ray-query, RT-pipeline, AS, cooperative-matrix, independentBlend/logicOp/dualSrcBlend/depthBiasClamp and vertexInputDynamicState tiers supported. M11 topology: families 0 (graphics+compute+transfer, 1 queue), 1 (compute+transfer, 4 queues), 2 and 3 (`[none]`, 1 queue each, ts=64), 4 (sparse, 1 queue, ts=0) - `non-graphics-queue`, family 1 queue 1, `maintenance10=enabled`, `validBitsTransfer=64`. Earlier: batch-2 `c304cc3` (`tests` 1714/130; `rg_tests` 99 (98+1) / 2233), 2026-12-18 `d636ee7` (`tests` 1012/95; `rg_tests` 49+2 / 656) and `325700f` stack (1395/114; 73 cases / 1409). |
 
-The RDNA3 and RDNA4 rows above are their last measurements on those hosts (batch-2 stack head);
-the M7/M13 rows for them are recorded when the stack head is run there, and the RDNA2 row is the
-M7/M13/M11 hardware evidence in this change.
+Batch 4 re-ran the full suite on RADV RDNA2 (`qgu-z13`, Mesa 26.3.3, 2026-12-30) in all four
+configurations; the RDNA3 and RDNA4 rows above remain their last measurements on those hosts and have
+not been re-run for Batch 4, which is tracked in #408.
 
 The three RDNA2 skips are the pre-existing `Descriptor heap: a failed Initialize leaves the service shut
 down` case (the device's `maxResourceHeapSize` is too large to exceed with a `uint32_t` `ringSlots`) and
@@ -170,8 +170,9 @@ On RDNA2, RDNA3 and RDNA4 the measured family 1 is compute+transfer with four qu
 The RDNA2 device lines recorded on the M11 stack head (Debug, 2026-12-20); the main line reports every
 family, the compute selection, the transfer family/queue/mode and `maintenance10`; M4 adds a `feature tiers:`
 line to every `[test device]` record, M7 adds the depth/stencil resolve fields to it and the
-optional-raster/depth-resolve `[device]` line, and M13b adds `vertexInputDynamicState` to the feature tiers
-and to the `[heap test device]` capability line:
+optional-raster/depth-resolve `[device]` line, M13b adds `vertexInputDynamicState` to the feature tiers
+and to the `[heap test device]` capability line, and M13c (#405) adds `depthBounds=` to the `[device]`
+optional-raster line and `; sample locations: on/off` to its tail:
 
 ```text
 [test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA, loader=1.4.363) - validation: layer=enabled, messenger=installed, heap: descriptorHeap=supported (not enabled), shaderStorageBufferArrayNonUniformIndexing=not enabled, optional-raster: depthClamp=on, fillModeNonSolid=on, sampleRateShading=on, independentBlend=on, logicOp=on, dualSrcBlend=on, depthBiasClamp=on, depthResolveModes=0x2f, stencilResolveModes=0x2d, independentResolve=1, independentResolveNone=1, maintenance10=enabled, mesh: meshShader=supported (not enabled), taskShader=supported (not enabled), timestamps: validBits gfx=64 compute=64 transfer=64, period=10 ns, calibrated=supported/not-requested, shared-clock=no, graphics-family=0, families: 0[graphics+compute+transfer+sparse]x1(ts=64); 1[compute+transfer+sparse]x4(ts=64); 2[sparse]x1(ts=0); compute=1 (dedicated compute family, COMPUTE segments run on it); transfer=1/queue1 mode=non-graphics-queue (async transfer queue, COPY runs on it)
@@ -181,6 +182,11 @@ and to the `[heap test device]` capability line:
 [heap test device] AMD Radeon Graphics (RADV REMBRANDT) feature tiers: meshShader=supported+enabled, taskShader=supported/not-enabled, accelerationStructure=supported/not-enabled, rayQuery=supported/not-enabled, rayTracingPipeline=supported/not-enabled, storageBuffer16BitAccess=supported+enabled, uniformAndStorageBuffer16BitAccess=supported+enabled, shaderFloat16=supported+enabled, shaderInt16=supported+enabled, shaderInt8=supported+enabled, storageBuffer8BitAccess=supported+enabled, uniformAndStorageBuffer8BitAccess=supported+enabled, shaderIntegerDotProduct=supported+enabled, shaderBufferInt64Atomics=supported+enabled, shaderSharedInt64Atomics=supported+enabled, cooperativeMatrix=unsupported, vertexInputDynamicState=supported+enabled
 [heap structured probe] 3 records x 61 words matched the uploaded bytes exactly (record stride 448; offsets 0/16/20/24/48/60/64/320/416/432)
 ```
+
+Batch 4's RADV RDNA2 run (Mesa 26.3.3, 2026-12-30) recorded the same `[test device]`, feature-tier and
+`[heap test device]` fields with `driver=radv Mesa 26.3.3 - kisak-mesa PPA`; its M13c `[device]` line
+carries `optional raster: ... depthBiasClamp=on, depthBounds=on; depth/stencil resolve: depthModes=0x2f
+stencilModes=0x2d independentResolve=1 independentResolveNone=1; sample locations: off`.
 
 For RDNA3 and RDNA4 the recorded device-line fields are `AMD Radeon 740M Graphics (RADV PHOENIX2)` /
 `driver=radv Mesa 26.3.1 - kisak-mesa PPA` / `loader=1.4.363` and `AMD Radeon AI PRO R9700 (RADV GFX1201)` /
@@ -269,9 +275,10 @@ does): it applies the same requests and also rejects a null device pointer.
 **verifies** each before `vkCreateDevice`, so a device that lacks one fails here with its name rather
 than later as a validation error or a crash. Seven optional core rasterization and blend features -
 `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend` and
-`depthBiasClamp` (the last four added with M13a, #405) - are enabled when the physical device reports them;
-`PSODesc` declarations that need one the device did not enable are rejected by the graph at `Build()`
-naming the feature, rather than reaching a pipeline-creation VUID. Alpha-to-coverage is not in this list:
+`depthBiasClamp` (the last four added with M13a, #405) - plus the Vulkan 1.0 core `depthBounds` feature
+(M13c, #405) are enabled when the physical device reports them; `PSODesc` declarations that need one the device
+did not enable are rejected by the graph at `Build()` naming the feature, rather than reaching a
+pipeline-creation VUID. Alpha-to-coverage is not in this list:
 Vulkan has no `alphaToCoverage` feature bit (the core feature struct carries `alphaToOne`), so the graph
 applies `PSODesc::multisampleState.alphaToCoverageEnable` without a device request. The core 1.2
 depth/stencil resolve properties are queried whether or not a resolve is declared and exposed through
@@ -284,11 +291,21 @@ requested, so a capability report states the supported-but-not-enabled case. A `
 `DynamicState::VERTEX_INPUT` on a device that did not enable it is rejected at `Build()` naming the state
 and the extension, and the extension is not enabled on the caller's behalf.
 
+`VK_EXT_sample_locations` (M13c, #405) is an optional extension with no feature bit: requesting it is the
+enablement and there is no feature struct to append. Its capabilities are queried whether or not it was
+requested - `GetSampleLocationProperties()` returns the `VkPhysicalDeviceSampleLocationsPropertiesEXT` and
+`GetMaxSampleLocationGridSize()` the per-sample-count maximum grid from
+`vkGetPhysicalDeviceMultisamplePropertiesEXT` - and `IsSampleLocationsSupported()` /
+`IsSampleLocationsEnabled()` report the state. A `PSODesc` that declares sample locations on a device that
+did not enable the extension is rejected at `Build()` naming the extension.
+
 | Category | What is enabled | When |
 | --- | --- | --- |
 | Core 1.0 features | `multiDrawIndirect`, `shaderInt64`, `shaderStorageImageReadWithoutFormat`, `shaderStorageImageWriteWithoutFormat` | always |
 | Core 1.0 optional raster and blend features | `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend`, `depthBiasClamp` | when the physical device reports them; the graph rejects a `PSODesc` that needs an absent one |
 | Core 1.2 depth/stencil resolve | `VkPhysicalDeviceDepthStencilResolveProperties` (`supportedDepthResolveModes`, `supportedStencilResolveModes`, `independentResolve`, `independentResolveNone`) | queried always; no feature bit, the graph validates a resolve pairing's modes against it |
+| Vulkan 1.0 depth bounds | `depthBounds` | when the physical device reports it; `IsDepthBoundsEnabled()` reports the result (M13c, #405) |
+| Sample locations | `VK_EXT_sample_locations` (no feature bit) | when you request the extension; capabilities are always queried; the graph rejects a `PSODesc` that declares sample locations when it was not enabled |
 | Vulkan 1.1 | `multiview`, `shaderDrawParameters`, `storageBuffer16BitAccess`, `uniformAndStorageBuffer16BitAccess` | always |
 | Vulkan 1.2 | `bufferDeviceAddress`, `timelineSemaphore`, `separateDepthStencilLayouts`, `runtimeDescriptorArray`, `shaderSampledImageArrayNonUniformIndexing`, `drawIndirectCount`, `scalarBlockLayout`, `shaderFloat16` | always |
 | Vulkan 1.3 | `synchronization2`, `dynamicRendering`, `maintenance4` | always |
@@ -393,10 +410,14 @@ return "unsupported" before `CreateDevice`:
 | `IsShaderUntypedPointersEnabled()` / `…Supported()` | the same for untyped pointers |
 | `IsShaderStorageBufferArrayNonUniformIndexingEnabled()` | the heap path enabled the storage-buffer array-indexing feature GLSL dynamic heap indices need; false if the device lacks it or the heap was not requested |
 | `IsDepthClampEnabled()` / `IsFillModeNonSolidEnabled()` / `IsSampleRateShadingEnabled()` / `IsIndependentBlendEnabled()` / `IsLogicOpEnabled()` / `IsDualSrcBlendEnabled()` / `IsDepthBiasClampEnabled()` | the physical device reported the optional rasterization/blend feature at creation and `CreateDevice` enabled it |
+| `IsDepthBoundsEnabled()` | the physical device reported the Vulkan 1.0 core `depthBounds` feature at creation and `CreateDevice` enabled it (M13c, #405) |
 | `GetDepthStencilResolveProperties()` | not a predicate: returns the queried `supportedDepthResolveModes`, `supportedStencilResolveModes`, `independentResolve` and `independentResolveNone` (zeroed before `CreateDevice`); the graph uses it to accept or reject a depth/stencil resolve mode by name |
 | `IsMeshShaderSupported()` / `IsMeshShaderEnabled()` | the device exposes `VK_EXT_mesh_shader` with `meshShader` / the extension was requested and the feature enabled |
 | `IsTaskShaderSupported()` / `IsTaskShaderEnabled()` | the device reports `taskShader` / a caller feature struct requested it and `CreateDevice` enabled it (off by default) |
 | `IsVertexInputDynamicStateSupported()` / `IsVertexInputDynamicStateEnabled()` | the device exposes `VK_EXT_vertex_input_dynamic_state` with `vertexInputDynamicState` / the extension was requested and the feature enabled |
+| `IsSampleLocationsSupported()` / `IsSampleLocationsEnabled()` | the device exposes `VK_EXT_sample_locations` / the extension was requested and enabled (M13c, #405) |
+| `GetSampleLocationProperties()` / `GetMaxSampleLocationGridSize()` | not predicates: the queried `VkPhysicalDeviceSampleLocationsPropertiesEXT` / the per-sample-count maximum grid from `vkGetPhysicalDeviceMultisamplePropertiesEXT` (zeroed before `CreateDevice`) |
+| `IsCustomBorderColorEnabled()` / `GetMaxCustomBorderColorSamplers()` | `CreateDevice` enabled `VK_EXT_custom_border_color`'s `customBorderColors` feature (#385) / the device's `maxCustomBorderColorSamplers` limit |
 | `IsCooperativeMatrixSupported()` | the device exposes `VK_KHR_cooperative_matrix` and the feature that gates it |
 | `IsRayQuerySupported()` / `IsRayQueryEnabled()` | the physical device exposes `VK_KHR_ray_query` with its acceleration-structure dependencies and reports `rayQuery` / the extension was requested and the feature enabled |
 | `IsRayTracingPipelineSupported()` / `IsRayTracingPipelineEnabled()` | the physical device exposes `VK_KHR_ray_tracing_pipeline` with its dependencies and reports `rayTracingPipeline` / the extension was requested and the feature enabled |

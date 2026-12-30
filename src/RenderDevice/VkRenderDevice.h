@@ -287,6 +287,11 @@ public:
     ///         `CreateDevice` enabled it; false before `CreateDevice` runs or on a device without it.
     bool IsDepthBiasClampEnabled() const { return m_bDepthBiasClampEnabled; }
 
+    /// Reports whether `VkPhysicalDeviceFeatures::depthBounds` is enabled on the logical device.
+    /// @return True when the selected physical device reported `depthBounds` at creation and `CreateDevice`
+    ///         enabled it; false before `CreateDevice` runs or on a device without it.
+    bool IsDepthBoundsEnabled() const { return m_bDepthBoundsEnabled; }
+
     /// Reports whether the selected physical device supports dynamic vertex input state.
     /// @return True when the physical device exposes `VK_EXT_vertex_input_dynamic_state` and reports
     ///         `VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT::vertexInputDynamicState`. Queried at
@@ -303,6 +308,50 @@ public:
     bool IsVertexInputDynamicStateEnabled() const
     {
         return GetFeatureTierStatus(FeatureTier::VertexInputDynamicState).bEnabled;
+    }
+
+    /// Reports whether the selected physical device exposes `VK_EXT_sample_locations`.
+    /// @return True when the physical device exposes the extension; queried at device creation whether or
+    ///         not it was requested; false before `CreateDevice` runs. The extension has no feature bit to
+    ///         enable: requesting it is what turns sample locations on.
+    bool IsSampleLocationsSupported() const { return m_bSampleLocationsSupported; }
+
+    /// Reports whether `VK_EXT_sample_locations` was requested and enabled on the logical device.
+    /// @return True when the extension was among the extensions `CreateDevice` enabled; false before
+    ///         `CreateDevice`, on a device without the extension, and on a device created without
+    ///         requesting it.
+    bool IsSampleLocationsEnabled() const { return m_bSampleLocationsEnabled; }
+
+    /// Returns the `VK_EXT_sample_locations` capabilities queried from the physical device at
+    /// `CreateDevice`.
+    /// @return The queried `VkPhysicalDeviceSampleLocationsPropertiesEXT`, or a zeroed struct before
+    ///         `CreateDevice` runs or on a device without the extension. `sampleLocationSampleCounts`
+    ///         names the sample counts the device supports sample locations for, `maxSampleLocationGridSize`
+    ///         is the device-wide grid maximum, `sampleLocationCoordinateRange` is the inclusive `[min, max]`
+    ///         range a sample coordinate may lie in, and `sampleLocationSubPixelBits` is the sub-pixel
+    ///         precision of the reported grid.
+    const VkPhysicalDeviceSampleLocationsPropertiesEXT& GetSampleLocationProperties() const
+    {
+        return m_sampleLocationProperties;
+    }
+
+    /// Returns the maximum sample-location grid size for one sample count, queried per count with
+    /// `vkGetPhysicalDeviceMultisamplePropertiesEXT` at `CreateDevice`.
+    /// @param sampleCount A `VkSampleCountFlagBits` value naming the sample count.
+    /// @return The queried `VkExtent2D` for that count - the grid must be at most this size with both
+    ///         dimensions evenly dividing it (VUIDs 07610/07611) - or a zeroed extent before `CreateDevice`
+    ///         runs, on a device without the extension, and for a count the device does not support.
+    VkExtent2D GetMaxSampleLocationGridSize(VkSampleCountFlagBits sampleCount) const
+    {
+        // VkSampleCountFlagBits are single bits; the bit position indexes the per-count query.
+        for (uint32_t i = 0; i < static_cast<uint32_t>(m_sampleLocationMaxGridSizes.size()); ++i)
+        {
+            if ((sampleCount & static_cast<VkSampleCountFlagBits>(1u << i)) != 0)
+            {
+                return m_sampleLocationMaxGridSizes[i];
+            }
+        }
+        return VkExtent2D{};
     }
 
     /// Returns the depth/stencil resolve capabilities queried from the physical device at `CreateDevice`.
@@ -487,10 +536,11 @@ public:
     /// `vkCreateDevice`, so a missing one fails here naming it instead of surfacing as a bare
     /// `VkResult` later. The device-level extension entry points are then resolved against the new
     /// device. The optional core rasterization and blend features `depthClamp`, `fillModeNonSolid`,
-    /// `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend` and `depthBiasClamp` are enabled
-    /// when the physical device reports them; `IsDepthClampEnabled()`, `IsFillModeNonSolidEnabled()`,
-    /// `IsSampleRateShadingEnabled()`, `IsIndependentBlendEnabled()`, `IsLogicOpEnabled()`,
-    /// `IsDualSrcBlendEnabled()` and `IsDepthBiasClampEnabled()` report the result, which the graph uses to
+    /// `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend`, `depthBiasClamp` and the Vulkan
+    /// 1.0 core feature `depthBounds` are enabled when the physical device reports them; `IsDepthClampEnabled()`,
+    /// `IsFillModeNonSolidEnabled()`, `IsSampleRateShadingEnabled()`, `IsIndependentBlendEnabled()`,
+    /// `IsLogicOpEnabled()`, `IsDualSrcBlendEnabled()`, `IsDepthBiasClampEnabled()` and
+    /// `IsDepthBoundsEnabled()` report the result, which the graph uses to
     /// reject a `PSODesc` declaration that needs a feature the device lacks (M13a, #405). The core 1.2
     /// depth/stencil resolve properties are queried whether or not any resolve is declared, and exposed
     /// through `GetDepthStencilResolveProperties()`; depth/stencil resolve has no feature bit to enable.
@@ -511,6 +561,14 @@ public:
     /// `VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT` is a capability request, like the mesh one: it
     /// needs the extension requested, is replaced by the device's struct, and leaving its field false does
     /// not disable the feature the extension request enables.
+
+    /// Requesting `VK_EXT_sample_locations` enables sample locations (M13c, #405): the extension has no
+    /// feature bit, so the request itself is the enablement and there is no feature struct to append. Its
+    /// capabilities are queried whether or not it was requested: `GetSampleLocationProperties()` returns
+    /// the `VkPhysicalDeviceSampleLocationsPropertiesEXT` and `GetMaxSampleLocationGridSize()` the
+    /// per-count maximum grid from `vkGetPhysicalDeviceMultisamplePropertiesEXT`.
+    /// `IsSampleLocationsSupported()` and `IsSampleLocationsEnabled()` report the extension state, and the
+    /// graph rejects a `PSODesc` that declares sample locations on a device that did not enable it.
     ///
     /// Ray query, the ray-tracing pipeline and acceleration structures are three runtime tiers with their
     /// own extensions and features: `VK_KHR_ray_query` (`rayQuery`), `VK_KHR_ray_tracing_pipeline`
@@ -1008,10 +1066,22 @@ private:  // Members
     bool m_bLogicOpEnabled = false;
     bool m_bDualSrcBlendEnabled = false;
     bool m_bDepthBiasClampEnabled = false;
+    bool m_bDepthBoundsEnabled = false;
     /// Core 1.2 depth/stencil resolve capabilities queried at device creation; there is no feature bit to
     /// enable, only the resolve modes the selected device supports (VUIDs 06102-06105).
     VkPhysicalDeviceDepthStencilResolveProperties m_depthStencilResolveProperties{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES};
+    /// VK_EXT_sample_locations state (M13c, #405): the extension is properties-only, so the request is the
+    /// enablement and there is no feature struct to append. Supported and enabled are separate because a
+    /// device can expose the extension without the caller requesting it.
+    bool m_bSampleLocationsSupported = false;
+    bool m_bSampleLocationsEnabled = false;
+    /// The capabilities of the extension, queried at device creation when the extension is exposed.
+    VkPhysicalDeviceSampleLocationsPropertiesEXT m_sampleLocationProperties{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT};
+    /// Per-count maximum sample-location grids from vkGetPhysicalDeviceMultisamplePropertiesEXT, queried
+    /// for every sample count (1..64) at device creation; the index is the bit position of the count.
+    std::array<VkExtent2D, 7> m_sampleLocationMaxGridSizes{};
     /// Optional feature tiers: supported bits are queried at device creation whether or not the caller
     /// requests the extension; enabled bits are set when the requested extension/feature is enabled. The
     /// array is the single source for every tier query and tier-based stage/validation decision.

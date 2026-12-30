@@ -815,6 +815,10 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     m_rayTracingPipelineFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
     m_meshShaderFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
     m_vertexInputDynamicStateFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
+    m_bSampleLocationsSupported = false;
+    m_bSampleLocationsEnabled = false;
+    m_sampleLocationProperties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT};
+    m_sampleLocationMaxGridSizes = {};
 
     // Find supported queue
     uint32_t queueFamilyCount = 0;
@@ -1021,6 +1025,7 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     const bool bRayQueryRequested = isRequested(VK_KHR_RAY_QUERY_EXTENSION_NAME);
     const bool bRayTracingPipelineRequested = isRequested(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
     const bool bVertexInputDynamicStateRequested = isRequested(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
+    const bool bSampleLocationsRequested = isRequested(VK_EXT_SAMPLE_LOCATIONS_EXTENSION_NAME);
 
     // Query support whether or not the caller asked, so the test/device line can state an unsupported row
     // rather than omit it (docs/DescriptorHeap-Bindless-Design.md §3). The extension and the feature are
@@ -1106,6 +1111,32 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         VkPhysicalDeviceProperties2 customBorderProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         customBorderProperties.pNext = &m_customBorderColorProperties;
         vkGetPhysicalDeviceProperties2(m_physicalDevice, &customBorderProperties);
+    }
+
+    // Sample locations (M13c, #405) are an extension with no feature bit: requesting
+    // VK_EXT_sample_locations is the enablement. Its capabilities are queried whether or not the caller
+    // asked, so the device line and the graph can state them. The per-count maximum grid comes from
+    // vkGetPhysicalDeviceMultisamplePropertiesEXT, an instance-level entry point resolved here; the grid
+    // differs per sample count, so every count is queried rather than assumed equal.
+    m_bSampleLocationsSupported =
+        HasDeviceExtension(vSupportedDeviceExtensions, VK_EXT_SAMPLE_LOCATIONS_EXTENSION_NAME);
+    if (m_bSampleLocationsSupported)
+    {
+        VkPhysicalDeviceProperties2 sampleLocationQuery{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        sampleLocationQuery.pNext = &m_sampleLocationProperties;
+        vkGetPhysicalDeviceProperties2(m_physicalDevice, &sampleLocationQuery);
+        const auto pfnMultisampleProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceMultisamplePropertiesEXT>(
+            vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceMultisamplePropertiesEXT"));
+        if (pfnMultisampleProperties != nullptr)
+        {
+            for (uint32_t i = 0; i < static_cast<uint32_t>(m_sampleLocationMaxGridSizes.size()); ++i)
+            {
+                VkMultisamplePropertiesEXT multisampleProperties{VK_STRUCTURE_TYPE_MULTISAMPLE_PROPERTIES_EXT};
+                pfnMultisampleProperties(m_physicalDevice, static_cast<VkSampleCountFlagBits>(1u << i),
+                                         &multisampleProperties);
+                m_sampleLocationMaxGridSizes[i] = multisampleProperties.maxSampleLocationGridSize;
+            }
+        }
     }
 
     // Ray query, the ray-tracing pipeline and acceleration structures are three separate tiers, each with
@@ -1567,6 +1598,11 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
         m_featureTiers[static_cast<size_t>(FeatureTier::VertexInputDynamicState)].bEnabled = true;
     }
 
+    // Sample locations (M13c, #405) have no feature bit: the extension request is the enablement. The
+    // request was verified against the extensions the device reported above, so a requested extension is
+    // supported; there is no feature struct to append and no caller struct to verify.
+    m_bSampleLocationsEnabled = bSampleLocationsRequested;
+
     // Verify caller-owned feature structs the device chains unchanged against a fresh physical-device query,
     // and link them after the device-owned structs. A known struct whose extension was not requested cannot
     // enable anything and is reported by name; a struct this device does not name is passed through as
@@ -1775,6 +1811,7 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     m_bLogicOpEnabled = supported2.features.logicOp == VK_TRUE;
     m_bDualSrcBlendEnabled = supported2.features.dualSrcBlend == VK_TRUE;
     m_bDepthBiasClampEnabled = supported2.features.depthBiasClamp == VK_TRUE;
+    m_bDepthBoundsEnabled = supported2.features.depthBounds == VK_TRUE;
     features2.features.depthClamp = supported2.features.depthClamp;
     features2.features.fillModeNonSolid = supported2.features.fillModeNonSolid;
     features2.features.sampleRateShading = supported2.features.sampleRateShading;
@@ -1782,11 +1819,13 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     features2.features.logicOp = supported2.features.logicOp;
     features2.features.dualSrcBlend = supported2.features.dualSrcBlend;
     features2.features.depthBiasClamp = supported2.features.depthBiasClamp;
+    features2.features.depthBounds = supported2.features.depthBounds;
 
-    // Optional rasterization features and the core 1.2 depth/stencil resolve properties, on one line after the
-    // optional features have been recorded: a depth/stencil resolve declaration is accepted or rejected by name
-    // from what this device reports, so the run states it. Alpha-to-coverage is core Vulkan functionality with no
-    // feature bit and is not reported.
+    // Optional rasterization features, the core 1.2 depth/stencil resolve properties and the
+    // VK_EXT_sample_locations enablement, on one line after the optional features have been recorded: a
+    // depth/stencil resolve declaration is accepted or rejected by name from what this device reports, so
+    // the run states it. Alpha-to-coverage is core Vulkan functionality with no feature bit and is not
+    // reported.
     std::cerr << "[device] " << deviceProperties.deviceName
               << ": optional raster: depthClamp=" << (IsDepthClampEnabled() ? "on" : "off")
               << ", fillModeNonSolid=" << (IsFillModeNonSolidEnabled() ? "on" : "off")
@@ -1795,12 +1834,14 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
               << ", logicOp=" << (IsLogicOpEnabled() ? "on" : "off")
               << ", dualSrcBlend=" << (IsDualSrcBlendEnabled() ? "on" : "off")
               << ", depthBiasClamp=" << (IsDepthBiasClampEnabled() ? "on" : "off")
-              << "; depth/stencil resolve: depthModes=0x" << std::hex
-              << static_cast<uint32_t>(m_depthStencilResolveProperties.supportedDepthResolveModes) << " stencilModes=0x"
+              << ", depthBounds=" << (IsDepthBoundsEnabled() ? "on" : "off") << "; depth/stencil resolve: depthModes=0x"
+              << std::hex << static_cast<uint32_t>(m_depthStencilResolveProperties.supportedDepthResolveModes)
+              << " stencilModes=0x"
               << static_cast<uint32_t>(m_depthStencilResolveProperties.supportedStencilResolveModes) << std::dec
               << " independentResolve=" << static_cast<uint32_t>(m_depthStencilResolveProperties.independentResolve)
               << " independentResolveNone="
-              << static_cast<uint32_t>(m_depthStencilResolveProperties.independentResolveNone) << std::endl;
+              << static_cast<uint32_t>(m_depthStencilResolveProperties.independentResolveNone)
+              << "; sample locations: " << (IsSampleLocationsEnabled() ? "on" : "off") << std::endl;
 
     // Handle queue family indices and add them to the device creation info
 
@@ -2178,9 +2219,15 @@ void VkRenderDevice::DestroyDevice()
     m_bLogicOpEnabled = false;
     m_bDualSrcBlendEnabled = false;
     m_bDepthBiasClampEnabled = false;
+    m_bDepthBoundsEnabled = false;
     // Supported stays recorded (the physical device did not change); the logical device's enabled state
     // does not outlive it. A later CreateDevice resets the whole array before querying again.
     for (FeatureTierStatus& status : m_featureTiers) status.bEnabled = false;
+    // Sample locations follow the same convention: the extension stays recorded as supported, the
+    // enablement and the queried capabilities do not outlive the logical device.
+    m_bSampleLocationsEnabled = false;
+    m_sampleLocationProperties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT};
+    m_sampleLocationMaxGridSizes = {};
     m_meshShaderFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
     m_vertexInputDynamicStateFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
     m_bCustomBorderColorEnabled = false;

@@ -1187,11 +1187,6 @@ An unrecognised bit renders as `0x…` rather than disappearing, so a new stage 
 
 **Returns** — A name such as `COLOR_ATTACHMENT_OUTPUT` or `EARLY_FRAGMENT\|LATE_FRAGMENT`.
 
-<a id="namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea"></a>
-### `constexpr uint32_t MAX_COLOR_ATTACHMENTS`
-
-Maximum number of color attachments a node can declare.
-
 <a id="namespacemuyo11rendergraph1aacc19cd32b7d579aeed06873ed6e9a43"></a>
 ### `std::string Muyo::RenderGraph::NameOfAccesses(VkAccessFlags2 accesses)`
 
@@ -1202,6 +1197,11 @@ Render an access mask as names, joined by `\|`, with `NONE` for an empty mask.
 | `accesses` | Access mask to render. |
 
 **Returns** — A name such as `SHADER_READ`, with unrecognised bits rendered as `0x…`.
+
+<a id="namespacemuyo11rendergraph1a3830d8261bc33aa5870004dc279149ea"></a>
+### `constexpr uint32_t MAX_COLOR_ATTACHMENTS`
+
+Maximum number of color attachments a node can declare.
 
 <a id="namespacemuyo11rendergraph1ac22afcb9ea526693d531ac61db6e6811"></a>
 ### `enum class BlendFactor`
@@ -1248,6 +1248,17 @@ This is what a person reads in a log and what the debug panel's text tab shows, 
 
 **Returns** — A multi-line block.
 
+<a id="namespacemuyo11rendergraph1a2cfc87ec83762d8cf6118e8c12ac5375"></a>
+### `constexpr const char * Muyo::RenderGraph::NameOf(ResolveMode mode)`
+
+Names a resolve mode, for diagnostics.
+
+| Parameter | Description |
+| --- | --- |
+| `mode` | The resolve mode to name. |
+
+**Returns** — The name used in diagnostics.
+
 <a id="namespacemuyo11rendergraph1a27096613f1b397d55be9442032811e4f"></a>
 ### `constexpr VkBlendFactor Muyo::RenderGraph::ToVkBlendFactor(BlendFactor blendFactor)`
 
@@ -1262,22 +1273,6 @@ Maps [BlendFactor](#namespacemuyo11rendergraph1ac22afcb9ea526693d531ac61db6e6811
 **Throws**
 
 - `std::invalid_argument` — when `blendFactor` is not one of its enumerators.
-
-<a id="namespacemuyo11rendergraph1a2cfc87ec83762d8cf6118e8c12ac5375"></a>
-### `constexpr const char * Muyo::RenderGraph::NameOf(ResolveMode mode)`
-
-Names a resolve mode, for diagnostics.
-
-| Parameter | Description |
-| --- | --- |
-| `mode` | The resolve mode to name. |
-
-**Returns** — The name used in diagnostics.
-
-<a id="namespacemuyo11rendergraph1a4ba5a1de8d808eaca6a66aa2b261eac1"></a>
-### `enum class BlendOp`
-
-Blend operation.
 
 <a id="namespacemuyo11rendergraph1ab87949e827a652da14f353f2de458c71"></a>
 ### `TraceGraph Muyo::RenderGraph::ToGraph(const RenderGraphTrace &trace)`
@@ -1326,6 +1321,11 @@ Render a graph as a Mermaid flowchart, which GitHub renders inline in issues, pu
 | `graph` | Graph to render. |
 
 **Returns** — A Mermaid document.
+
+<a id="namespacemuyo11rendergraph1a4ba5a1de8d808eaca6a66aa2b261eac1"></a>
+### `enum class BlendOp`
+
+Blend operation.
 
 <a id="namespacemuyo11rendergraph1aa7b12f28038f5d58efbce5c667eb8887"></a>
 ### `constexpr VkBlendOp Muyo::RenderGraph::ToVkBlendOp(BlendOp blendOp)`
@@ -1444,24 +1444,6 @@ Reports whether a Vulkan dynamic-state list contains `state`.
 
 **Returns** — True when `states` contains `state`.
 
-<a id="namespacemuyo11rendergraph1abc8869cee7235d63c3a1c6bbb5d19433"></a>
-### `void Muyo::RenderGraph::ValidateGraphicsShaderStages(std::span<const VkShaderStageFlagBits> shaderStages, std::string_view nodeName={})`
-
-Validate a graphics pipeline's shader stage layout.
-
-A graphics pipeline uses one of three stage sets: vertex + fragment, mesh + fragment, or task + mesh + fragment. The render graph derives a node's layout from its shaders' reflection; this function is the single definition of a valid layout, and [BuildPSODescVulkanState](#namespacemuyo11rendergraph1af7ba6f3a5097bfc904a77ab3f0278734) and [CreatePipelineFromPSODesc](#namespacemuyo11rendergraph1abc138702fbc13f82106c9e37e75891dd) call it too, so a direct caller gets the same named rejection.
-
-Stage order is not significant: the validator checks the set of stages.
-
-| Parameter | Description |
-| --- | --- |
-| `shaderStages` | Stages of the pipeline's shader modules, one per module. |
-| `nodeName` | Name prefixed to the error message; empty when there is no node. |
-
-**Throws**
-
-- `std::runtime_error` — if `shaderStages` is empty, contains a stage more than once, mixes vertex with mesh or task stages, omits a fragment stage, declares a task stage without a mesh stage, or names a stage a graphics pipeline cannot use; the message names the rejected stage and, when given, the node.
-
 <a id="namespacemuyo1a8645ad062527c1de7560040baff898f0"></a>
 ### `VkShaderModule Muyo::CreateShaderModule(VkDevice device, const std::vector<char> &code)`
 
@@ -1497,6 +1479,24 @@ Opens the file in binary mode and returns its whole content as `char`s. The size
 
 See also: [ReadSpirvFile](#namespacemuyo1a98615242afb7dc1685e77028f6144dc4)
 
+<a id="namespacemuyo11rendergraph1abc8869cee7235d63c3a1c6bbb5d19433"></a>
+### `void Muyo::RenderGraph::ValidateGraphicsShaderStages(std::span<const VkShaderStageFlagBits> shaderStages, std::string_view nodeName={})`
+
+Validate a graphics pipeline's shader stage layout.
+
+A graphics pipeline uses one of three stage sets: vertex + fragment, mesh + fragment, or task + mesh + fragment. The render graph derives a node's layout from its shaders' reflection; this function is the single definition of a valid layout, and [BuildPSODescVulkanState](#namespacemuyo11rendergraph1af7ba6f3a5097bfc904a77ab3f0278734) and [CreatePipelineFromPSODesc](#namespacemuyo11rendergraph1abc138702fbc13f82106c9e37e75891dd) call it too, so a direct caller gets the same named rejection.
+
+Stage order is not significant: the validator checks the set of stages.
+
+| Parameter | Description |
+| --- | --- |
+| `shaderStages` | Stages of the pipeline's shader modules, one per module. |
+| `nodeName` | Name prefixed to the error message; empty when there is no node. |
+
+**Throws**
+
+- `std::runtime_error` — if `shaderStages` is empty, contains a stage more than once, mixes vertex with mesh or task stages, omits a fragment stage, declares a task stage without a mesh stage, or names a stage a graphics pipeline cannot use; the message names the rejected stage and, when given, the node.
+
 <a id="namespacemuyo11rendergraph1a5e0867d886e3a199f28b6f7a0de78f10"></a>
 ### `bool Muyo::RenderGraph::IsMeshPipeline(std::span<const VkShaderStageFlagBits> shaderStages)`
 
@@ -1530,7 +1530,7 @@ A table indexed by the enum, for the reason [ToVkIndexed](#namespacemuyo11render
 
 Fill `state` with the Vulkan pipeline state that `psoDesc` describes, without creating a pipeline.
 
-The conversion validates the descriptor's caller-supplied values and its optional feature prerequisites before any Vulkan call: the blend attachment count is bounded, declarations needing `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend`, `depthBiasClamp` or `vertexInputDynamicState` are checked against `featureSupport`, and the sample count, `minSampleShading`, stencil operations and enum fields are validated. A declaration whose used attachment entries differ must set `independentBlendEnable`; when it is false the entries must be identical (`VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605`). `alphaToCoverageEnable` is core Vulkan state with no feature bit, so it is converted unconditionally. The graph calls this with the node's name, the device's enabled features and the node's derived stage layout; callers outside a graph can leave `nodeName` empty and pass the capabilities of their device.
+The conversion validates the descriptor's caller-supplied values and its optional feature prerequisites before any Vulkan call: the blend attachment count is bounded, declarations needing `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `depthBounds`, `independentBlend`, `logicOp`, `dualSrcBlend`, `depthBiasClamp`, `vertexInputDynamicState` or `VK_EXT_sample_locations` support are checked against `featureSupport`; the sample count, `minSampleShading`, stencil operations and enum fields are validated. Enabled sample locations are checked against the extension's rules (per-pixel count bit and rasterization-sample equality, per-count grid divisibility, entry count and coordinate range). A declaration whose used attachment entries differ must set `independentBlendEnable`; when it is false the entries must be identical (`VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605`). `alphaToCoverageEnable` is core Vulkan state with no feature bit, so it is converted unconditionally. The graph calls this with the node's name, the device's enabled features and the node's derived stage layout; callers outside a graph can leave `nodeName` empty and pass the capabilities of their device.
 
 Vertex input follows [PSODesc::vertexInputMode](#structmuyo11rendergraph11psodesc1af4ddbb2df7a39b2552a2d8d22b281071). `BUILTIN` resolves `vertexType` through [ToVertexLayout](#namespacemuyo11rendergraph1a2b3aac2a2880ae2b4565c3528b38a429), `CUSTOM` uses [PSODesc::vertexInput](#structmuyo11rendergraph11psodesc1a3f63301bedd6f5c8b102279869ded7d6), and `NONE` produces an explicit zero-binding, zero-attribute state. The resolved layout is validated against the binding/attribute rules (distinct locations and bindings, attributes referencing declared bindings, non-zero stride, offset inside the stride, input rate, defined format) and against the `featureSupport` limits (`maxVertexInputBindings`, `maxVertexInputAttributes`, `maxVertexInputBindingStride`, `maxVertexInputAttributeOffset`, defaulting to the Vulkan minimum limits). A `CUSTOM` layout with no bindings or no attributes, a `BUILTIN`/`NONE` declaration that leaves [PSODesc::vertexInput](#structmuyo11rendergraph11psodesc1a3f63301bedd6f5c8b102279869ded7d6) filled, and any custom layout on a mesh pipeline are rejected by name.
 
@@ -1656,6 +1656,9 @@ Depth and stencil state.
 | <a id="structmuyo11rendergraph11depthstencilstate1adfbe696f7f70cc68d61823f11cafe539"></a> `bool depthTestEnable` | Enable depth testing. |
 | <a id="structmuyo11rendergraph11depthstencilstate1a8f2c960c1abd669be661ada0820468e4"></a> `bool depthWriteEnable` | Enable depth writes. |
 | <a id="structmuyo11rendergraph11depthstencilstate1a7e8595db9487d6e576863198148661e0"></a> `CompareOp depthCompare` | Depth comparison operation. |
+| <a id="structmuyo11rendergraph11depthstencilstate1ae02e98e9931159bf018f8c51e6c430d7"></a> `bool depthBoundsTestEnable` | Enable depth bounds testing; requires the Vulkan `depthBounds` feature, which the graph's device enables when the physical device reports it (VUID-VkPipelineDepthStencilStateCreateInfo- depthBoundsTestEnable-00598).<br><br>Only meaningful with the depth test on. |
+| <a id="structmuyo11rendergraph11depthstencilstate1a39383da447f2d789a1b01435151e7625"></a> `float depthBoundsMinValue` | Lower depth bound; finite, in [0, 1] and no greater than [depthBoundsMaxValue](#structmuyo11rendergraph11depthstencilstate1aef7711dcafc440bb6344ee65c7995f20).<br><br>This conversion enforces [0, 1] unconditionally (VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-02510); the spec relaxes the range with `VK_EXT_depth_range_unrestricted`, which M13c does not request. |
+| <a id="structmuyo11rendergraph11depthstencilstate1aef7711dcafc440bb6344ee65c7995f20"></a> `float depthBoundsMaxValue` | Upper depth bound; finite, in [0, 1] (VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-02510) and no smaller than [depthBoundsMinValue](#structmuyo11rendergraph11depthstencilstate1a39383da447f2d789a1b01435151e7625) (VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-10913). |
 | <a id="structmuyo11rendergraph11depthstencilstate1a5e5fda193e0db2ef0d08784f0530b702"></a> `bool stencilEnable` | Enable stencil testing. |
 | <a id="structmuyo11rendergraph11depthstencilstate1a8d134bbd2ef58527ddaf41346b905063"></a> `StencilOpState front` | Front-face stencil state. |
 | <a id="structmuyo11rendergraph11depthstencilstate1a2b90fb9ea1fe722e5c6216dc3306d5a9"></a> `StencilOpState back` | Back-face stencil state. |
@@ -1691,6 +1694,33 @@ Blend state for all color attachments of a node.
 | <a id="structmuyo11rendergraph11blendstate1afa2fa86a3bbe066d95718c2a327b3b21"></a> `LogicOp logicOp` | Logic operation applied to each active colour attachment when [logicOpEnable](#structmuyo11rendergraph11blendstate1a257302e3ed6575858d89cbda2f614c1e) is true (`VUID-VkPipelineColorBlendStateCreateInfo-logicOpEnable-00607`).<br><br>Ignored by Vulkan when [logicOpEnable](#structmuyo11rendergraph11blendstate1a257302e3ed6575858d89cbda2f614c1e) is false; still converted, validated and recorded in the pipeline key. |
 | <a id="structmuyo11rendergraph11blendstate1a255896522bd54affddb2ed6bb2f3de25"></a> `bool dynamicBlendConstants` | Make blend constants dynamic: equivalent to adding `DynamicState::BLEND_CONSTANTS` to [PSODesc::dynamicStates](#structmuyo11rendergraph11psodesc1a2988dcb577d0975b9c80678ee3bd1521).<br><br>The pipeline enables `VK_DYNAMIC_STATE_BLEND_CONSTANTS` and the graph calls `vkCmdSetBlendConstants` at `BeginRendering` with [blendConstants](#structmuyo11rendergraph11blendstate1a2245ec812b206ce168539b2bf44a76eb). A node callback may override them with `vkCmdSetBlendConstants` before its draws. A direct caller of [CreatePipelineFromPSODesc](#namespacemuyo11rendergraph1abc138702fbc13f82106c9e37e75891dd) that makes blend constants dynamic must call `vkCmdSetBlendConstants` itself before drawing. |
 
+<a id="structmuyo11rendergraph11samplelocation"></a>
+### `struct Muyo::RenderGraph::SampleLocation`
+
+One sample's position within a pixel, in the extension's coordinate space.
+
+Mirrors `VkSampleLocationEXT`: two floats. [BuildPSODescVulkanState](#namespacemuyo11rendergraph1af7ba6f3a5097bfc904a77ab3f0278734) requires every entry to be finite and to lie within `PSODescFeatureSupport::sampleLocationCoordinateRange`.
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11samplelocation1a324f6180f1923419e6dfb8b494b531ae"></a> `float x` | Horizontal position; 0.0 is the pixel centre. |
+| <a id="structmuyo11rendergraph11samplelocation1a6e74f3566991005721ffb128cf0c9905"></a> `float y` | Vertical position; 0.0 is the pixel centre. |
+
+<a id="structmuyo11rendergraph11samplelocationsstate"></a>
+### `struct Muyo::RenderGraph::SampleLocationsState`
+
+`VK_EXT_sample_locations` pipeline state: where each sample of a pixel sits.
+
+Enabling it chains `VkPipelineSampleLocationsStateCreateInfoEXT` into the pipeline and requires [PSODescFeatureSupport::sampleLocations](#structmuyo11rendergraph11psodescfeaturesupport1a2dd48e73c2ff8b2a32d9643adc48d37a). [sampleLocationsPerPixel](#structmuyo11rendergraph11samplelocationsstate1ac845527af28bbdb5996fa2fcd7d80b22) must equal [MultisampleState::sampleCount](#structmuyo11rendergraph11multisamplestate1ab2dac4b3e098a1faeca4058368016164) (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07612`), each grid dimension must evenly divide the device's per-sample-count maximum (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07610` for width, `-07611` for height), and [sampleLocations](#structmuyo11rendergraph11samplelocationsstate1a96e03c7888fc1f93c8d24dc65a927eb7) must hold exactly `[sampleLocationsPerPixel](#structmuyo11rendergraph11samplelocationsstate1ac845527af28bbdb5996fa2fcd7d80b22) * [sampleLocationGridWidth](#structmuyo11rendergraph11samplelocationsstate1a1e186debdc56a7e5d8c2894d126368bd) * [sampleLocationGridHeight](#structmuyo11rendergraph11samplelocationsstate1a67872dc222e5a37ca79cae9c1b0a4894)` entries (`VUID-VkSampleLocationsInfoEXT-sampleLocationsCount-01527`).
+
+| Member | Description |
+| --- | --- |
+| <a id="structmuyo11rendergraph11samplelocationsstate1ad0292a0d56dec457a485c32cc1c3dfa7"></a> `bool sampleLocationsEnable` | Chain the state into the pipeline; requires device support. |
+| <a id="structmuyo11rendergraph11samplelocationsstate1ac845527af28bbdb5996fa2fcd7d80b22"></a> `uint8_t sampleLocationsPerPixel` | Samples per pixel for the location grid: one of 1, 2, 4, 8, 16, 32 or 64, and its bit must be set in [PSODescFeatureSupport::sampleLocationSampleCounts](#structmuyo11rendergraph11psodescfeaturesupport1ab5d2f903aeab22e0bb7af061bcc13e0a) (`VUID-VkSampleLocationsInfoEXT-sampleLocationsPerPixel-01526`). |
+| <a id="structmuyo11rendergraph11samplelocationsstate1a1e186debdc56a7e5d8c2894d126368bd"></a> `uint32_t sampleLocationGridWidth` | Grid width; at least 1 and at most the device's maximum. |
+| <a id="structmuyo11rendergraph11samplelocationsstate1a67872dc222e5a37ca79cae9c1b0a4894"></a> `uint32_t sampleLocationGridHeight` | Grid height; at least 1 and at most the device's maximum. |
+| <a id="structmuyo11rendergraph11samplelocationsstate1a96e03c7888fc1f93c8d24dc65a927eb7"></a> `std::vector<SampleLocation> sampleLocations` | One position per grid cell times samples per pixel, in row-major order; see [SampleLocation](#structmuyo11rendergraph11samplelocation). |
+
 <a id="structmuyo11rendergraph11multisamplestate"></a>
 ### `struct Muyo::RenderGraph::MultisampleState`
 
@@ -1701,7 +1731,9 @@ Multisample state.
 | <a id="structmuyo11rendergraph11multisamplestate1ab2dac4b3e098a1faeca4058368016164"></a> `uint8_t sampleCount` | Number of samples per pixel; one of 1, 2, 4, 8, 16, 32 or 64.<br><br>For a graphics node with shaders, the graph requires it to equal the sample count of every rendered attachment and rejects a mismatch at `Build()` naming the node, the attachment image(s) and this value; [alphaToCoverageEnable](#structmuyo11rendergraph11multisamplestate1ac286a7027e25ebc9c1f4fcc10a574041) is applied with no optional feature bit. |
 | <a id="structmuyo11rendergraph11multisamplestate1ad13d718b9199f8b46bc978292f4660e7"></a> `bool sampleShadingEnable` | Enable sample shading; requires the device's `sampleRateShading` feature. |
 | <a id="structmuyo11rendergraph11multisamplestate1aa995fa2495eb764f3e0aa4ebaf5ef308"></a> `float minSampleShading` | Minimum fraction of sample shading; finite and in [0, 1]. |
-| <a id="structmuyo11rendergraph11multisamplestate1ac286a7027e25ebc9c1f4fcc10a574041"></a> `bool alphaToCoverageEnable` | Generate coverage from the fragment's alpha.<br><br>The graph applies this to the pipeline's `VkPipelineMultisampleStateCreateInfo::alphaToCoverageEnable` and records it in the pipeline key. Alpha-to-coverage is core Vulkan 1.0 functionality with no `VkPhysicalDeviceFeatures` bit (the feature struct carries `alphaToOne`, not `alphaToCoverage`), so there is nothing to enable, query or reject; the field reaches the pipeline whenever the declaration sets it. Sample masks and sample locations are owned by M13 (#405), not here. |
+| <a id="structmuyo11rendergraph11multisamplestate1ac286a7027e25ebc9c1f4fcc10a574041"></a> `bool alphaToCoverageEnable` | Generate coverage from the fragment's alpha.<br><br>The graph applies this to the pipeline's `VkPipelineMultisampleStateCreateInfo::alphaToCoverageEnable` and records it in the pipeline key. Alpha-to-coverage is core Vulkan 1.0 functionality with no `VkPhysicalDeviceFeatures` bit (the feature struct carries `alphaToOne`, not `alphaToCoverage`), so there is nothing to enable, query or reject; the field reaches the pipeline whenever the declaration sets it. |
+| <a id="structmuyo11rendergraph11multisamplestate1afad226f55e9498863c7b4a50b882077c"></a> `std::vector<uint32_t> sampleMask` | Per-sample coverage mask, one bit per sample in `ceil([sampleCount](#structmuyo11rendergraph11multisamplestate1ab2dac4b3e098a1faeca4058368016164) / 32)` words.<br><br>Empty (the default) passes a null `pSampleMask`, which enables every sample; bits beyond [sampleCount](#structmuyo11rendergraph11multisamplestate1ab2dac4b3e098a1faeca4058368016164) are ignored by Vulkan. A mask holding fewer words than the sample count requires is rejected at [BuildPSODescVulkanState](#namespacemuyo11rendergraph1af7ba6f3a5097bfc904a77ab3f0278734). |
+| <a id="structmuyo11rendergraph11multisamplestate1a1f940a33faccebc3f1d73a4bffa083b5"></a> `SampleLocationsState sampleLocations` | Per-sample positions from `VK_EXT_sample_locations`; see [SampleLocationsState](#structmuyo11rendergraph11samplelocationsstate).<br><br>The default state chains nothing; enabling it requires the device's sample-locations support. |
 
 <a id="structmuyo11rendergraph11psodesc"></a>
 ### `struct Muyo::RenderGraph::PSODesc`
@@ -1738,6 +1770,7 @@ Optional device features a [PSODesc](#structmuyo11rendergraph11psodesc) declarat
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1addf75a1b82e46a671084d3baf7e02249"></a> `bool logicOp` | `VkPhysicalDeviceFeatures::logicOp` is enabled. |
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1add15d146d3c8bdada7ab81fc37d429bd"></a> `bool dualSrcBlend` | `VkPhysicalDeviceFeatures::dualSrcBlend` is enabled. |
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1a807cf3c79c2ad6628bb0d6f96a582097"></a> `bool depthBiasClamp` | `VkPhysicalDeviceFeatures::depthBiasClamp` is enabled. |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1af05552287574917be2b9eac4d7fa3e22"></a> `bool depthBounds` | `VkPhysicalDeviceFeatures::depthBounds` is enabled. |
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1a224acb186808f5c9e9aa249f1af3a8ed"></a> `bool meshShader` | `VK_EXT_mesh_shader`'s [meshShader](#structmuyo11rendergraph11psodescfeaturesupport1a224acb186808f5c9e9aa249f1af3a8ed) feature is enabled on the device. |
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1a13c0074a7261eb0e88f0e44ef2cc0d1b"></a> `bool taskShader` | `VK_EXT_mesh_shader`'s [taskShader](#structmuyo11rendergraph11psodescfeaturesupport1a13c0074a7261eb0e88f0e44ef2cc0d1b) feature is enabled on the device. |
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1adc481d948616baaba879d05b1ea4f150"></a> `bool vertexInputDynamicState` | `VK_EXT_vertex_input_dynamic_state`'s [vertexInputDynamicState](#structmuyo11rendergraph11psodescfeaturesupport1adc481d948616baaba879d05b1ea4f150) feature is enabled on the device; a declaration that lists `DynamicState::VERTEX_INPUT` requires it. |
@@ -1745,6 +1778,12 @@ Optional device features a [PSODesc](#structmuyo11rendergraph11psodesc) declarat
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1a0137d6a09984d731f5780139dcb3bb83"></a> `uint32_t maxVertexInputAttributes` | `VkPhysicalDeviceLimits::maxVertexInputAttributes`; defaults to the Vulkan minimum (16). |
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1a0df18c95fc4f817f1184425a5964b01c"></a> `uint32_t maxVertexInputBindingStride` | `VkPhysicalDeviceLimits::maxVertexInputBindingStride`; defaults to the Vulkan minimum (2048). |
 | <a id="structmuyo11rendergraph11psodescfeaturesupport1acadc249bd2e20657dd987ec6882b088c"></a> `uint32_t maxVertexInputAttributeOffset` | `VkPhysicalDeviceLimits::maxVertexInputAttributeOffset`; defaults to the Vulkan minimum (2047). |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1a2dd48e73c2ff8b2a32d9643adc48d37a"></a> `bool sampleLocations` | The VK_EXT_sample_locations extension is enabled on the device, not merely supported: a declaration that enables [MultisampleState::sampleLocations](#structmuyo11rendergraph11multisamplestate1a1f940a33faccebc3f1d73a4bffa083b5) requires the enablement, since the pipeline cannot chain `VkPipelineSampleLocationsStateCreateInfoEXT` without it. |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1ab25c12fa9f840971da53e518ecf95fa7"></a> `VkSampleLocationEXT sampleLocationCoordinateRangeMin` | `VkPhysicalDeviceSampleLocationsPropertiesEXT::sampleLocationCoordinateRange` lower bound; defaults to the Vulkan minimum (-1, -1). |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1a888f029de743cce4dbc8c5ecf4ccf72c"></a> `VkSampleLocationEXT sampleLocationCoordinateRangeMax` | `VkPhysicalDeviceSampleLocationsPropertiesEXT::sampleLocationCoordinateRange` upper bound; defaults to the Vulkan maximum (1, 1). |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1a7346f8411fe28dfd995d017b136fc0d9"></a> `VkExtent2D maxSampleLocationGridSize` | The [maxSampleLocationGridSize](#structmuyo11rendergraph11psodescfeaturesupport1a7346f8411fe28dfd995d017b136fc0d9) of `VkMultisamplePropertiesEXT` for the sample count being converted, as `vkGetPhysicalDeviceMultisamplePropertiesEXT` reports it; defaults to 16 x 16.<br><br>The graph fills it from the device for the node's `sampleCount`; each grid dimension must evenly divide it (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07610`/`-07611`). |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1a1ad6ac7b1779398fd3f08ed54a153bfd"></a> `uint32_t sampleLocationSubPixelBits` | `VkPhysicalDeviceSampleLocationsPropertiesEXT::sampleLocationSubPixelBits`; defaults to 4. |
+| <a id="structmuyo11rendergraph11psodescfeaturesupport1ab5d2f903aeab22e0bb7af061bcc13e0a"></a> `uint32_t sampleLocationSampleCounts` | `VkPhysicalDeviceSampleLocationsPropertiesEXT::sampleLocationSampleCounts`; defaults to every sample count bit (0x7F). |
 
 <a id="structmuyo11rendergraph11psodescvulkanstate"></a>
 ### `struct Muyo::RenderGraph::PSODescVulkanState`
@@ -1769,6 +1808,10 @@ A Vulkan pipeline-state snapshot whose create infos point into its own storage.
 | <a id="structmuyo11rendergraph11psodescvulkanstate1af4626894a269c6b7463c595d9ff56151"></a> `VertexInputLayout vertexInputLayout` | Storage [vertexInput](#structmuyo11rendergraph11psodescvulkanstate1ab08da14ab83bcbf89444563e6ff0bc13) points into (empty for a mesh pipeline). |
 | <a id="structmuyo11rendergraph11psodescvulkanstate1ab243012f41f07ffe6ca2ecd544712562"></a> `std::vector<VkDynamicState> dynamicStates` | Canonical effective dynamic-state list (`VkDynamicState` values in [DynamicState](#namespacemuyo11rendergraph1a855b1de99a16008315e53f8d4c95f396) order) the pipeline enables, including `VIEWPORT`, `SCISSOR` and the M13a dynamic-state flags.<br><br>The graph reads this to decide which states `BeginRendering` sets; [CreatePipelineFromPSODesc](#namespacemuyo11rendergraph1abc138702fbc13f82106c9e37e75891dd) passes it to the pipeline. |
 | <a id="structmuyo11rendergraph11psodescvulkanstate1a2386d2df2bd4418c03f990dd5bb6a1bb"></a> `std::array<VkPipelineColorBlendAttachmentState, MAX_COLOR_ATTACHMENTS> colorBlendAttachments` | Storage `colorBlending.pAttachments` points into. |
+| <a id="structmuyo11rendergraph11psodescvulkanstate1a3f9653ad98bab101cd67f2c204987449"></a> `std::vector<uint32_t> sampleMask` | Storage `multisample.pSampleMask` points into; empty when no mask is declared, and `multisample.pSampleMask` is then null (every sample enabled).<br><br>Owned by this non-copyable state: the vector buffer moves with the object, so a copy would leave `pSampleMask` naming the source's buffer - one more reason the copy and move operations are deleted above. |
+| <a id="structmuyo11rendergraph11psodescvulkanstate1a3be406e27f95580dd2e1d153a81c72f7"></a> `std::vector<VkSampleLocationEXT> sampleLocations` | Storage `sampleLocationsInfo.pSampleLocations` points into; empty when sample locations are not enabled.<br><br>Owned by this non-copyable state, like [sampleMask](#structmuyo11rendergraph11psodescvulkanstate1a3f9653ad98bab101cd67f2c204987449). |
+| <a id="structmuyo11rendergraph11psodescvulkanstate1a62bd8bd5f0e29eaa74d2119d18e9f986"></a> `VkSampleLocationsInfoEXT sampleLocationsInfo` | `VK_EXT_sample_locations` location info; zero-filled (`sType == 0`) when not enabled. |
+| <a id="structmuyo11rendergraph11psodescvulkanstate1a888233130a636e070ef9ac2f4237e0ea"></a> `VkPipelineSampleLocationsStateCreateInfoEXT sampleLocationsState` | Pipeline sample-locations state chained into the pipeline's `pNext`; zero-filled (`sType == 0`) when not enabled.<br><br>[CreatePipelineFromPSODesc](#namespacemuyo11rendergraph1abc138702fbc13f82106c9e37e75891dd) passes it to the builder. |
 
 
 <a id="pipelinecache8h"></a>

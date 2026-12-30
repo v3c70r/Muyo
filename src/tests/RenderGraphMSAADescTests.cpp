@@ -523,3 +523,54 @@ TEST_CASE("MSAA: alpha-to-coverage is core pipeline state and is part of the pip
     CHECK(keyWithout !=
           MakePipelineKey(QueueType::GRAPHICS, hashes, stages, fourSamples, formats, VK_FORMAT_UNDEFINED, {}));
 }
+
+// M13c (#405): depth bounds and sample locations are pipeline state, so the pipeline key distinguishes
+// them just like the alpha-to-coverage bit above.
+TEST_CASE("MSAA: depth bounds and sample locations are part of the pipeline key", "[MSAA][PSODesc][DeviceFree]")
+{
+    const std::vector<uint64_t> hashes{0x1234};
+    const std::vector<VkShaderStageFlagBits> stages{VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
+    const std::vector<VkFormat> formats{VK_FORMAT_R8G8B8A8_UNORM};
+    const auto makeKey = [&](const PSODesc& pso)
+    { return MakePipelineKey(QueueType::GRAPHICS, hashes, stages, pso, formats, VK_FORMAT_UNDEFINED, {}); };
+
+    PSODesc base{};
+    const std::string baseKey = makeKey(base);
+
+    PSODesc bounds{};
+    bounds.depthStencilState.depthBoundsTestEnable = true;
+    bounds.depthStencilState.depthBoundsMinValue = 0.25F;
+    bounds.depthStencilState.depthBoundsMaxValue = 0.75F;
+    CHECK(baseKey != makeKey(bounds));
+
+    PSODesc boundsSwapped{};
+    boundsSwapped.depthStencilState.depthBoundsTestEnable = true;
+    boundsSwapped.depthStencilState.depthBoundsMinValue = 0.75F;
+    boundsSwapped.depthStencilState.depthBoundsMaxValue = 0.25F;
+    CHECK(makeKey(bounds) != makeKey(boundsSwapped));
+
+    PSODesc locations{};
+    locations.multisampleState.sampleCount = 4;
+    locations.multisampleState.sampleLocations.sampleLocationsEnable = true;
+    locations.multisampleState.sampleLocations.sampleLocationsPerPixel = 4;
+    locations.multisampleState.sampleLocations.sampleLocationGridWidth = 2;
+    locations.multisampleState.sampleLocations.sampleLocationGridHeight = 2;
+    locations.multisampleState.sampleLocations.sampleLocations.assign(16, SampleLocation{0.25F, 0.25F});
+    CHECK(baseKey != makeKey(locations));
+
+    PSODesc locationsMoved{};
+    locationsMoved = locations;
+    locationsMoved.multisampleState.sampleLocations.sampleLocations[0].x = 0.5F;
+    CHECK(makeKey(locations) != makeKey(locationsMoved));
+
+    // The sample mask is pipeline state too: two declarations differing only in mask must not share a key.
+    PSODesc masked{};
+    masked.multisampleState.sampleCount = 4;
+    masked.multisampleState.sampleMask = {0x3};
+    CHECK(baseKey != makeKey(masked));
+
+    PSODesc maskWord{};
+    maskWord.multisampleState.sampleCount = 4;
+    maskWord.multisampleState.sampleMask = {0x5};
+    CHECK(makeKey(masked) != makeKey(maskWord));
+}
