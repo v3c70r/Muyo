@@ -42,6 +42,24 @@ commit that deprecated it (#87).
   `depthBounds` and compares the sample-location properties and per-count grids against the physical device;
   RDNA3/RDNA4 rows remain pending (#408), and alphaToOne and dynamic sample-locations state remain follow-ups
   (#434).
+- **GPU trace analysis, summaries and a duration lane view (#197, M2 analysis half).** `RenderGraphTrace.h`
+  gains `Analyse(trace)`, `Summarise(traces)` and `Diff(before, after)`: per-lane occupancy and bubbles with
+  the dependency edge that blocks each one (a producer ending strictly inside the gap; comparability is per
+  edge, same-family always and cross-family only under a shared clock domain, with skipped cross-family
+  producers flagged by `bCrossFamilySkipped`), and a critical path available when clocks are comparable,
+  every segment is measured and edges run in execution order. `Summarise` matches traces by node index and
+  flags topology mismatches; per-node durations are each node's own `TraceNode::gpu` interval, reduced to
+  nearest-rank p50/p95, and totals are per-trace execution spans (earliest valid begin to latest valid end)
+  reduced to p50/p95 only when every trace shares a clock domain. `Diff` reports per-node p50/p95 deltas and
+  the signed p50 span delta. `BuildLaneLayout` gains a duration axis when `scope.timestamps` is known and
+  shared-domain (measured blocks sit at their measured begin and span their duration, `zoom` scales the
+  axis, unmeasured/host blocks trail at `minSegmentWidth`) and falls back to the node-count sequence view
+  otherwise. The trace schema stays 4 (analysis is derived, never stored). Tests: device-free in
+  `src/tests/RenderGraphTimingTest.cpp`, `src/tests/RenderGraphTraceTest.cpp` and
+  `src/tests/RenderGraphLaneLayoutTest.cpp`; measured device smoke in `src/tests/RenderGraphTimingDeviceTests.cpp`.
+  The lane-view bubble overlay, the Tracy capture backend and pipeline-statistics queries remain #197
+  follow-ups. Per-node `nodes[].gpu` intervals may overlap under `TOP_OF_PIPE`/`BOTTOM_OF_PIPE` and are not
+  summed or used as critical-path weights; the critical path and occupancy use segment intervals.
 - **Depth/stencil attachments can be declared `READ_WRITE` (#433).** `K_USAGE_POLICIES` gains a
   `DEPTH_STENCIL_ATTACHMENT` + `READ_WRITE` row (EARLY/LATE_FRAGMENT_TESTS stages,
   `DEPTH_STENCIL_ATTACHMENT_READ | WRITE` access, `DEPTH_STENCIL_ATTACHMENT_OPTIMAL` layout); the existing
