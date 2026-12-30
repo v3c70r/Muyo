@@ -1,18 +1,17 @@
 # Roadmap: a visualized snapshot
 
-**Snapshot:** 2026-12-30, working branch `rg-b4-cleanup` at `6d7d86c` — one build-cleanup commit above
-
-master `277064a`, touching no source, so every measurement below holds for master; Batch 4's feature
-#433/#379/#381/#382/#385/#386, M13c of #405 and #197's analysis are under review and pending merge in
-other worktrees; final counts will be filled in after they land. **Adoption is complete and the library is
+**Snapshot:** 2026-12-30 on the Batch 4 branch `rg-batch4` (based on master `277064a`), after its commits
+land #433/#379/#381/#382/#385/#386, M13c of #405, #197's analysis half, #392's docs move and the
+roadmap/cleanup items; the branch awaits review and merge. **Adoption is complete and the library is
 extracted:** this repository builds `muyo_rg`, `muyo_device` and a test-only `muyo_debug`; the
 renderer (host, apps, pipeline, renderer-coupled tests, shaders, assets) lives in
 [muyo-renderer](https://github.com/v3c70r/muyo-renderer). P0, P2 and P3 are closed milestones; P1, L
-and Backlog remain open with **46 open Muyo issues** (P1 14, L 4, Backlog 18, and **10 carrying no
+and Backlog remain open with **39 open Muyo issues** (P1 12, L 4, Backlog 15, and **8 carrying no
 milestone** — the 2026-11-26 claim that every open Muyo issue carries a milestone no longer holds).
 The board also carries **27 open muyo-renderer issues** of the 32 open in that repository — five
 (#37, #51–#54) are off-board. December landed the capability batches M4–M13a/b (#398, #399, #404,
-#406, #397, #144, #403, #405). The B track is complete through B2.
+#406, #397, #144, #403, #405), and Batch 4 adds #433/#379/#381/#382/#385/#386, M13c of #405, #197's
+#analysis half and #392, and files follow-up #434. The B track is complete through B2.
 
 **Authority:** phase membership is the six GitHub milestones; an issue's state is its `Status`,
 `Critical path`, `Depends on` and `Debt` fields on the [project board](https://github.com/users/v3c70r/projects/3);
@@ -31,12 +30,12 @@ about. The view lives here so the contract there stays true.
 ```mermaid
 flowchart LR
     P0["P0 Frame synchronization<br/>closed · 10 done<br/>executor + timeline values"]
-    P1["P1 Graph parity<br/>open · 14<br/>cost + RT + device/heap"]
+    P1["P1 Graph parity<br/>open · 12<br/>cost + RT + device/heap"]
     B["B descriptor heap<br/>B0–B2 ✅ · B3/B4 future<br/>inside P1"]
     P2["P2 App adoption<br/>closed · 5 done<br/>helloVulkan fully on the graph"]
     P3["P3 Deprecation<br/>closed · 1 done<br/>RenderPassManager deleted"]
     L["L Library extraction<br/>open · 4<br/>extraction done · gate #72 + #383"]
-    BL["Backlog (after P3)<br/>open · 18<br/>tooling + deferred capabilities"]
+    BL["Backlog (after P3)<br/>open · 15<br/>tooling + deferred capabilities"]
     P0 --> P1 --> B --> P2 --> P3
     L -. constrains .-> P1
     P3 -. after it .-> BL
@@ -45,11 +44,11 @@ flowchart LR
 | Phase | Gate (from the milestone description) | State |
 | --- | --- | --- |
 | **P0** | Executor runs N in-flight executions; completion is per-queue timeline values; no frame boundary on the execution path. | **Met, closed.** 10 done, 0 open. |
-| **P1** | The graph renders the scene validation-clean with the capabilities (transfer/clear, transients, descriptors, pipeline caching). RT is a separate gate. The cost half is #59. | **Open, 14.** Adoption is complete; the app is fully graph-driven in muyo-renderer. Remaining: #59 cost (must choose a new reference because the legacy path is gone) with its timing source #197 (In Progress), the RT cluster #19/#223/#238, device/heap follow-ups #222/#233/#234/#262, and the rows filed since the last snapshot: #376, #379 (In Progress), #382 (In Progress), #400, #408 (hardware rows). |
+| **P1** | The graph renders the scene validation-clean with the capabilities (transfer/clear, transients, descriptors, pipeline caching). RT is a separate gate. The cost half is #59. | **Open, 12.** Adoption is complete; the app is fully graph-driven in muyo-renderer. Remaining: #59 cost (must choose a new reference because the legacy path is gone) with its timing/analysis source #197 (In Progress; the Tracy backend and pipeline statistics remain), the RT cluster #19/#223/#238, device/heap follow-ups #222/#233/#234/#262, and #376, #400, #408 (hardware rows). |
 | **P2** | `helloVulkan` renders through the graph; `RenderPassManager` is referenced only by its own files. Capability, not completeness. | **Met, closed.** 5 done, 0 open; the manager was deleted with #51. |
 | **P3** | `grep -rn "RenderPassManager" src/` is empty and `src/RenderPasses/` is gone; the diff is almost entirely deletions. | **Met, closed.** 1 done, 0 open (#51). |
 | **L** | A non-renderer consumer runs against the public surface only, with no `gap` row blocking it. | **Open, 4.** The extraction itself is done (#318). Consumers.md now carries **two** `gap` rows — **#383** (migrate off the retired device globals and convenience APIs of #324) and **#72** (the cooperative-matrix property fetch that crashes on NVIDIA + VVL 1.4.363) — so the gate does not close. Since the last snapshot #80, #293, #321 and #324 closed; the milestone description still cites closed #80 (stale, R47). Remaining: #72, #283, #325, #383. |
-| **Backlog** | Work the roadmap places after the first consumer adoption (complete) and P3. | **Open, 18.** None on the parity path. |
+| **Backlog** | Work the roadmap places after the first consumer adoption (complete) and P3. | **Open, 15.** None on the parity path. |
 
 ### B track inside P1
 
@@ -104,26 +103,22 @@ flowchart LR
    #283 (muyo-llm migrates to the graph-owned allocator of #272; the consumer still builds against
    the pre-#272 field).
 4. **Rows filed since the last snapshot.** #376 (reject heap shader modules declaring an
-   array-indexing capability the device did not enable), #379 (a CPU-node read of a GPU-written
-   transient runs before the write; In Progress), #382 (reject a kind-mismatched imported-resource
-   re-point at Execute; In Progress), #400 (acceleration-structure ownership and build integration)
-   and #408 (RDNA3/RDNA4 RADV rows and RDNA4 host setup).
+   array-indexing capability the device did not enable), #400 (acceleration-structure ownership and
+   build integration), #408 (RDNA3/RDNA4 RADV rows and RDNA4 host setup) and #434 (M13c follow-up:
+   alphaToOne, dynamic sample locations and hardware rows).
 5. **RT and heap follow-ups.** #19 hardening, #223 (RTX 3090 device loss), #238 (zero hits +
    teardown hang); #222 (custom-border sampler indices), #233 (NVIDIA member offsets), #234 (lazy
    builder-owned heap), #262 (NVIDIA array-member reads). These block a graph RT rebuild, not the
    deleted legacy path. muyo-renderer#18 is the Windows/RTX 3060 sibling of #223's shape;
    muyo-renderer#39 removes the NVIDIA workarounds once #262/#233 land.
-6. **The In Progress set.** #197, #379, #382 (P1); #381 (Auto* memory usage on a transient aborts
-   via VMA), #386 (fallback warning names the last-pinned device), #405 (Backlog); #385
-   (custom-border guard checks the entry point), #433 (no DEPTH_STENCIL READ_WRITE barrier policy)
-   (unmilestoned).
+6. **The In Progress set.** #197 remains In Progress for its Tracy backend and pipeline-statistics
+   follow-ups; the M13c remainder is #434 (alphaToOne, dynamic sample locations and hardware rows).
 7. **Single-item follow-ups.** #412 (move GPU-Driven-Renderer-Plan.md to muyo-renderer/docs and
-   leave a pointer — the pending doc move), #392 (the guide still spells graph memory usage as
-   `VMA_MEMORY_USAGE_*` after #293/#370), #402 (parallel command recording and thread-safe graph
-   state), #405's remainder (M13c only — M13a/b landed), #408 (hardware rows).
-8. **Backlog and renderer.** Muyo: the 18 Backlog rows in §4 — tooling (#25/#183/#303/#314/#322/
-   #332/#360/#373), device correctness (#281/#284/#290/#380), API (#188), and the M13c remainder
-   (#405). muyo-renderer: 32 open issues, five of them off-board (#37, #51–#54); CI (#4), asset
+   leave a pointer — the pending doc move), #402 (parallel command recording and thread-safe graph
+   state), #408 (hardware rows).
+8. **Backlog and renderer.** Muyo: the 15 Backlog rows in §4 — tooling (#25/#183/#303/#314/#322/
+   #332/#360/#373), device correctness (#281/#284/#290/#380), Graph API (#188, #402), and the M13c
+   follow-up (#434). muyo-renderer: 32 open issues, five of them off-board (#37, #51–#54); CI (#4), asset
    migrations (#2/#33), app defects (#26/#29), textures (#30), meshlets (#31/#51/#52), benchmark
    mode (#32), GPU-driven phase 1 (#34), M-batch follow-ups (#44/#45/#46), root-data TLAS migration
    (#40), GetBackingBufferUsage (#41), capture (#15), build hygiene (#13/#22), device-line fallback
@@ -131,8 +126,8 @@ flowchart LR
 
 ## 4. Open issues, by milestone
 
-Muyo — 46 open. Status is the board's `Status` field; CP is `Critical path`; a dash in Milestone
-means the issue carries no milestone (10 of them).
+Muyo — 39 open. Status is the board's `Status` field; CP is `Critical path`; a dash in Milestone
+means the issue carries no milestone (8 of them).
 
 | Milestone | # | Title | Area | CP | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -146,8 +141,6 @@ means the issue carries no milestone (10 of them).
 | P1 | #238 | B1b: heap RT on RTX 3090 produces no hits and hangs teardown | Ray tracing | No | Todo |
 | P1 | #262 | Heap StructuredBuffer reads of array-typed struct members return garbage on NVIDIA | Descriptors | No | Todo |
 | P1 | #376 | Descriptors: reject heap shader modules declaring an array-indexing capability the device did not enable, naming the feature | - | — | Todo |
-| P1 | #379 | Synchronization: a CPU-node read of a transient written by a GPU node runs before that write | - | — | In Progress |
-| P1 | #382 | Graph: reject a kind-mismatched imported-resource re-point at Execute instead of skipping its descriptor | - | — | In Progress |
 | P1 | #400 | RenderGraph: acceleration-structure ownership and build integration | Ray tracing | No | Todo |
 | P1 | #408 | Hardware: RDNA3/RDNA4 RADV rows and RDNA4 host setup (Mesa 26.3 + Vulkan SDK 1.4.363) | Tooling | No | Todo |
 | L | #72 | vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR crashes through a NULL chassis dispatch (NVIDIA + VVL 1.4.363) | Device | No | Todo |
@@ -167,21 +160,16 @@ means the issue carries no milestone (10 of them).
 | Backlog | #360 | Tooling: build the first-party consumers against master continuously | - | — | Todo |
 | Backlog | #373 | Tooling: docs generator orders shared-namespace members by source line | - | — | Todo |
 | Backlog | #380 | device: Destroy* handle helpers still take handles by value, unlike the Free* rule | - | — | Todo |
-| Backlog | #381 | Graph: Auto* memory usage on a transient buffer aborts via VMA instead of failing at Build | - | — | In Progress |
-| Backlog | #386 | VkRenderDevice: fallback warning's 'started on' names the last-pinned device after a prior fallback | - | — | In Progress |
-| Backlog | #392 | Docs: guide still spells graph memory usage as VMA_MEMORY_USAGE_* after #293/#370 | - | — | Todo |
 | Backlog | #402 | RenderGraph: parallel command recording and thread-safe graph state | Graph API | No | Todo |
-| Backlog | #405 | RenderGraph: complete dynamic pipeline state and generic vertex input | Graph API | No | In Progress |
+| Backlog | #434 | M13c follow-up: alphaToOne, dynamic sample locations and hardware rows | Graph API | — | Todo |
 | — | #334 | Graph API: post-split wording sweep — public headers still say 'engine' where the consumer is meant | Graph API | No | Todo |
 | — | #354 | docs: the deferred items of the documentation standard | Tooling | — | Todo |
-| — | #385 | DescriptorHeapService: custom-border guard checks the entry point, not VK_EXT_custom_border_color | Descriptors | — | In Progress |
 | — | #411 | docs: #409 review follow-ups — position_fetch KHR naming and evidence-index trim | - | — | Todo |
 | — | #412 | docs: move GPU-Driven-Renderer-Plan.md to muyo-renderer/docs and leave a pointer (#409 N3) | - | — | Todo |
 | — | #417 | M12b follow-up: imported per-subresource attachment views, queue/alias subresource transfers, layered rendering | - | — | Todo |
 | — | #423 | M4 follow-up: derivatives/image-int64 tiers, unknown caller feature structs, profiles-driven unsupported-tier coverage | - | — | Todo |
 | — | #426 | M11 follow-up: host-written cross-execution ownership, route-change handover and imported-resource ownership | - | — | Todo |
 | — | #430 | M7 follow-up: per-mode resolve arithmetic coverage and case comments | - | — | Todo |
-| — | #433 | rg: no DEPTH_STENCIL_ATTACHMENT READ_WRITE barrier policy — a depth-tested second writer cannot declare its read access | - | — | In Progress |
 
 ### muyo-renderer issues (no milestones; state is the Status field)
 
@@ -240,16 +228,19 @@ board fields are unknown.
 - `#322 ↔ muyo-renderer#22`: the same shared-output-dir pattern in each repository's CMakeLists.
 - `#412`: the pending doc move — GPU-Driven-Renderer-Plan.md to muyo-renderer/docs with a pointer;
   #411 is the #409 review follow-up on the same document trail.
-- `#405`: M13a/b landed; the open remainder is M13c only, and muyo-renderer#46 adopts it.
+- `#405`: M13a/b and M13c landed in Batch 4; the remaining follow-up is #434 (alphaToOne, dynamic
+  sample locations and hardware rows), and muyo-renderer#46 adopts the M13a/b/M13c state.
 - `#40 / #41 / #44 / #45 / #46`: renderer follow-ups whose library-side batches are closed
-  (#399 root-data TLAS, M6, #144 M7, #403 M11, #405 M13a/b); #400 (AS ownership and build
+  (#399 root-data TLAS, M6, #144 M7, #403 M11, #405 M13a/b/M13c); #400 (AS ownership and build
   integration) sits with #399 and muyo-renderer#40.
+- **Batch 4 (this branch)** closes #433, #379, #381, #382, #385, #386, #405 (M13c) and #392 on merge;
+  its follow-up #434 is filed and on the board.
 - `#402`: parallel command recording depends on thread-safe graph state — a library-side design,
 
-## 6. Reconciliation findings (2026-11-26 post-split sync; R47 from the 2026-12-30 refresh)
+## 6. Reconciliation findings (2026-11-26 post-split sync; R47–R48 from the 2026-12-30 refresh)
 
 R37–R46 are the 2026-11-26 post-split sync pass; R47 records the deviations found when this view
-was refreshed at `6d7d86c` on 2026-12-30.
+was refreshed at `6d7d86c` on 2026-12-30, and R48 records the Batch 4 landing.
 
 | # | Finding | Evidence | Action |
 | --- | --- | --- | --- |
@@ -264,6 +255,7 @@ was refreshed at `6d7d86c` on 2026-12-30.
 | R45 | The renderer's CMakeLists repeats #322's shared-output-dir pattern, untracked; #322's shaders/CWD clause is stale for Muyo. | renderer CMakeLists:25-29; measured LNK2038 during #10 verification. | Filed muyo-renderer#22; cross-linked both. |
 | R46 | Muyo README still said "useless renderer"; warning-baseline carried the departed `src/Camera.h`. | README.md; warning-baseline.txt:16. | README rewritten as the library's; baseline emptied with the history recorded. |
 | R47 | 2026-12-30 refresh deviations: counts moved (46 open — P1 14 / L 4 / Backlog 18 / none 10; the "every open issue milestoned" claim retired); **8** open CP items, six of them renderer (#2, #29–#32, #34) against the Muyo-scoping rule; five closed M-batch items (#397/#398/#399/#404/#406) still carry CP marks; five renderer issues off-board (#37, #51–#54); the L milestone description still cites closed #80; Consumers.md carries two gap rows (#383, #72); #405's open remainder is M13c only (Batch 4 carries it pending merge); #197's timing (#415) and analysis halves have landed, Tracy remains open; #412 is the pending doc move; "Eight saved views" in `Roadmap.md` is unverified here. | Board and issue queries at `6d7d86c`, 2026-12-30. | Recorded here; no GitHub writes in this task — board and milestone corrections are left to the owning sessions. |
+| R48 | Batch 4 lands #433/#379/#381/#382/#385/#386, M13c of #405, #197's analysis half and #392, closing eight issues on merge; #434 is filed as the M13c follow-up. Open Muyo issues 47→39 (P1 12, L 4, Backlog 15, none 8); `src/RenderGraph/` 18,089 lines / 36 files; #197 stays open for the Tracy backend and pipeline-statistics queries; #59 is unchanged; CP is still 8 open items (2 Muyo + 6 renderer) and the five closed M-batch CP marks are unchanged. | `gh issue list`, board query and `wc -l` on `rg-batch4`, 2026-12-30. | Snapshot updated; closed issues will clear/close on merge, and the board Status for #434 is Todo. |
 
 ## 7. Refreshing this view
 
@@ -283,7 +275,7 @@ gh api graphql -f query='query($p:ID!,$q:String){ node(id:$p){ ... on ProjectV2 
   -f p=PVT_kwHOACw01s4BmAfF -f q='critical-path:Yes' --jq '.data.node.items.totalCount'
 
 # source measurements at this snapshot
-cat $(find src/RenderGraph -name '*.cpp' -o -name '*.h') | wc -l   # 17,237
+cat $(find src/RenderGraph -name '*.cpp' -o -name '*.h') | wc -l   # 18,089
 grep -rnE 'GetRenderDevice\(\)|GetRenderResourceManager\(\)|GetDescriptorManager\(\)' \
   --include=*.cpp src/RenderGraph/ | wc -l                          # 0 since #272/#318
 

@@ -49,11 +49,9 @@ at all (the subsumed `TODO`s, which live in code). If a fact can be a field, mak
 
 ## Where we are
 
-Measured on 2026-12-30 at `6d7d86c` — the working branch's tip, one build-cleanup commit above
-master `277064a`, and the commit touches no source, so the counts below hold for master too;
-Batch 4 (#433, #379, #381, #382, #385, #386, M13c of #405, and #197's analysis) is under review and
-pending merge in other worktrees; its final state and line counts will be filled in once it lands.
-The earlier
+Measured on 2026-12-30 on the Batch 4 branch `rg-batch4` (based on master `277064a`), whose commits
+add #433, #379, #381, #382, #385, #386, M13c of #405, #197's analysis half and the docs/cleanup items
+(the branch awaits review and merge). The earlier
 measurements stand as history: 2026-11-05 `ada2c1d` after #20 and #51 closed, and 2026-11-26
 `e79d909` after the #318 split. `helloVulkan` presents, draws its UI and shades the opaque scene
 through the graph, and the legacy renderer is deleted. The rows for the app and `FrameSync` are
@@ -63,7 +61,7 @@ the pre-split tree: since #318 the renderer (host, apps, `FrameSync`, resources,
 
 | | Lines | State |
 | --- | --- | --- |
-| `src/RenderGraph/` | 17,237 | 36 files. Drives the **tests**, the external `muyo-llm`, and — in the renderer repository — the app's frame loop and present. Foundation, sync2, timeline execution, trace, heap-only bindless, per-frame `Build()` caches, per-execution rings and transient arenas; December's batches added feature tiers (#398), root-data TLAS binding (#399), subresource ranges (#404), reversed-Z clears (#406), MSAA (#144), the transfer-capable queue (#403) and mesh-shader pipelines (#397). |
+| `src/RenderGraph/` | 18,089 | 36 files. Drives the **tests**, the external `muyo-llm`, and — in the renderer repository — the app's frame loop and present. Foundation, sync2, timeline execution, trace, heap-only bindless, per-frame `Build()` caches, per-execution rings and transient arenas; December's batches added feature tiers (#398), root-data TLAS binding (#399), subresource ranges (#404), reversed-Z clears (#406), MSAA (#144), the transfer-capable queue (#403), mesh-shader pipelines (#397), depth bounds/sample masks/sample locations (#405 M13c) and trace analysis (#197). |
 | `src/RenderPasses/` | 0 | Deleted (#51). The graph owns the frame and the raster scene; IBL/RSM/RT were dropped rather than ported. |
 | `src/app/helloVulkan.cpp` | 1,037 | Moved to muyo-renderer (#318). `FrameSync` owns acquire/present; `GBUFFER`, direct `LIGHTING`, `UI` and `FINAL` are graph nodes, and the app owns the camera and environment-map preview. No legacy renderer remains. |
 | `src/app/helloVulkanRG.cpp` | 426 | Moved to muyo-renderer (#318). The graph-first app: `FrameSync` acquires/presents, the graph owns the frame. |
@@ -77,7 +75,7 @@ from `#18`, `#85`, `#90`, `#92` and `#94` alone.
 The other two boundary measurements below are commands, not prose:
 `grep -rnE 'GetRenderDevice\(\)|GetRenderResourceManager\(\)|GetDescriptorManager\(\)' --include=*.cpp src/RenderGraph/ | wc -l`
 counts the singleton call sites, and the external-include scan is the Python block in
-[`Roadmap-Visual.md`](Roadmap-Visual.md) section 7. Both were re-run at `6d7d86c`: the singleton count
+[`Roadmap-Visual.md`](Roadmap-Visual.md) section 7. Both were re-run on `rg-batch4`: the singleton count
 is **0**, and the 10 files with external includes all resolve to `src/RenderDevice/` headers — the
 declared `muyo_device` dependency — with no engine or renderer header among them.
 
@@ -97,14 +95,18 @@ and descriptor caches; and `inFlightCount > 1` now works with graph-owned transi
 deferred and driver-gated; B4 is optional. The final `#20` port landed on 2026-11-05; the #111 UI pass is
 the one deliberate double conversion, kept as accepted debt.
 
-**December landed the capability batches on master.** M4 feature tiers (#398), root-data TLAS binding
+**December landed the capability batches.** M4 feature tiers (#398), root-data TLAS binding
 (#399, M5), image subresource ranges (#404), per-attachment reversed-Z clears (#406), mesh-shader
 pipelines (#397), MSAA (#144, M7), the transfer-capable upload/readback queue (#403, M11) and complete
-dynamic pipeline state with generic vertex input (#405, M13a/b) all landed; what remains is #405's
-M13c remainder, the renderer-side M-batch follow-ups (muyo-renderer#44/#45/#46) and the hardware rows
-(#408). Open counts at this snapshot: P1 **14**, L **4**, Backlog **18**, and **10** open issues carry
-no milestone — the "every open issue milestoned" claim of the 2026-11-26 snapshot no longer holds.
-The critical path's open Muyo items remain #59/#197; six renderer issues also carry `Critical path:
+dynamic pipeline state with generic vertex input (#405, M13a/b) all landed; Batch 4 then lands #433
+(depth READ_WRITE), #379 (CPU read of a GPU-written transient), #381 (`Auto*` transient rejection), #382
+(kind-mismatched re-point), #385/#386 (custom-border guard and fallback warning), M13c (#405: depth
+bounds, sample mask, sample locations), #197's analysis half and #392's docs move, closing eight issues.
+What remains open includes #197's Tracy/pipeline-statistics follow-ups, #59, #405's alphaToOne/dynamic
+sample-location follow-up (#434), the renderer-side M-batch adoption (muyo-renderer#44/#45/#46) and the
+hardware rows (#408). Open counts after Batch 4: P1 **12**, L **4**, Backlog **15**, and **8** open
+issues carry no milestone — the "every open issue milestoned" claim of the 2026-11-26 snapshot no
+longer holds. The critical path's open Muyo items remain #59/#197; six renderer issues also carry `Critical path:
 Yes`, which the scoping rule in the Critical path section below would not place here (recorded as a
 deviation in [`Roadmap-Visual.md`](Roadmap-Visual.md) R47).
 
@@ -329,7 +331,8 @@ reason above.
   (`#57` ✅) → **B0 (`#213`) → B1a → B1b → B2** (all ✅; B2 is `#217`/#254) → the final port
   (`#20` ✅; increment 1 was the #111 UI pass, accepted double conversion) → `#48` ✅ → the deletion
   (`#51` ✅). #49 (RSM) was closed as superseded when the recorded-only RSM code was deleted.
-- **P1 closure** — `#59` (cost) with `#197` (timings, its data source); the RT gate
+- **P1 closure** — `#59` (cost) with `#197` (timings and the analysis it consumes; the Tracy backend and
+  pipeline-statistics queries remain open); the RT gate
   `#19`/`#223`/`#238`/`#253`; the heap follow-ups `#222`/`#233`/`#234`/`#262`. `#59` is now the
   chain that decides P1's end date, and it must choose a reference because the legacy path is gone.
 - **Descriptor fallback** — #15 closed as superseded once B1 landed; it is no longer on any path. #16 and
