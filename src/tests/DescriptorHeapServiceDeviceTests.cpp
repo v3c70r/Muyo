@@ -113,6 +113,38 @@ TEST_CASE("DescriptorHeapService: sampler cache and YCbCr rejection", "[Descript
                       Catch::Matchers::ContainsSubstring("require VK_EXT_custom_border_color"));
 }
 
+TEST_CASE("DescriptorHeapService: custom-border sampler registers when the device enables the extension",
+          "[DescriptorHeap]")
+{
+    // #385 follow-up: the positive half of the guard. The fixture requests VK_EXT_custom_border_color with
+    // customBorderColors when the device exposes it, so the registration path runs here instead of being
+    // rejected by name; the no-extension rejection stays in the case above.
+    HeapTestDevice fixture(HeapDeviceFeatureRequest{.bCustomBorderColor = true});
+    fixture.RequireHeap();
+    if (!fixture.device.IsCustomBorderColorEnabled())
+    {
+        SkipHeapCase(
+            "this device does not expose VK_EXT_custom_border_color with customBorderColors; the "
+            "custom-border registration path did not run");
+    }
+    CHECK(fixture.device.GetMaxCustomBorderColorSamplers() > 0);
+    auto service = CreateService(&fixture.device);
+
+    VkSamplerCreateInfo sampler = MakeSampler(VK_FILTER_LINEAR);
+    sampler.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+    VkSamplerCustomBorderColorCreateInfoEXT customInfo{VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT};
+    customInfo.customBorderColor.float32[0] = 1.0F;
+    // A concrete format is required unless customBorderColorWithoutFormat is enabled, which the fixture
+    // does not request (VUID-VkSamplerCustomBorderColorCreateInfoEXT-format-04014).
+    customInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    sampler.pNext = &customInfo;
+    const Muyo::DescriptorSlot slot = service->AcquireSampler(sampler);
+    CHECK(service->IndexOf(slot) == slot.index);
+    // Custom-border samplers are outside the cache, so a second acquire registers a fresh index.
+    const Muyo::DescriptorSlot second = service->AcquireSampler(sampler);
+    CHECK(second.index != slot.index);
+}
+
 TEST_CASE("DescriptorHeapService: static slots retire and generations reject stale handles", "[DescriptorHeap]")
 {
     HeapTestDevice fixture;

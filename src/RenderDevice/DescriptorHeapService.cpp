@@ -525,6 +525,11 @@ DescriptorSlot DescriptorHeapService::AcquireSampler(const VkSamplerCreateInfo& 
         VK_ASSERT(VkExt::vkRegisterCustomBorderColorEXT(m_device->GetDevice(), pCustom, VK_TRUE, &customBorderIndex));
         m_customBorderIndices.push_back(customBorderIndex);
         indexInfo.index = customBorderIndex;
+        // The heap write replaces the caller's pNext, so the caller's custom-border color struct is
+        // re-chained behind the index: the layer requires it in the write chain even once the index is
+        // registered (VUID-VkSamplerCreateInfo-borderColor-04011). This path was unexercised until the
+        // positive device test enabled the extension (#385 follow-up).
+        indexInfo.pNext = const_cast<VkSamplerCustomBorderColorCreateInfoEXT*>(pCustom);
         effective.pNext = &indexInfo;
     }
 
