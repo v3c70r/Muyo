@@ -314,6 +314,50 @@ TEST_CASE("RenderGraphLaneLayout: unmeasured segments and host blocks trail the 
     CHECK(layout.width == Catch::Approx(1088.0F));
 }
 
+TEST_CASE("RenderGraphLaneLayout: the minSegmentWidth clamp never overlaps a neighbouring block", "[LaneLayout]")
+{
+    // Three short measured segments on one lane: the span is wide enough that every 10 ns span clamps to
+    // minSegmentWidth, and the first two land within a unit of each other in time - so the clamp is what
+    // must separate them, and the trailing host block must start past the last drawn right edge, not just
+    // past the measured span's end.
+    TraceFixture fixture = TraceFixture()
+                               .Node("a")
+                               .Node("b")
+                               .Node("c")
+                               .Node("d")
+                               .Node("e")
+                               .Node("f")
+                               .Node("g", QueueType::CPU)
+                               .Segment(QueueType::GRAPHICS, 0, 2)
+                               .Segment(QueueType::GRAPHICS, 2, 4)
+                               .Segment(QueueType::GRAPHICS, 4, 6)
+                               .HostNode(6);
+    fixture.trace.segments[0].gpu = {.valid = true, .beginNs = 0, .endNs = 10};
+    fixture.trace.segments[1].gpu = {.valid = true, .beginNs = 10, .endNs = 20};
+    fixture.trace.segments[2].gpu = {.valid = true, .beginNs = 100000, .endNs = 100010};
+    fixture.trace.scope.timestamps.bKnown = true;
+    fixture.trace.scope.timestamps.bSharedDomain = true;
+
+    const LaneLayout layout = BuildLaneLayout(fixture.trace, Viewport());
+    REQUIRE(layout.blocks.size() == 4);
+    const LaneRect& s0 = layout.blocks[0];
+    const LaneRect& s1 = layout.blocks[1];
+    const LaneRect& s2 = layout.blocks[2];
+    const LaneRect& host = layout.blocks[3];
+    CHECK(s0.x == Catch::Approx(72.0F));
+    CHECK(s0.w == Catch::Approx(8.0F));
+    // The second segment begins 10 ns after the first - far inside one clamped width - so it must start at
+    // the first block's right edge rather than on top of it.
+    CHECK(s1.x == Catch::Approx(s0.x + s0.w));
+    CHECK(s1.w == Catch::Approx(8.0F));
+    CHECK(s2.w == Catch::Approx(8.0F));
+    CHECK(s2.x > s1.x + s1.w);
+    CHECK(host.bHostBlock);
+    CHECK(host.x >= s2.x + s2.w);
+    CHECK(host.w == Catch::Approx(8.0F));
+    CHECK(layout.width == Catch::Approx(host.x + host.w));
+}
+
 TEST_CASE("RenderGraphLaneLayout: without comparable timestamps the sequence view stays", "[LaneLayout]")
 {
     // The duration axis is opt-in by evidence: bKnown and bSharedDomain must both hold. A trace with measured

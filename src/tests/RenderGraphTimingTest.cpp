@@ -519,6 +519,20 @@ TEST_CASE("RenderGraphTiming: analysis derives occupancy, bubbles and a critical
     CHECK_FALSE(Analyse(uncalibrated).criticalPath.bAvailable);
 }
 
+TEST_CASE("RenderGraphTiming: an empty trace has no analysis and no critical path", "[RenderGraphTrace][Timing]")
+{
+    // The analysis must not index into empty vectors: a trace with no segments reports no lane occupancy and
+    // no bubbles, and the critical path is explicitly unavailable - the vacuous "all measured" of an empty
+    // list would otherwise let the backtrack read `pred[0]` out of an empty vector.
+    RenderGraphTrace empty;
+    empty.scope.timestamps.bSharedDomain = true;
+    const TraceAnalysis analysis = Analyse(empty);
+    CHECK(analysis.lanes.empty());
+    CHECK(analysis.bubbles.empty());
+    CHECK_FALSE(analysis.criticalPath.bAvailable);
+    CHECK(analysis.criticalPath.segments.empty());
+}
+
 TEST_CASE("RenderGraphTiming: summaries and diffs aggregate measured traces under the clock-domain policy",
           "[RenderGraphTrace][Timing]")
 {
@@ -578,4 +592,15 @@ TEST_CASE("RenderGraphTiming: summaries and diffs aggregate measured traces unde
     CHECK_FALSE(uncalibratedSummary.bTotalsValid);
     CHECK(uncalibratedSummary.samples == 0);
     CHECK_FALSE(Diff(summary, uncalibratedSummary).bTotalsValid);
+
+    // The diff compares two summaries, not two runs of one trace: a different node count, or the same count
+    // under different names, is a topology mismatch even though each side is internally consistent.
+    TraceSummary resized = summary;
+    resized.nodes.pop_back();
+    CHECK_FALSE(Diff(summary, resized).bTopologyMatch);
+    CHECK_FALSE(Diff(resized, summary).bTopologyMatch);
+    TraceSummary renamed = summary;
+    renamed.nodes[0].name = "other";
+    CHECK_FALSE(Diff(summary, renamed).bTopologyMatch);
+    CHECK(Diff(summary, summary).bTopologyMatch);
 }

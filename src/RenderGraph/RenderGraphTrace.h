@@ -247,6 +247,11 @@ struct RenderGraphTrace
 /// The percentile uses the nearest-rank rule: sort the durations ascending and take index
 /// `ceil(k * n / 100) - 1`, clamped to the list - no interpolation, so p50 of one sample is that sample,
 /// p50 of two samples is the first and p95 of two samples is the second.
+///
+/// Per-node intervals are single-node query pairs, not queue totals: under TOP_OF_PIPE/BOTTOM_OF_PIPE staging
+/// a node's interval can overlap another node's on the same queue. Per-node samples must therefore not be
+/// summed across nodes or fed to the critical path - the critical path uses segment intervals, the queue's own
+/// begin/end around the segment's nodes.
 struct TraceNodeSummary
 {
     std::size_t node = 0;     ///< Node index the samples were matched by.
@@ -264,6 +269,9 @@ struct TraceNodeSummary
 /// reduced to p50/p95 over traces, never a sum across lanes or traces: lanes on different clock domains are
 /// not comparable, so any trace without `TraceTimestamps::bSharedDomain`, or with no valid segment, marks
 /// the totals unavailable instead of mixing clocks.
+///
+/// Per-node samples are single-node intervals, not queue totals: overlapping TOP_OF_PIPE/BOTTOM_OF_PIPE
+/// intervals on one queue make a sum across nodes meaningless.
 struct TraceSummary
 {
     std::vector<TraceNodeSummary> nodes;  ///< Per-node summaries, in node-index order.
@@ -289,6 +297,10 @@ struct TraceNodeDelta
 };
 
 /// The change between two summaries, per node and in total.
+///
+/// Both sides' own topology flags must hold, and the two node sets must agree on node count and on every
+/// index's name: each side's flag compares that side's traces with each other, so two sides that are each
+/// internally consistent but describe different graphs would otherwise diff as matching.
 struct TraceDiff
 {
     std::vector<TraceNodeDelta> nodes;  ///< Per-node deltas over the union of both node sets, in node-index order.
@@ -318,6 +330,9 @@ struct TraceLaneOccupancy
 /// producer only when `TraceTimestamps::bSharedDomain` says the clocks agree. A cross-family producer
 /// that is not comparable is skipped and flagged by `bCrossFamilySkipped`: the gap may be blocked by one
 /// of those, which this trace cannot prove.
+///
+/// Only `dependsOn` edges are candidates: a caller wait (`TraceWaitReason::Caller`) gates the first segment
+/// without forming an edge, so it never blocks a bubble and is never attributed to one.
 struct TraceBubble
 {
     QueueType lane = QueueType::GRAPHICS;  ///< Lane the gap is on.

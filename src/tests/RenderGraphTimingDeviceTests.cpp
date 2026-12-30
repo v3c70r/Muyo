@@ -836,6 +836,8 @@ TEST_CASE("RenderGraph timings: analysis and summaries derive from a measured de
     // measured; its edges here always run from a lower to a higher segment index.
     const bool bAllMeasured = std::all_of(trace.segments.begin(), trace.segments.end(),
                                           [](const TraceSegment& segment) { return segment.gpu.valid; });
+    const bool bAnyMeasured = std::any_of(trace.segments.begin(), trace.segments.end(),
+                                          [](const TraceSegment& segment) { return segment.gpu.valid; });
     if (trace.scope.timestamps.bSharedDomain && bAllMeasured)
     {
         REQUIRE(analysis.criticalPath.bAvailable);
@@ -848,7 +850,7 @@ TEST_CASE("RenderGraph timings: analysis and summaries derive from a measured de
     }
 
     // Summaries of one trace: per-node percentiles reproduce the node's own interval, and the
-    // execution-span totals are valid only under a shared clock domain.
+    // execution-span totals are valid under a shared clock domain with at least one measured segment.
     const std::vector<RenderGraphTrace> traces{trace};
     const TraceSummary summary = Summarise(traces);
     CHECK(summary.bTopologyMatch);
@@ -870,7 +872,9 @@ TEST_CASE("RenderGraph timings: analysis and summaries derive from a measured de
             CHECK(nodeSummary.samples == 0);
         }
     }
-    if (trace.scope.timestamps.bSharedDomain && bAllMeasured)
+    // Summarise needs a shared domain and at least one measured segment: its span is the earliest valid
+    // begin to the latest valid end, so a trace with some unmeasured segments still reports valid totals.
+    if (trace.scope.timestamps.bSharedDomain && bAnyMeasured)
     {
         CHECK(summary.bTotalsValid);
         CHECK(summary.samples == 1);
@@ -878,6 +882,10 @@ TEST_CASE("RenderGraph timings: analysis and summaries derive from a measured de
         uint64_t latest = 0;
         for (const TraceSegment& segment : trace.segments)
         {
+            if (!segment.gpu.valid)
+            {
+                continue;
+            }
             earliest = std::min(earliest, segment.gpu.beginNs);
             latest = std::max(latest, segment.gpu.endNs);
         }

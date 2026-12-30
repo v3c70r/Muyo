@@ -145,6 +145,11 @@ LaneLayout BuildLaneLayout(const RenderGraph::RenderGraphTrace& trace, const Lan
     {
         trailing = viewport.leftGutter + static_cast<float>(span * scale);
     }
+    // The minSegmentWidth clamp can push a block past its measured span, so a trailing block - and any block
+    // whose clamp reaches into the next one - must start past everything already drawn: `laneRight` is the
+    // last drawn right edge per lane, `drawnRight` the last drawn right edge on any lane.
+    std::vector<float> laneRight(layout.lanes.size(), viewport.leftGutter);
+    float drawnRight = viewport.leftGutter;
 
     float cursor = viewport.leftGutter;
     float maxX = viewport.leftGutter;
@@ -162,9 +167,10 @@ LaneLayout BuildLaneLayout(const RenderGraph::RenderGraphTrace& trace, const Lan
             rect.label = LabelFor(trace, block.firstNode, 1);
             if (bDurationAxis)
             {
-                rect.x = trailing;
+                rect.x = std::max(trailing, drawnRight);
                 rect.w = viewport.minSegmentWidth;
-                trailing += rect.w;
+                trailing = rect.x + rect.w;
+                drawnRight = std::max(drawnRight, trailing);
             }
             else
             {
@@ -184,12 +190,19 @@ LaneLayout BuildLaneLayout(const RenderGraph::RenderGraphTrace& trace, const Lan
                 rect.x = viewport.leftGutter + static_cast<float>((segment.gpu.beginNs - minBegin) * scale);
                 rect.w = std::max(viewport.minSegmentWidth,
                                   static_cast<float>((segment.gpu.endNs - segment.gpu.beginNs) * scale));
+                // A clamped short segment can reach past its measured span into the next block on its lane,
+                // so it starts past the lane's last drawn right edge.
+                const std::size_t lane = laneIndex(segment.queueType);
+                rect.x = std::max(rect.x, laneRight[lane]);
+                laneRight[lane] = rect.x + rect.w;
+                drawnRight = std::max(drawnRight, rect.x + rect.w);
             }
             else if (bDurationAxis)
             {
-                rect.x = trailing;
+                rect.x = std::max(trailing, drawnRight);
                 rect.w = viewport.minSegmentWidth;
-                trailing += rect.w;
+                trailing = rect.x + rect.w;
+                drawnRight = std::max(drawnRight, trailing);
             }
             else
             {
