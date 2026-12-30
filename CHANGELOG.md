@@ -67,7 +67,6 @@ commit that deprecated it (#87).
   and barrier case in `src/tests/RenderGraphBarrierTest.cpp`, and the device trace case in
   `src/tests/RenderGraphDepthClearTests.cpp` where a second graphics node declares the same D32 attachment
   `READ_WRITE` and the recorded barrier carries both depth accesses.
-
 - **Custom-border sampler enablement state and queries (#385).** `VkRenderDevice::IsCustomBorderColorEnabled()`
   and `GetMaxCustomBorderColorSamplers()` report what `CreateDevice` enabled for `VK_EXT_custom_border_color`
   and its `customBorderColors` feature, plus the physical device's `maxCustomBorderColorSamplers`.
@@ -736,7 +735,6 @@ commit that deprecated it (#87).
   `CMakeLists.txt`) and `FEATURE_USE_SDL` had no reader at all. Device features are runtime-queried and the
   descriptor-heap path is always on, so removing them changes no target. The untracked-by-process root
   `todo.md` was also removed; deferred work lives in issues.
-
 - **Breaking: the unused pipeline builders from `PipelineStateBuilder.h`.** `ComputePipelineBuilder`,
   `ViewportBuilder` and `RenderPassBeginInfoBuilder` had no in-tree or first-party caller, and the
   `VertexBuffer` forward declaration named no declared type; all four leave the installed header.
