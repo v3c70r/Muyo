@@ -18,7 +18,13 @@ commit that deprecated it (#87).
 
 ### Added
 
-
+- **Depth/stencil attachments can be declared `READ_WRITE` (#433).** `K_USAGE_POLICIES` gains a
+  `DEPTH_STENCIL_ATTACHMENT` + `READ_WRITE` row (EARLY/LATE_FRAGMENT_TESTS stages,
+  `DEPTH_STENCIL_ATTACHMENT_READ | WRITE` access, `DEPTH_STENCIL_ATTACHMENT_OPTIMAL` layout); the existing
+  "clear only a pure first `WRITE`" rule means a `READ_WRITE` attachment loads. Tests: the device-free policy
+  and barrier case in `src/tests/RenderGraphBarrierTest.cpp`, and the device trace case in
+  `src/tests/RenderGraphDepthClearTests.cpp` where a second graphics node declares the same D32 attachment
+  `READ_WRITE` and the recorded barrier carries both depth accesses.
 - **Transfer-capable upload/readback queue and topology (#403, M11).** `VkRenderDevice` now selects a
   transfer-capable queue **by flags, not family index** in the order transfer-only family → second queue on
   a transfer-capable non-graphics family (RADV family 1 queue 1 on RDNA2/RDNA3/RDNA4) → graphics fallback,
