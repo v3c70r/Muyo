@@ -46,6 +46,7 @@ struct DeviceHeapCapabilities
     bool bMeshShaderSupported = false;                   ///< `VK_EXT_mesh_shader` with `meshShader` is present.
     bool bTaskShaderSupported = false;                   ///< `VK_EXT_mesh_shader` with `taskShader` is present.
     bool bVertexInputDynamicStateSupported = false;      ///< `VK_EXT_vertex_input_dynamic_state` with its feature.
+    bool bCustomBorderColorSupported = false;  ///< `VK_EXT_custom_border_color` with `customBorderColors` present.
     bool bAccelerationStructureSupported = false;        ///< `VK_KHR_acceleration_structure` with its feature.
     bool bRayQuerySupported = false;                     ///< Ray query and its acceleration-structure dependencies.
     bool bRayTracingPipelineSupported = false;           ///< RT pipeline and its acceleration-structure dependencies.
@@ -102,6 +103,15 @@ inline DeviceHeapCapabilities QueryDeviceHeapCapabilities(VkPhysicalDevice physi
         vertexInputQuery.pNext = &vertexInputFeatures;
         vkGetPhysicalDeviceFeatures2(physicalDevice, &vertexInputQuery);
         capabilities.bVertexInputDynamicStateSupported = vertexInputFeatures.vertexInputDynamicState == VK_TRUE;
+    }
+    if (HasDeviceExtension(extensions, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME))
+    {
+        VkPhysicalDeviceCustomBorderColorFeaturesEXT customBorderFeatures{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
+        VkPhysicalDeviceFeatures2 customBorderQuery{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        customBorderQuery.pNext = &customBorderFeatures;
+        vkGetPhysicalDeviceFeatures2(physicalDevice, &customBorderQuery);
+        capabilities.bCustomBorderColorSupported = customBorderFeatures.customBorderColors == VK_TRUE;
     }
     // Ray-query, RT-pipeline and acceleration-structure support are queried at runtime in every build
     // configuration; the build flag only decides whether the older fixtures ask for the RT pipeline. A
@@ -351,6 +361,7 @@ struct HeapDeviceFeatureRequest
     bool bMeshShader = true;               ///< Request `VK_EXT_mesh_shader` when supported.
     bool bTaskShader = false;              ///< Also request `taskShader` when supported and mesh is requested.
     bool bVertexInputDynamicState = true;  ///< Request `VK_EXT_vertex_input_dynamic_state` when supported.
+    bool bCustomBorderColor = false;       ///< Request `VK_EXT_custom_border_color` when supported (#385 follow-up).
     bool bRayQuery = false;                ///< Request `VK_KHR_ray_query` (with AS + deferred host operations).
     bool bRayTracingPipeline = false;      ///< Request `VK_KHR_ray_tracing_pipeline` (with AS + deferred host ops).
 };
@@ -413,6 +424,14 @@ public:
         if (request.bVertexInputDynamicState && capabilities.bVertexInputDynamicStateSupported)
         {
             deviceExtensions.push_back(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
+        }
+        VkPhysicalDeviceCustomBorderColorFeaturesEXT customBorderColorFeatures{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
+        if (request.bCustomBorderColor && capabilities.bCustomBorderColorSupported)
+        {
+            deviceExtensions.push_back(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+            customBorderColorFeatures.customBorderColors = VK_TRUE;
+            deviceFeatures.push_back(&customBorderColorFeatures);
         }
         VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructureFeatures{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
