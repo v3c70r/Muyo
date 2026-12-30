@@ -277,8 +277,7 @@ TEST_CASE("RenderGraphTrace: text, dot and mermaid describe the same trace", "[R
     CHECK(mermaid.find("gbuffer.albedo (transfer)") != std::string::npos);
 }
 
-TEST_CASE("RenderGraphTrace: node summaries use each node's own interval, not its segment's",
-          "[RenderGraphTrace]")
+TEST_CASE("RenderGraphTrace: node summaries use each node's own interval, not its segment's", "[RenderGraphTrace]")
 {
     Fixture fixture;
     RenderGraphTrace trace = fixture.Build();
@@ -392,8 +391,7 @@ TEST_CASE("RenderGraphTrace: totals are per-trace execution spans, not summed la
     CHECK_FALSE(none.bTotalsValid);
 }
 
-TEST_CASE("RenderGraphTrace: a bubble blocks only on a producer ending strictly inside the gap",
-          "[RenderGraphTrace]")
+TEST_CASE("RenderGraphTrace: a bubble blocks only on a producer ending strictly inside the gap", "[RenderGraphTrace]")
 {
     Fixture fixture;
     RenderGraphTrace trace = fixture.Build();
@@ -432,8 +430,7 @@ TEST_CASE("RenderGraphTrace: the latest producer ending inside the gap blocks, w
     trace.scope.timestamps.bSharedDomain = true;
     trace.segments[3].dependsOn.push_back(
         {.from = 1, .to = 3, .resource = "bloom.mips", .kind = TraceEdgeKind::Transfer});
-    trace.segments[3].dependsOn.push_back(
-        {.from = 0, .to = 3, .resource = "", .kind = TraceEdgeKind::QueueOrder});
+    trace.segments[3].dependsOn.push_back({.from = 0, .to = 3, .resource = "", .kind = TraceEdgeKind::QueueOrder});
 
     const TraceAnalysis analysis = Analyse(trace);
     REQUIRE(analysis.bubbles.size() == 1);
@@ -459,8 +456,7 @@ TEST_CASE("RenderGraphTrace: without a shared domain, same-family bubbles attrib
     trace.segments[0].gpu = {.valid = true, .beginNs = 0, .endNs = 310};
     trace.segments[2].gpu = {.valid = true, .beginNs = 200, .endNs = 300};
     trace.segments[3].gpu = {.valid = true, .beginNs = 320, .endNs = 400};
-    trace.segments[3].dependsOn.push_back(
-        {.from = 0, .to = 3, .resource = "", .kind = TraceEdgeKind::QueueOrder});
+    trace.segments[3].dependsOn.push_back({.from = 0, .to = 3, .resource = "", .kind = TraceEdgeKind::QueueOrder});
     trace.segments[3].dependsOn.push_back(
         {.from = 1, .to = 3, .resource = "bloom.mips", .kind = TraceEdgeKind::Transfer});
 
@@ -514,7 +510,6 @@ TEST_CASE("RenderGraphTrace: the critical path needs comparable clocks, full mea
     // An edge that breaks execution order - a producer recorded at or after its consumer - violates the
     // dynamic program's assumption: unavailable instead of a wrong number.
     RenderGraphTrace backwards = trace;
-    backwards.segments[1].dependsOn.push_back(
-        {.from = 2, .to = 1, .resource = "", .kind = TraceEdgeKind::QueueOrder});
+    backwards.segments[1].dependsOn.push_back({.from = 2, .to = 1, .resource = "", .kind = TraceEdgeKind::QueueOrder});
     CHECK_FALSE(Analyse(backwards).criticalPath.bAvailable);
 }

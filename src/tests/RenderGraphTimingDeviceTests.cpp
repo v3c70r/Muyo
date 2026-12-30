@@ -769,8 +769,7 @@ TEST_CASE("RenderGraph timings: dedicated compute without calibration does not c
     CheckTimedTrace(trace, capabilities, /*bDedicatedCompute=*/true, 0);
 }
 
-TEST_CASE("RenderGraph timings: analysis and summaries derive from a measured device trace",
-          "[RenderGraph][Timing]")
+TEST_CASE("RenderGraph timings: analysis and summaries derive from a measured device trace", "[RenderGraph][Timing]")
 {
     // The #197 analysis half against a real query pool: one measured execution must yield lane
     // occupancy, bubble geometry consistent with the trace, a critical path whose availability

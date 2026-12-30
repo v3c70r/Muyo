@@ -881,7 +881,7 @@ uint64_t PercentileNs(const std::vector<uint64_t>& sorted, uint32_t k)
 TraceSummary Summarise(std::span<const RenderGraphTrace> traces)
 {
     TraceSummary summary;
-    std::vector<std::string> names;             ///< Node name per index, from the first trace that names it.
+    std::vector<std::string> names;              ///< Node name per index, from the first trace that names it.
     std::vector<std::vector<uint64_t>> samples;  ///< Valid per-trace durations per node index.
     std::vector<uint64_t> spans;                 ///< One execution span per trace that reported one.
     bool bTopologyMatch = true;
@@ -985,9 +985,7 @@ TraceDiff Diff(const TraceSummary& before, const TraceSummary& after)
     diff.bTopologyMatch = before.bTopologyMatch && after.bTopologyMatch;
     diff.bTotalsValid = before.bTotalsValid && after.bTotalsValid;
     // Both sides are distributions over their own traces; the comparable total is each side's p50 span.
-    diff.spanDeltaNs = diff.bTotalsValid
-                           ? static_cast<int64_t>(after.p50Ns) - static_cast<int64_t>(before.p50Ns)
-                           : 0;
+    diff.spanDeltaNs = diff.bTotalsValid ? static_cast<int64_t>(after.p50Ns) - static_cast<int64_t>(before.p50Ns) : 0;
     const std::size_t count = std::max(before.nodes.size(), after.nodes.size());
     diff.nodes.reserve(count);
     for (std::size_t i = 0; i < count; ++i)
@@ -1051,7 +1049,8 @@ TraceAnalysis Analyse(const RenderGraphTrace& trace)
         }
         if (bAny)
         {
-            analysis.lanes.push_back(TraceLaneOccupancy{.lane = lane, .busyNs = busyNs, .spanNs = lastEnd - firstBegin});
+            analysis.lanes.push_back(
+                TraceLaneOccupancy{.lane = lane, .busyNs = busyNs, .spanNs = lastEnd - firstBegin});
         }
     }
 
@@ -1102,8 +1101,7 @@ TraceAnalysis Analyse(const RenderGraphTrace& trace)
                     continue;
                 }
                 bubble.bAttributable = true;
-                if (!producer.gpu.valid || producer.gpu.endNs <= bubble.beginNs ||
-                    producer.gpu.endNs > bubble.endNs)
+                if (!producer.gpu.valid || producer.gpu.endNs <= bubble.beginNs || producer.gpu.endNs > bubble.endNs)
                 {
                     continue;
                 }

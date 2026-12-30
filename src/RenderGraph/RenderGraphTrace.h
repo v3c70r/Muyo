@@ -249,11 +249,11 @@ struct RenderGraphTrace
 /// p50 of two samples is the first and p95 of two samples is the second.
 struct TraceNodeSummary
 {
-    std::size_t node = 0;    ///< Node index the samples were matched by.
-    std::string name;        ///< Node name from the first trace that names this index.
-    std::size_t samples = 0; ///< Valid per-trace durations collected; zero means nothing was measured.
-    uint64_t p50Ns = 0;      ///< Median duration in nanoseconds; meaningless when `samples` is zero.
-    uint64_t p95Ns = 0;      ///< 95th-percentile duration in nanoseconds; meaningless when `samples` is zero.
+    std::size_t node = 0;     ///< Node index the samples were matched by.
+    std::string name;         ///< Node name from the first trace that names this index.
+    std::size_t samples = 0;  ///< Valid per-trace durations collected; zero means nothing was measured.
+    uint64_t p50Ns = 0;       ///< Median duration in nanoseconds; meaningless when `samples` is zero.
+    uint64_t p95Ns = 0;       ///< 95th-percentile duration in nanoseconds; meaningless when `samples` is zero.
 };
 
 /// What a set of traces says about node GPU time and execution span.
@@ -269,11 +269,11 @@ struct TraceSummary
     std::vector<TraceNodeSummary> nodes;  ///< Per-node summaries, in node-index order.
     bool bTopologyMatch = true;           ///< True when every trace agrees on node count and names.
     bool bTotalsValid = false;            ///< True when every trace reported a comparable execution span.
-    std::size_t samples = 0;  ///< Execution spans collected; zero means no trace reported one.
-    uint64_t minNs = 0;       ///< Shortest execution span, nanoseconds; meaningless when `!bTotalsValid`.
-    uint64_t p50Ns = 0;       ///< Median execution span, nanoseconds; meaningless when `!bTotalsValid`.
-    uint64_t p95Ns = 0;       ///< 95th-percentile execution span, nanoseconds; meaningless when `!bTotalsValid`.
-    uint64_t maxNs = 0;       ///< Longest execution span, nanoseconds; meaningless when `!bTotalsValid`.
+    std::size_t samples = 0;              ///< Execution spans collected; zero means no trace reported one.
+    uint64_t minNs = 0;                   ///< Shortest execution span, nanoseconds; meaningless when `!bTotalsValid`.
+    uint64_t p50Ns = 0;                   ///< Median execution span, nanoseconds; meaningless when `!bTotalsValid`.
+    uint64_t p95Ns = 0;  ///< 95th-percentile execution span, nanoseconds; meaningless when `!bTotalsValid`.
+    uint64_t maxNs = 0;  ///< Longest execution span, nanoseconds; meaningless when `!bTotalsValid`.
 };
 
 /// One node's change between two summaries.
@@ -282,10 +282,10 @@ struct TraceSummary
 /// zero delta, which reads as "no change" only when both sides actually measured it.
 struct TraceNodeDelta
 {
-    std::size_t node = 0;      ///< Node index.
-    std::string name;          ///< Node name from whichever side has one.
-    int64_t p50DeltaNs = 0;    ///< after minus before, nanoseconds; zero when either side has no samples.
-    int64_t p95DeltaNs = 0;    ///< after minus before, nanoseconds; zero when either side has no samples.
+    std::size_t node = 0;    ///< Node index.
+    std::string name;        ///< Node name from whichever side has one.
+    int64_t p50DeltaNs = 0;  ///< after minus before, nanoseconds; zero when either side has no samples.
+    int64_t p95DeltaNs = 0;  ///< after minus before, nanoseconds; zero when either side has no samples.
 };
 
 /// The change between two summaries, per node and in total.
@@ -294,8 +294,8 @@ struct TraceDiff
     std::vector<TraceNodeDelta> nodes;  ///< Per-node deltas over the union of both node sets, in node-index order.
     bool bTopologyMatch = true;         ///< True when neither summary reports a topology mismatch.
     bool bTotalsValid = false;          ///< True when both summaries reported a valid execution span.
-    int64_t spanDeltaNs = 0;  ///< after minus before execution span (the p50 of each side), nanoseconds;
-                              ///< meaningless when `!bTotalsValid`.
+    int64_t spanDeltaNs = 0;            ///< after minus before execution span (the p50 of each side), nanoseconds;
+                                        ///< meaningless when `!bTotalsValid`.
 };
 
 /// One lane's measured occupancy in a trace.
@@ -326,16 +326,16 @@ struct TraceBubble
     uint64_t durationNs = 0;               ///< `endNs - beginNs`, nanoseconds.
     bool bAttributable = false;            ///< True when at least one candidate producer was comparable.
     bool bHasBlockingEdge = false;         ///< True when a comparable producer's measured end falls in the gap.
-    bool bCrossFamilySkipped = false;      ///< True when a cross-family producer was skipped for lack of a shared domain.
+    bool bCrossFamilySkipped = false;  ///< True when a cross-family producer was skipped for lack of a shared domain.
     TraceEdge blockingEdge;  ///< The blocking dependency edge, with its cause; default when `!bHasBlockingEdge`.
 };
 
 /// One segment on the critical path.
 struct TraceCriticalPathSegment
 {
-    std::size_t segment = 0;        ///< Segment index on the path.
+    std::size_t segment = 0;         ///< Segment index on the path.
     std::vector<std::size_t> nodes;  ///< Node indices the segment covers, in compiled order.
-    uint64_t durationNs = 0;        ///< Valid duration of the segment, nanoseconds.
+    uint64_t durationNs = 0;         ///< Valid duration of the segment, nanoseconds.
 };
 
 /// The longest measured path through the execution's segments, or an explicit statement that it is
@@ -357,8 +357,8 @@ struct TraceCriticalPath
 struct TraceAnalysis
 {
     std::vector<TraceLaneOccupancy> lanes;  ///< Per-lane occupancy, in first-appearance order.
-    std::vector<TraceBubble> bubbles;  ///< Gaps between adjacent measured segments of one lane, in lane order.
-    TraceCriticalPath criticalPath;  ///< Longest measured path; unavailable when incomparable or unmeasured.
+    std::vector<TraceBubble> bubbles;       ///< Gaps between adjacent measured segments of one lane, in lane order.
+    TraceCriticalPath criticalPath;         ///< Longest measured path; unavailable when incomparable or unmeasured.
 };
 
 /// One resolved use of a node, as the trace needs it.
