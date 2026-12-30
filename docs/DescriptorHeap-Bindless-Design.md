@@ -504,8 +504,11 @@ create info**, or the resources must retain the create info. That is a prerequis
 `vkRegisterCustomBorderColorEXT` (VUID 11444/11205). The service owns that registry: register on first
 use, key the sampler cache on the registered index, and unregister only when no cached sampler uses it.
 This requires `VK_EXT_custom_border_color` and its `customBorderColors` feature; if the device does not
-enable it, a custom-border sampler is a `Build()` error. A custom-border sampler without a registered
-index is also a `Build()` error.
+enable it, a custom-border sampler is a `Build()` error. The check reads what the device recorded at
+creation (`VkRenderDevice::IsCustomBorderColorEnabled()`), not whether the loader resolved
+`vkRegisterCustomBorderColorEXT`: the SDK's heap block resolves that entry once
+`VK_EXT_descriptor_heap` is enabled even when the extension stays off (#385). A custom-border sampler
+without a registered index is also a `Build()` error.
 
 **YCbCr and subsampled samplers cannot be written to the sampler heap.** `vkWriteSamplerDescriptorsEXT`
 forbids `VkSamplerYcbcrConversionInfo` in the create info (VUID 11204), and the proposal requires YCbCr

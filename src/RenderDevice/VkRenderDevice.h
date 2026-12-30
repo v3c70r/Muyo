@@ -361,6 +361,25 @@ public:
     /// @return The implementation's per-type descriptor size, or 0 when the extension is unavailable.
     VkDeviceSize GetDescriptorSize(VkDescriptorType type) const;
 
+    /// Reports whether `CreateDevice` enabled `VK_EXT_custom_border_color`'s `customBorderColors`
+    /// feature.
+    /// @return True when the caller requested the extension, the physical device exposes it and the
+    ///         caller's feature struct enabled `customBorderColors`; false otherwise, including when the
+    ///         extension was never requested.
+    ///
+    /// The descriptor-heap sampler path guards custom-border registration on this, not on
+    /// loader-resolved entry points: the SDK's heap block resolves `vkRegisterCustomBorderColorEXT` once
+    /// `VK_EXT_descriptor_heap` is enabled even when this extension stays off (#385).
+    bool IsCustomBorderColorEnabled() const { return m_bCustomBorderColorEnabled; }
+
+    /// Returns `VkPhysicalDeviceCustomBorderColorPropertiesEXT::maxCustomBorderColorSamplers`.
+    /// @return The physical device's custom-border sampler limit, or 0 when the physical device does not
+    ///         expose `VK_EXT_custom_border_color`.
+    uint32_t GetMaxCustomBorderColorSamplers() const
+    {
+        return m_customBorderColorProperties.maxCustomBorderColorSamplers;
+    }
+
     /// Returns the Vulkan instance version the loader reported to `Initialize`.
     /// @return The loader's supported instance version, recorded by `Initialize`.
     uint32_t GetInstanceVersion() const { return m_uInstanceVersion; }
@@ -961,6 +980,12 @@ private:  // Members
     /// Set when the heap path enabled `shaderStorageBufferArrayNonUniformIndexing`; queried by
     /// `IsShaderStorageBufferArrayNonUniformIndexingEnabled` and recorded in the capacity line.
     bool m_bShaderStorageBufferArrayNonUniformIndexingEnabled = false;
+    /// #385: whether `CreateDevice` enabled `VK_EXT_custom_border_color`'s `customBorderColors`
+    /// feature; see `IsCustomBorderColorEnabled()` and `GetMaxCustomBorderColorSamplers()`.
+    bool m_bCustomBorderColorEnabled = false;
+    /// Custom-border limits queried at device creation when the extension is exposed.
+    VkPhysicalDeviceCustomBorderColorPropertiesEXT m_customBorderColorProperties{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT};
     /// True when the non-graphics transfer queue required `VK_KHR_maintenance10` and the device enabled
     /// its `maintenance10` feature; see `IsMaintenance10Enabled()`.
     bool m_bMaintenance10Enabled = false;

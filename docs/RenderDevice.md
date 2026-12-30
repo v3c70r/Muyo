@@ -413,7 +413,12 @@ return "unsupported" before `CreateDevice`:
 | `GetTimestampCapabilities()` (transfer fields) | returns `validBitsTransfer` for the selected transfer family as well as `validBitsGraphics`/`validBitsCompute`; a transfer-only family reports 0 because query-pool commands need a graphics, compute, video or optical-flow queue; `bSharedClockDomain` is true only when every lane is on one family or calibrated timestamps is enabled |
 
 `GetDescriptorHeapProperties()` returns the heap sizes and limits, and `GetDescriptorSize(type)` the
-implementation's host write size for a descriptor type. `GetCooperativeMatrixProperties()` returns
+implementation's host write size for a descriptor type.
+`IsCustomBorderColorEnabled()` and `GetMaxCustomBorderColorSamplers()` report what `CreateDevice`
+enabled for `VK_EXT_custom_border_color` and the device's custom-border sampler limit; the
+descriptor-heap sampler path guards custom-border registration on the former, because the loader
+resolves `vkRegisterCustomBorderColorEXT` once `VK_EXT_descriptor_heap` is enabled even when the
+extension stays off (#385). `GetCooperativeMatrixProperties()` returns
 the matrix shapes the device can compute, but only when you requested the extension: enumerating them
 dereferences a driver entry that some driver and validation-layer combinations leave null (#72).
 `GetMeshShaderProperties()` returns the mesh-shader limits - `maxMeshOutputVertices`,
