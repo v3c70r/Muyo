@@ -49,16 +49,21 @@ at all (the subsumed `TODO`s, which live in code). If a fact can be a field, mak
 
 ## Where we are
 
-Measured on 2026-11-05 at `ada2c1d`, after #20 and #51 closed, and re-measured at `e79d909` on
-2026-11-26 after the #318 split: `helloVulkan` presents, draws its UI
-and shades the opaque scene through the graph, and the legacy renderer is deleted. The rows for the
-app and `FrameSync` are the pre-split tree: since #318 the renderer (host, apps, `FrameSync`,
-resources, scene) lives in [muyo-renderer](https://github.com/v3c70r/muyo-renderer), and this
-repository builds `muyo_rg`, `muyo_device` and a test-only `muyo_debug`.
+Measured on 2026-12-30 at `6d7d86c` — the working branch's tip, one build-cleanup commit above
+master `277064a`, and the commit touches no source, so the counts below hold for master too;
+Batch 4 (#433, #379, #381, #382, #385, #386, M13c of #405, and #197's analysis) is under review and
+pending merge in other worktrees; its final state and line counts will be filled in once it lands.
+The earlier
+measurements stand as history: 2026-11-05 `ada2c1d` after #20 and #51 closed, and 2026-11-26
+`e79d909` after the #318 split. `helloVulkan` presents, draws its UI and shades the opaque scene
+through the graph, and the legacy renderer is deleted. The rows for the app and `FrameSync` are
+the pre-split tree: since #318 the renderer (host, apps, `FrameSync`, resources, scene) lives in
+[muyo-renderer](https://github.com/v3c70r/muyo-renderer), and this repository builds `muyo_rg`,
+`muyo_device` and a test-only `muyo_debug`.
 
 | | Lines | State |
 | --- | --- | --- |
-| `src/RenderGraph/` | 9,679 | Drives the **tests**, the external `muyo-llm`, and — in the renderer repository — the app's frame loop and present. Foundation, sync2, timeline execution, trace, heap-only bindless, per-frame `Build()` caches, per-execution rings and transient arenas. |
+| `src/RenderGraph/` | 17,237 | 36 files. Drives the **tests**, the external `muyo-llm`, and — in the renderer repository — the app's frame loop and present. Foundation, sync2, timeline execution, trace, heap-only bindless, per-frame `Build()` caches, per-execution rings and transient arenas; December's batches added feature tiers (#398), root-data TLAS binding (#399), subresource ranges (#404), reversed-Z clears (#406), MSAA (#144), the transfer-capable queue (#403) and mesh-shader pipelines (#397). |
 | `src/RenderPasses/` | 0 | Deleted (#51). The graph owns the frame and the raster scene; IBL/RSM/RT were dropped rather than ported. |
 | `src/app/helloVulkan.cpp` | 1,037 | Moved to muyo-renderer (#318). `FrameSync` owns acquire/present; `GBUFFER`, direct `LIGHTING`, `UI` and `FINAL` are graph nodes, and the app owns the camera and environment-map preview. No legacy renderer remains. |
 | `src/app/helloVulkanRG.cpp` | 426 | Moved to muyo-renderer (#318). The graph-first app: `FrameSync` acquires/presents, the graph owns the frame. |
@@ -72,8 +77,8 @@ from `#18`, `#85`, `#90`, `#92` and `#94` alone.
 The other two boundary measurements below are commands, not prose:
 `grep -rnE 'GetRenderDevice\(\)|GetRenderResourceManager\(\)|GetDescriptorManager\(\)' --include=*.cpp src/RenderGraph/ | wc -l`
 counts the singleton call sites, and the external-include scan is the Python block in
-[`Roadmap-Visual.md`](Roadmap-Visual.md) section 7. Both were re-run at `e79d909`: the singleton count
-is **0**, and the 9 files with external includes all resolve to `src/RenderDevice/` headers — the
+[`Roadmap-Visual.md`](Roadmap-Visual.md) section 7. Both were re-run at `6d7d86c`: the singleton count
+is **0**, and the 10 files with external includes all resolve to `src/RenderDevice/` headers — the
 declared `muyo_device` dependency — with no engine or renderer header among them.
 
 **Adoption is complete in the renderer, which is now a separate repository.** `helloVulkan` acquires and
@@ -91,6 +96,17 @@ no descriptor sets, layouts, pools or `VkPipelineLayout`; `Build()` is per frame
 and descriptor caches; and `inFlightCount > 1` now works with graph-owned transients (#40, #83). B3 is
 deferred and driver-gated; B4 is optional. The final `#20` port landed on 2026-11-05; the #111 UI pass is
 the one deliberate double conversion, kept as accepted debt.
+
+**December landed the capability batches on master.** M4 feature tiers (#398), root-data TLAS binding
+(#399, M5), image subresource ranges (#404), per-attachment reversed-Z clears (#406), mesh-shader
+pipelines (#397), MSAA (#144, M7), the transfer-capable upload/readback queue (#403, M11) and complete
+dynamic pipeline state with generic vertex input (#405, M13a/b) all landed; what remains is #405's
+M13c remainder, the renderer-side M-batch follow-ups (muyo-renderer#44/#45/#46) and the hardware rows
+(#408). Open counts at this snapshot: P1 **14**, L **4**, Backlog **18**, and **10** open issues carry
+no milestone — the "every open issue milestoned" claim of the 2026-11-26 snapshot no longer holds.
+The critical path's open Muyo items remain #59/#197; six renderer issues also carry `Critical path:
+Yes`, which the scoping rule in the Critical path section below would not place here (recorded as a
+deviation in [`Roadmap-Visual.md`](Roadmap-Visual.md) R47).
 
 ## The library goal, and what it constrains now
 
@@ -301,7 +317,7 @@ amount of code, and work spent polishing what is about to be removed is worse th
 
 There are two chains: the library shipping, and closing P1. **Both the library chain and the
 first-consumer adoption chain are complete** — the split (#318) was the library chain's last step —
-so the only open critical-path items are P1's cost pair. The project's `Critical path` field marks
+so within Muyo scope the only open critical-path items are P1's cost pair. The project's `Critical path` field marks
 the union and the **Critical path** view filters on it — the issues are not listed here, for the
 reason above.
 
@@ -333,7 +349,12 @@ items — `#17`, `#40`, `#83`, `#213`, `#215`, `#216`, `#217` — were cleared o
 2026-10-28. The P2/P3 items `#48`, `#49`, `#20` and `#51` are closed and clear; the adoption chain has no
 open `Critical path` item. The library chain's `#53`, `#58`, `#272` and `#54` were cleared in the
 2026-11-26 sync audit, which found them still marked after closing. `#59` and `#197` remain marked
-because P1 cannot close without them — they are the field's only open items.
+because P1 cannot close without them. They are the field's only open Muyo items; six renderer issues
+([muyo-renderer#2](https://github.com/v3c70r/muyo-renderer/issues/2),
+[muyo-renderer#29](https://github.com/v3c70r/muyo-renderer/issues/29)–#32 and #34) also carry the
+mark, which the scoping rule below would not place here — recorded as a deviation in
+[`Roadmap-Visual.md`](Roadmap-Visual.md) R47, not resolved here. Five closed M-batch items (#397,
+#398, #399, #404, #406) carry the mark against the closed-clears rule above; also recorded in R47.
 
 **The field is scoped to this project.** It answers "whose slippage moves *Muyo's* end date", so a
 consumer's own schedule does not belong on it: `muyo-llm`'s M1 blocking list is tracked in muyo-llm's
