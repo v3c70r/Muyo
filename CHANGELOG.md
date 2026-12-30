@@ -18,6 +18,37 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **GPU trace analysis, summaries and a duration lane view (#197, M2 analysis half).** `RenderGraphTrace.h`
+  gains `Analyse(trace)`, `Summarise(traces)` and `Diff(before, after)`: per-lane occupancy and bubbles with
+  the dependency edge that blocks each one (a producer ending strictly inside the gap; comparability is per
+  edge, same-family always and cross-family only under a shared clock domain, with skipped cross-family
+  producers flagged by `bCrossFamilySkipped`), and a critical path available when clocks are comparable,
+  every segment is measured and edges run in execution order. `Summarise` matches traces by node index and
+  flags topology mismatches; per-node durations are each node's own `TraceNode::gpu` interval, reduced to
+  nearest-rank p50/p95, and totals are per-trace execution spans (earliest valid begin to latest valid end)
+  reduced to p50/p95 only when every trace shares a clock domain. `Diff` reports per-node p50/p95 deltas and
+  the signed p50 span delta. `BuildLaneLayout` gains a duration axis when `scope.timestamps` is known and
+  shared-domain (measured blocks sit at their measured begin and span their duration, `zoom` scales the
+  axis, unmeasured/host blocks trail at `minSegmentWidth`) and falls back to the node-count sequence view
+  otherwise. The trace schema stays 4 (analysis is derived, never stored). Tests: device-free in
+  `src/tests/RenderGraphTimingTest.cpp`, `src/tests/RenderGraphTraceTest.cpp` and
+  `src/tests/RenderGraphLaneLayoutTest.cpp`; measured device smoke in `src/tests/RenderGraphTimingDeviceTests.cpp`.
+  The Tracy capture backend and pipeline-statistics queries remain #197 follow-ups.
+- **Depth/stencil attachments can be declared `READ_WRITE` (#433).** `K_USAGE_POLICIES` gains a
+  `DEPTH_STENCIL_ATTACHMENT` + `READ_WRITE` row (EARLY/LATE_FRAGMENT_TESTS stages,
+  `DEPTH_STENCIL_ATTACHMENT_READ | WRITE` access, `DEPTH_STENCIL_ATTACHMENT_OPTIMAL` layout); the existing
+  "clear only a pure first `WRITE`" rule means a `READ_WRITE` attachment loads. Tests: the device-free policy
+  and barrier case in `src/tests/RenderGraphBarrierTest.cpp`, and the device trace case in
+  `src/tests/RenderGraphDepthClearTests.cpp` where a second graphics node declares the same D32 attachment
+  `READ_WRITE` and the recorded barrier carries both depth accesses.
+- **Custom-border sampler enablement state and queries (#385).** `VkRenderDevice::IsCustomBorderColorEnabled()`
+  and `GetMaxCustomBorderColorSamplers()` report what `CreateDevice` enabled for `VK_EXT_custom_border_color`
+  and its `customBorderColors` feature, plus the physical device's `maxCustomBorderColorSamplers`.
+  `DescriptorHeapService::AcquireSampler` now guards custom-border registration on that recorded state instead
+  of on loader-resolved entry points, which the descriptor-heap block resolves even when the extension is off.
+  Device cases in `src/tests/DescriptorHeapServiceDeviceTests.cpp` cover both the named rejection on a
+  heap-enabled device without the extension and the positive registration path on a device that enables it.
+
 - **Transfer-capable upload/readback queue and topology (#403, M11).** `VkRenderDevice` now selects a
   transfer-capable queue **by flags, not family index** in the order transfer-only family → second queue on
   a transfer-capable non-graphics family (RADV family 1 queue 1 on RDNA2/RDNA3/RDNA4) → graphics fallback,
@@ -670,6 +701,11 @@ commit that deprecated it (#87).
 
 ### Removed
 
+- **Two dead build options: `FEATURE_SYNCHRONIZATION2` and `FEATURE_USE_SDL`.** Neither had a use site under
+  `src/`: `FEATURE_SYNCHRONIZATION2` only defined itself (with a copied ray-tracing description in
+  `CMakeLists.txt`) and `FEATURE_USE_SDL` had no reader at all. Device features are runtime-queried and the
+  descriptor-heap path is always on, so removing them changes no target. The untracked-by-process root
+  `todo.md` was also removed; deferred work lives in issues.
 - **Breaking: the unused pipeline builders from `PipelineStateBuilder.h`.** `ComputePipelineBuilder`,
   `ViewportBuilder` and `RenderPassBeginInfoBuilder` had no in-tree or first-party caller, and the
   `VertexBuffer` forward declaration named no declared type; all four leave the installed header.
@@ -718,6 +754,32 @@ commit that deprecated it (#87).
 
 ### Fixed
 
+- **A custom-border sampler write dropped the caller's custom-border create info (#385).**
+  `DescriptorHeapService::AcquireSampler` set `effective.pNext` to the registered-index struct alone, so
+  `VkSamplerCustomBorderColorCreateInfoEXT` left the chain; the layer requires both for
+  `VK_BORDER_COLOR_FLOAT_CUSTOM_EXT` (`VUID-VkSamplerCreateInfo-borderColor-04011`) and the write aborted
+  under validation. The index struct now chains the caller's color info behind it. Found by the new positive
+  device case (a concrete format is required unless `customBorderColorWithoutFormat` is enabled); teeth: the
+  case aborts with 04011 without the chain fix.
+- **The pin-fallback warning named the first fallback device instead of the device the process started on
+  (#386).** `PickPhysicalDevice` re-pins `m_pinnedPhysicalDeviceName` to each fallback device, and the warning
+  read that member. The first pick is now kept separately (`m_initialPhysicalDeviceName`) and the warning
+  names it; pin matching, re-pinning and `GetPhysicalDeviceName()` are unchanged. No test: the path needs the
+  pinned device to disappear between instance recreations, which a single-device fixture cannot arrange.
+- **A CPU node reading a transient a GPU node wrote is rejected at `Build()` (#379).** CPU nodes run host-side
+  before any GPU segment is submitted, so such a read observed stale/zero memory while the graph built and
+  executed. `ValidateTransientLifetimes` now tracks GPU-written handles and throws naming the reader, the
+  resource and the two remedies (read in a GPU node, or carry the value in a `Persistent` resource); CPU-write
+  -> GPU-read and `HOST_WRITE` rules are unchanged. Device-free case in `src/tests/RenderGraphStandaloneTests.cpp`.
+- **`Auto*` memory usage on a graph-owned transient buffer was a VMA abort instead of a named error (#381).**
+  `AddResource` rejects `Auto`/`AutoPreferDevice`/`AutoPreferHost` on a transient buffer, naming the handle,
+  the declared usage and the escape hatches; a persistent buffer keeps `Auto*` through the create-info path.
+  `GraphMemoryUsage` and `VkGraphResourceAllocator` header comments and the guides now state which declarations
+  are valid. Device-free case in `src/tests/RenderGraphMSAAResolveTests.cpp`.
+- **An imported resource re-pointed to a different kind between `Build()` and `Execute()` skipped its heap
+  descriptor (#382).** The Execute re-point validation now rejects the mismatch by name, naming the resource,
+  the declared kind and the current kind, before attachment/shape/acceleration-structure validators resolve
+  the handle by its declared kind. Device-free case in `src/tests/RenderGraphStandaloneTests.cpp`.
 - **CI sanitize treated a suite with skipped cases as failed when an external leak appeared (#431).**
   `.github/workflows/ci.yml` accepted only Catch2's `All tests passed` summary as a passing suite;
   Catch2 omits that line whenever a case is skipped and prints `test cases: N | X passed | Y skipped`
