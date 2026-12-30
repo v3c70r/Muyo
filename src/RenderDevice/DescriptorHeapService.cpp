@@ -499,7 +499,11 @@ DescriptorSlot DescriptorHeapService::AcquireSampler(const VkSamplerCreateInfo& 
     }
     if (bCustom)
     {
-        if (VkExt::vkRegisterCustomBorderColorEXT == nullptr || VkExt::vkUnregisterCustomBorderColorEXT == nullptr)
+        // #385: the guard checks what the device enabled, not what the loader resolved. The SDK's heap
+        // block resolves vkRegisterCustomBorderColorEXT once VK_EXT_descriptor_heap is enabled even when
+        // VK_EXT_custom_border_color stays off (measured on llvmpipe/Mesa 26.3.1, SDK 1.4.363), and the
+        // register call then aborts under validation because maxCustomBorderColorSamplers is 0.
+        if (!m_device->IsCustomBorderColorEnabled() || m_device->GetMaxCustomBorderColorSamplers() == 0)
         {
             throw std::runtime_error(
                 "DescriptorHeapService: custom-border samplers require VK_EXT_custom_border_color");

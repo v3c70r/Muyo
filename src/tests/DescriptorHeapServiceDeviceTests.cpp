@@ -96,11 +96,10 @@ TEST_CASE("DescriptorHeapService: sampler cache and YCbCr rejection", "[Descript
 
     // Custom-border samplers need VK_EXT_custom_border_color enabled on the device before the service can
     // register an index. This fixture does not request it, so the named rejection is what should be
-    // observable here. On a heap-enabled device the entry-point check is not a proxy for enablement:
-    // vkGetDeviceProcAddr resolves vkRegisterCustomBorderColorEXT once VK_EXT_descriptor_heap is enabled
-    // (measured on llvmpipe/Mesa 26.3.1, SDK 1.4.363), and calling it without the custom-border extension
-    // aborts under validation because maxCustomBorderColorSamplers is 0 (#385). The else branch records
-    // that gap: the named rejection is exercised only where the pointer really is null.
+    // observable here. The guard checks feature enablement, not entry-point resolution (#385): the loader
+    // resolves vkRegisterCustomBorderColorEXT once VK_EXT_descriptor_heap is enabled (measured on
+    // llvmpipe/Mesa 26.3.1, SDK 1.4.363) while the extension stays off, and the register call then aborts
+    // under validation because maxCustomBorderColorSamplers is 0.
     VkSamplerCreateInfo custom = MakeSampler(VK_FILTER_LINEAR);
     custom.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
     VkSamplerCustomBorderColorCreateInfoEXT customInfo{VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT};
@@ -109,17 +108,9 @@ TEST_CASE("DescriptorHeapService: sampler cache and YCbCr rejection", "[Descript
     custom.pNext = &customInfo;
     CHECK_THROWS_WITH(service->AcquireSampler(custom, true),
                       Catch::Matchers::ContainsSubstring("deferred to the B1b sampler cache"));
-    if (Muyo::VkExt::vkRegisterCustomBorderColorEXT == nullptr)
-    {
-        CHECK_THROWS_WITH(service->AcquireSampler(custom),
-                          Catch::Matchers::ContainsSubstring("require VK_EXT_custom_border_color"));
-    }
-    else
-    {
-        WARN(
-            "descriptor-heap device resolved vkRegisterCustomBorderColorEXT without VK_EXT_custom_border_color "
-            "enabled; the named rejection path is not exercised on this device (#385)");
-    }
+    CHECK_FALSE(device->IsCustomBorderColorEnabled());
+    CHECK_THROWS_WITH(service->AcquireSampler(custom),
+                      Catch::Matchers::ContainsSubstring("require VK_EXT_custom_border_color"));
 }
 
 TEST_CASE("DescriptorHeapService: static slots retire and generations reject stale handles", "[DescriptorHeap]")
