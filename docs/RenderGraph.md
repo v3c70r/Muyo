@@ -288,8 +288,8 @@ Failure modes of that mapping are VMA's: a failed allocation aborts through `VK_
 need the resource's create info, so `CreateBuffer`, `CreateImage` and `AllocateBuffer` accept them while
 `AllocateAliasingBlock` (no create info) does not: VMA asserts on them in a debug build, and the failed
 allocation aborts through `VK_ASSERT` in a release build. A transient buffer declared with an `Auto*`
-usage therefore reaches `AllocateAliasingBlock` and aborts inside VMA instead of failing as a named
-declaration error (#381). VMA also requires host-access flags to map an `Auto*` allocation, which
+usage is rejected by name at `AddResource` (#381) before any allocation is attempted. VMA also requires
+host-access flags to map an `Auto*` allocation, which
 `VkMemoryAllocator` does not set, so declare a buffer you intend to map as `CpuToGpu` or `CpuOnly`. A
 custom allocator decides what each value means for its own memory manager; the graph relies only on the
 host-visibility contract above.

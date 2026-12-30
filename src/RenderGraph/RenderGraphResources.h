@@ -230,9 +230,10 @@ struct GraphMemoryBlock
 ///
 /// Failure modes belong to the allocator implementation. The VMA-backed allocator aborts via `VK_ASSERT`
 /// when an allocation fails; `GpuLazilyAllocated` needs a lazily allocated memory type to exist on the
-/// device, and VMA's `Auto*` modes are accepted only where the allocator has the resource's create info -
-/// a transient buffer reaches `AllocateAliasingBlock` and aborts inside VMA instead of failing as a named
-/// declaration error (#381).
+/// device, and VMA's `Auto*` modes are accepted only where the allocator has the resource's create info:
+/// the graph-owned aliasing path (`AllocateAliasingBlock`) does not have one, so `AddResource` rejects an
+/// `Auto*` usage on a transient buffer by name (#381) while `CreateBuffer`, `CreateImage` and
+/// `AllocateBuffer` still pass `Auto*` through to VMA.
 enum class GraphMemoryUsage : uint8_t
 {
     Unknown,             ///< No intended usage; the allocator chooses from the rest of the declaration.

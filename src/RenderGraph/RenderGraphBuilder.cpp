@@ -309,6 +309,37 @@ namespace Muyo::RenderGraph
 {
 namespace
 {
+/// Returns the diagnostic spelling of a graph memory usage.
+/// @param usage The declared memory usage.
+/// @return The spelling used in diagnostics, for example `AutoPreferDevice`.
+const char* GraphMemoryUsageName(GraphMemoryUsage usage)
+{
+    switch (usage)
+    {
+        case GraphMemoryUsage::Unknown:
+            return "Unknown";
+        case GraphMemoryUsage::GpuOnly:
+            return "GpuOnly";
+        case GraphMemoryUsage::CpuOnly:
+            return "CpuOnly";
+        case GraphMemoryUsage::CpuToGpu:
+            return "CpuToGpu";
+        case GraphMemoryUsage::GpuToCpu:
+            return "GpuToCpu";
+        case GraphMemoryUsage::CpuCopy:
+            return "CpuCopy";
+        case GraphMemoryUsage::GpuLazilyAllocated:
+            return "GpuLazilyAllocated";
+        case GraphMemoryUsage::Auto:
+            return "Auto";
+        case GraphMemoryUsage::AutoPreferDevice:
+            return "AutoPreferDevice";
+        case GraphMemoryUsage::AutoPreferHost:
+            return "AutoPreferHost";
+    }
+    return "(invalid GraphMemoryUsage)";
+}
+
 /// Reject a declaration that cannot describe a valid allocation (#127).
 ///
 /// A desc is input from the author: a zero size, an undefined format or a zero usage flag set cannot be
@@ -331,6 +362,18 @@ void ValidateResourceDesc(const std::string& handle, const ResourceDesc& desc)
                 if (d.stride == 0)
                 {
                     throw std::runtime_error("AddResource('" + handle + "') declares a buffer with stride 0.");
+                }
+                if (d.lifetime == ResourceLifetime::Transient &&
+                    (d.memoryProperties == GraphMemoryUsage::Auto ||
+                     d.memoryProperties == GraphMemoryUsage::AutoPreferDevice ||
+                     d.memoryProperties == GraphMemoryUsage::AutoPreferHost))
+                {
+                    throw std::runtime_error(
+                        "AddResource('" + handle + "') declares a transient buffer with memoryProperties " +
+                        GraphMemoryUsageName(d.memoryProperties) +
+                        ". Auto* usage resolves at allocation time from the resource's create info, which a " +
+                        "transient buffer's aliasing block does not carry; declare a concrete usage (e.g. " +
+                        "GpuOnly) or make the resource Persistent.");
                 }
             }
             else
@@ -4822,9 +4865,8 @@ RenderGraphBuilder::Impl::TransientSlotStorage RenderGraphBuilder::Impl::CreateT
             resource->Adopt(buffer);
             requirements = m_services.resourceAllocator->QueryBufferRequirements(buffer);
             classKey = ClassOf(input.desc, requirements.memoryTypeBits);
-            // TODO(#381): an Auto* memory usage on a transient buffer reaches AllocateAliasingBlock, where
-            // VMA's generic allocation path cannot resolve it and aborts; reject it at declaration or supply
-            // the resource's create info to the block allocation instead.
+            // #381 is handled at the declaration line: ValidateResourceDesc rejects an Auto* memory usage on a
+            // transient buffer by name, so this generic allocation path never has to resolve one.
             storage.buffers.emplace(input.handle, std::move(resource));
         }
         else
