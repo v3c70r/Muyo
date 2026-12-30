@@ -49,14 +49,9 @@ endif()
 # An embedder that takes this project as a subdirectory keeps its own install and export decisions, so
 # the package rules are opt-in there and on by default at the top level (#73).
 option(MUYO_RG_INSTALL "Generate the muyo_rg install rules and CMake package" ${MUYO_TOP_LEVEL})
-# Compile time features
+# Test fixture build configuration. The descriptor-heap path is always on and the device features
+# are runtime-queried, so the ray-tracing pipeline request is the only build-time switch left.
 option (FEATURE_RAY_TRACING "Request the ray-tracing pipeline in the test fixtures (device features are runtime-queried)" off)
-option (FEATURE_SYNCHRONIZATION2 "Compile with ray tracing feature" off)
-option (FEATURE_USE_SDL "Use SDL as window system" off)
-
-if (${FEATURE_SYNCHRONIZATION2})
-    add_compile_definitions(FEATURE_SYNCHRONIZATION2)
-endif()
 
 # MUYO_BINARY_ROOT rather than CMAKE_BINARY_DIR: when embedded, the latter is the consumer's build
 # root, so Muyo's artefacts would be scattered into it (#68). At top level the two are the same
@@ -417,8 +412,8 @@ if(MUYO_RG_INSTALL)
     # `RenderDevice` module's `public_headers` in `scripts/api_docs.py`, and `api_docs.py --check` fails
     # when the two lists disagree. Every device header is public today - the graph's public headers
     # directly need DescriptorHeapService.h, PipelineStateBuilder.h, ShaderReflection.h,
-    # ShaderReflectionFetcher.h and VkExtFuncsLoader.h, `RenderGraphBuilder`'s convenience constructor
-    # names VkRenderDevice.h, and the first-party consumers include the rest (VkMemoryAllocator /
+    # ShaderReflectionFetcher.h and VkExtFuncsLoader.h, the builder's services hold a `VkRenderDevice*`
+    # (forward-declared in the header), and the first-party consumers include the rest (VkMemoryAllocator /
     # VkGraphResourceAllocator / Debug.h). A glob installed the directory before, which is why a new
     # header shipped without anyone deciding it was API; when the device layer gets an internal split,
     # an internal header leaves this list and stops being installed (#53).

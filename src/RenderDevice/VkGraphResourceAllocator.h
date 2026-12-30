@@ -173,7 +173,7 @@ private:
 /// The graph speaks `RenderGraph::GraphMemoryUsage`; this class maps each value one-to-one to the
 /// `VmaMemoryUsage` of the same name (`Unknown` to `VMA_MEMORY_USAGE_UNKNOWN`, `GpuOnly` to
 /// `VMA_MEMORY_USAGE_GPU_ONLY`, and so on through `AutoPreferHost`). The table is in
-/// `docs/RenderGraph.md` ("Memory usage"). The mapping is mechanical rather than a widening of the
+/// `docs/RenderDevice.md` ("Graph resources"). The mapping is mechanical rather than a widening of the
 /// graph's contract: the graph still treats only `CpuToGpu` and `CpuOnly` as host-visible, so VMA's
 /// `GPU_TO_CPU` - which does guarantee `HOST_VISIBLE` - is not accepted for a host write or a transient
 /// upload. VMA's `Auto*` modes are accepted only where VMA has the resource's create info, so

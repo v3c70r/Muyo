@@ -278,30 +278,9 @@ maps `GpuToCpu` to VMA's `GPU_TO_CPU`, which guarantees `HOST_VISIBLE`, and `Cpu
 does not prefer device-local memory, yet the graph still does not treat either as host-visible.
 
 `muyo_device`'s `VkGraphResourceAllocator` maps each value one-to-one to VMA's usage of the same name,
-pinned by a compile-time `static_assert` per row in `VkGraphResourceAllocator.cpp`:
-
-| `GraphMemoryUsage` | `VmaMemoryUsage` | Graph host-visible promise |
-| --- | --- | --- |
-| `Unknown` | `VMA_MEMORY_USAGE_UNKNOWN` | no |
-| `GpuOnly` | `VMA_MEMORY_USAGE_GPU_ONLY` | no |
-| `CpuOnly` | `VMA_MEMORY_USAGE_CPU_ONLY` | yes |
-| `CpuToGpu` | `VMA_MEMORY_USAGE_CPU_TO_GPU` | yes |
-| `GpuToCpu` | `VMA_MEMORY_USAGE_GPU_TO_CPU` | no |
-| `CpuCopy` | `VMA_MEMORY_USAGE_CPU_COPY` | no |
-| `GpuLazilyAllocated` | `VMA_MEMORY_USAGE_GPU_LAZILY_ALLOCATED` | no |
-| `Auto` | `VMA_MEMORY_USAGE_AUTO` | no |
-| `AutoPreferDevice` | `VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE` | no |
-| `AutoPreferHost` | `VMA_MEMORY_USAGE_AUTO_PREFER_HOST` | no |
-
-Failure modes of that mapping are VMA's: a failed allocation aborts through `VK_ASSERT`;
-`GpuLazilyAllocated` fails where the device has no lazily allocated memory type; and VMA's `Auto*` modes
-need the resource's create info, so `CreateBuffer`, `CreateImage` and `AllocateBuffer` accept them while
-`AllocateAliasingBlock` (no create info) does not: VMA asserts on them in a debug build, and the failed
-allocation aborts through `VK_ASSERT` in a release build. A transient buffer declared with an `Auto*`
-usage is rejected by name at `AddResource` (#381) before any allocation is attempted. VMA also requires
-host-access flags to map an `Auto*` allocation, which
-`VkMemoryAllocator` does not set, so declare a buffer you intend to map as `CpuToGpu` or `CpuOnly`. A
-custom allocator decides what each value means for its own memory manager; the graph relies only on the
+pinned by a compile-time `static_assert` per row in `VkGraphResourceAllocator.cpp`; the mapping table and
+the allocator's failure modes live in [RenderDevice.md](RenderDevice.md), "Graph resources". A custom
+allocator decides what each value means for its own memory manager; the graph relies only on the
 host-visibility contract above.
 
 ## Resource lifetimes
@@ -432,7 +411,8 @@ owns the resources it allocates, and the host's interface on `IGraphBuffer` (`Ma
 non-const, so a host can upload to or read back a graph-owned buffer through the resolved pointer directly.
 `RenderGraphNodeContext::GetResource` returns the same mutable pointer to a node callback. For an imported
 resource the pointer is the object the caller owns and passed to `ImportResource`. A buffer the host maps
-is declared with host-visible memory (`VMA_MEMORY_USAGE_CPU_TO_GPU` or `CPU_ONLY`), as for any host write.
+is declared with host-visible memory (`GraphMemoryUsage::CpuToGpu` or `GraphMemoryUsage::CpuOnly`), as for
+any host write.
 
 <!-- example: host_upload_readback.cpp -->
 ```cpp
@@ -2186,6 +2166,7 @@ every declared/attachment/resolve format/sample-count pair.
 | `... declares a multisampled image (...) with N mip levels` | R2 | Vulkan requires `mips == 1` when `sampleCount` is above 1 (`VUID-VkImageCreateInfo-samples-02257`). |
 | `... declares usage 0` | R3 | Set the Vulkan usage flags the resource needs. |
 | `... declares lifetime Imported, but AddResource …` | lifetime | Use `ImportResource` for a resource the graph does not own. |
+| `` AddResource('R') declares a transient buffer with memoryProperties Auto* `` | memory usage | A transient buffer cannot supply VMA's create-info path; declare a concrete usage such as `GpuOnly` or make the resource `Persistent` (#381). |
 | `` Node 'N' uses resource 'R' which is neither declared … nor imported `` | use | Declare it with `AddResource` or `ImportResource`. |
 | `` Node 'N' uses resource 'R' as a buffer, but the resource is an image `` | U1 | Fix `ResourceUse::kind`. |
 | `` Node 'N' uses image 'R' as STORAGE_IMAGE, but it was declared without VK_IMAGE_USAGE_STORAGE_BIT `` | U2 | Add the flag the role needs to the declaration. |
@@ -2203,6 +2184,8 @@ every declared/attachment/resolve format/sample-count pair.
 | `this graph needs N ring descriptor slot(s) per execution in the <region> region, but DescriptorHeapService::Config::ringSlots is S` | heap ring | Raise `Config::ringSlots` to at least N, or reduce the per-execution uses; the ring is consumed per use (#340). |
 | `` Node 'N' declares shader 'S', which could not be loaded `` | shader source | The provider returned no words for `S`. Check the `searchPath` of the `FileShaderSourceProvider`, or the name mapping of the host's provider. |
 | `` Node 'N' reads transient resource 'R' with nothing writing it first `` | lifetime | Add the writer, or declare the resource `Persistent`. |
+| `` Node 'N' reads transient resource 'R' after a GPU node wrote it `` | lifetime | CPU nodes run host-side before any GPU segment is submitted, so they cannot observe a GPU write; move the read into a GPU node or carry the value through a `Persistent` resource (#379). |
+| `` Node 'N' uses resource 'R' as an image, but the handle is imported as a buffer `` (and the reverse) | re-pointed import | `ImportResource` re-pointed the handle to a different kind after `Build()`; re-point it back to the declared kind or rebuild the graph (#382). |
 | `` Node 'N' … is a GPU node with no execute callback `` | shape | Give the node an `execute` callback. |
 | `` Graphics node 'N' declares K shader(s) `` / `` Compute node 'N' declares K shader(s) `` | shape | A graphics node takes 2 shaders (vertex + fragment, or mesh + fragment) or 3 (task + mesh + fragment); a compute node takes exactly one. A node with no shader is allowed. |
 | `` ... rtShaderNames is only for RAY_TRACING nodes `` / `` ... use rtShaderNames for ray tracing stages `` | shape | Keep `shaderNames` for graphics and compute, and `rtShaderNames` for ray tracing. |

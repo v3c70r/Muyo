@@ -1012,7 +1012,7 @@ Comparison operation used by depth/stencil state.
 
 The kind of memory a graph resource or aliasing block is allocated from.
 
-A graph-owned vocabulary rather than VMA's memory-usage enum, so the graph's public headers can be included and [IGraphResourceAllocator](#classmuyo11rendergraph11igraphresourceallocator) implemented without `vk_mem_alloc.h` (#293). The VMA-backed [VkGraphResourceAllocator](RenderDevice-api.md#classmuyo11vkgraphresourceallocator) maps each value one-to-one to the VMA usage of the same name; the table is in `docs/RenderGraph.md` ("Memory usage"). A custom allocator decides what each value means for its own memory manager. The values are:
+A graph-owned vocabulary rather than VMA's memory-usage enum, so the graph's public headers can be included and [IGraphResourceAllocator](#classmuyo11rendergraph11igraphresourceallocator) implemented without `vk_mem_alloc.h` (#293). The VMA-backed [VkGraphResourceAllocator](RenderDevice-api.md#classmuyo11vkgraphresourceallocator) maps each value one-to-one to the VMA usage of the same name; the table is in `docs/RenderDevice.md` ("Graph resources"). A custom allocator decides what each value means for its own memory manager. The values are:
 
 - `Unknown`: no intended usage; the allocator chooses from the rest of the declaration.
 - `GpuOnly`: device-local memory, not intended to be mapped by the host.
