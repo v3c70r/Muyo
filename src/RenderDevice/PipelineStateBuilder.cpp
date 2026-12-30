@@ -240,6 +240,14 @@ VkPipeline PipelineStateBuilder::Build(VkDevice device, VkPipelineCache pipeline
     }
     pipelineInfo.subpass = mSubpassIndex;
 
+    // Chain the VK_EXT_sample_locations state when one was set; it is independent of the rendering info and
+    // the descriptor-heap flags above, so it goes on top of whatever pNext they produced.
+    if (m_sampleLocationsState.sType == VK_STRUCTURE_TYPE_PIPELINE_SAMPLE_LOCATIONS_STATE_CREATE_INFO_EXT)
+    {
+        m_sampleLocationsState.pNext = pipelineInfo.pNext;
+        pipelineInfo.pNext = &m_sampleLocationsState;
+    }
+
     pipelineInfo.basePipelineHandle = VK_NULL_HANDLE;
     pipelineInfo.basePipelineIndex = -1;
 

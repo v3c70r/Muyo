@@ -184,6 +184,16 @@ public:
         return *this;
     }
 
+    /// Set the pipeline's `VK_EXT_sample_locations` state.
+    /// @param sampleLocationsState The state to chain into the pipeline's `pNext`; a zero-filled struct
+    ///        (`sType == 0`) chains nothing.
+    /// @return `*this`, for chaining.
+    PipelineStateBuilder& setSampleLocations(const VkPipelineSampleLocationsStateCreateInfoEXT& sampleLocationsState)
+    {
+        m_sampleLocationsState = sampleLocationsState;
+        return *this;
+    }
+
     /// Create with VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT and layout = VK_NULL_HANDLE.
     ///
     /// `Build` then chains a `VkPipelineCreateFlags2CreateInfo` carrying that flag in `pNext` and
@@ -225,6 +235,7 @@ private:
     VkRenderPass mRenderPass = {};
     uint32_t mSubpassIndex = 0;
     VkPipelineRenderingCreateInfo mRenderingInfo = {};
+    VkPipelineSampleLocationsStateCreateInfoEXT m_sampleLocationsState = {};
     bool m_bDescriptorHeap = false;
 };
 
@@ -462,6 +473,15 @@ public:
         m_info.alphaToCoverageEnable = isEnabled;
         return *this;
     }
+    /// Sets the per-sample coverage mask.
+    /// @param pSampleMask Words of the mask, one bit per sample; null enables every sample. The pointed-to
+    ///        words must outlive every use of the info `Build` returns.
+    /// @return `*this`, for chaining.
+    MultisampleStateCIBuilder& SetSampleMask(const uint32_t* pSampleMask)
+    {
+        m_info.pSampleMask = pSampleMask;
+        return *this;
+    }
 };
 
 /// Builder for a `VkPipelineColorBlendStateCreateInfo`: per-attachment blend states, logic op and blend
@@ -640,6 +660,19 @@ public:
     DepthStencilCIBuilder& setDepthCompareOp(VkCompareOp compareOp)
     {
         m_info.depthCompareOp = compareOp;
+        return *this;
+    }
+    /// Enables depth bounds testing with its inclusive bounds.
+    /// @param depthBoundsTestEnable True to set `depthBoundsTestEnable`; false to clear it.
+    /// @param depthBoundsMinValue Lower bound, in [0, 1].
+    /// @param depthBoundsMaxValue Upper bound, in [0, 1] and no smaller than the lower bound.
+    /// @return `*this`, for chaining.
+    DepthStencilCIBuilder& setDepthBounds(bool depthBoundsTestEnable, float depthBoundsMinValue,
+                                          float depthBoundsMaxValue)
+    {
+        m_info.depthBoundsTestEnable = depthBoundsTestEnable ? VK_TRUE : VK_FALSE;
+        m_info.minDepthBounds = depthBoundsMinValue;
+        m_info.maxDepthBounds = depthBoundsMaxValue;
         return *this;
     }
     /// Enables or disables the stencil test.
