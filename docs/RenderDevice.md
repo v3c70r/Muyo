@@ -1051,11 +1051,32 @@ std::unique_ptr<Muyo::RenderGraph::IGraphResourceAllocator> MakeGraphAllocator(M
 the supplied `VkMemoryAllocator`; both are borrowed and must outlive it, and the allocator must outlive
 every builder that uses it. Both are device-scoped, and there is no process-wide instance or factory.
 Memory usage crosses the boundary as the graph-owned `GraphMemoryUsage`; `VkGraphResourceAllocator` maps
-each value one-to-one to VMA's `VmaMemoryUsage`. The mapping is mechanical, not a widening of the graph's
-contract: VMA's `GPU_TO_CPU` guarantees `HOST_VISIBLE`, yet the graph still treats only `CpuToGpu` and
-`CpuOnly` as host-visible (`RenderGraph.md`, "Memory usage", has the mapping table and the `Auto*` failure
-modes). A consumer with its own memory manager implements the interface and never includes this header or
-`vk_mem_alloc.h`.
+each value one-to-one to VMA's `VmaMemoryUsage`, pinned by a compile-time `static_assert` per row in
+`VkGraphResourceAllocator.cpp`:
+
+| `GraphMemoryUsage` | `VmaMemoryUsage` | Graph host-visible promise |
+| --- | --- | --- |
+| `Unknown` | `VMA_MEMORY_USAGE_UNKNOWN` | no |
+| `GpuOnly` | `VMA_MEMORY_USAGE_GPU_ONLY` | no |
+| `CpuOnly` | `VMA_MEMORY_USAGE_CPU_ONLY` | yes |
+| `CpuToGpu` | `VMA_MEMORY_USAGE_CPU_TO_GPU` | yes |
+| `GpuToCpu` | `VMA_MEMORY_USAGE_GPU_TO_CPU` | no |
+| `CpuCopy` | `VMA_MEMORY_USAGE_CPU_COPY` | no |
+| `GpuLazilyAllocated` | `VMA_MEMORY_USAGE_GPU_LAZILY_ALLOCATED` | no |
+| `Auto` | `VMA_MEMORY_USAGE_AUTO` | no |
+| `AutoPreferDevice` | `VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE` | no |
+| `AutoPreferHost` | `VMA_MEMORY_USAGE_AUTO_PREFER_HOST` | no |
+
+The mapping is mechanical, not a widening of the graph's contract: VMA's `GPU_TO_CPU` guarantees
+`HOST_VISIBLE`, yet the graph still treats only `CpuToGpu` and `CpuOnly` as host-visible
+(`RenderGraph.md`, "Memory usage"). Failure modes of that mapping are VMA's: a failed allocation aborts
+through `VK_ASSERT`; `GpuLazilyAllocated` fails where the device has no lazily allocated memory type; and
+VMA's `Auto*` modes need the resource's create info, so `CreateBuffer`, `CreateImage` and `AllocateBuffer`
+accept them while `AllocateAliasingBlock` (no create info) does not. The graph therefore rejects an `Auto*`
+memory usage on a transient buffer by name at `AddResource` (#381) before any allocation is attempted. VMA
+also requires host-access flags to map an `Auto*` allocation, which `VkMemoryAllocator` does not set, so
+declare a buffer you intend to map as `CpuToGpu` or `CpuOnly`. A consumer with its own memory manager
+implements the interface and never includes this header or `vk_mem_alloc.h`.
 
 `CreateImageView` and `DestroyImageView` on the same interface are how the graph materialises the
 per-subresource attachment views it needs for a routed `imageRange` on a graph-owned image: it creates a

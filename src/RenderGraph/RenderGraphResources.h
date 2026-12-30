@@ -204,7 +204,7 @@ struct GraphMemoryBlock
 /// A graph-owned vocabulary rather than VMA's memory-usage enum, so the graph's public headers can be
 /// included and `IGraphResourceAllocator` implemented without `vk_mem_alloc.h` (#293). The VMA-backed
 /// `VkGraphResourceAllocator` maps each value one-to-one to the VMA usage of the same name; the table is
-/// in `docs/RenderGraph.md` ("Memory usage"). A custom allocator decides what each value means for its
+/// in `docs/RenderDevice.md` ("Graph resources"). A custom allocator decides what each value means for its
 /// own memory manager. The values are:
 ///
 /// - `Unknown`: no intended usage; the allocator chooses from the rest of the declaration.

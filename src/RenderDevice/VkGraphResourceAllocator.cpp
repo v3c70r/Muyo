@@ -25,7 +25,7 @@ VmaAllocation ToAllocation(RenderGraph::GraphMemoryBlock block) { return reinter
 ///
 /// The mapping is one-to-one and deliberately mechanical (#293): the graph's public surface states
 /// intent, and this file is the only place that knows which VMA mode expresses it. The table is mirrored
-/// in `docs/RenderGraph.md` ("Memory usage").
+/// in `docs/RenderDevice.md` ("Graph resources").
 /// @param usage Graph memory usage.
 /// @return The VMA memory usage with the same name.
 constexpr VmaMemoryUsage ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage usage)
@@ -59,7 +59,7 @@ constexpr VmaMemoryUsage ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage usage)
 }
 
 // Mechanical mapping check (#293): one compile-time assertion per GraphMemoryUsage value, so a changed
-// branch or a mapping that drifts from docs/RenderGraph.md ("Memory usage") fails the build as well as
+// branch or a mapping that drifts from docs/RenderDevice.md ("Graph resources") fails the build as well as
 // review.
 static_assert(ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage::Unknown) == VMA_MEMORY_USAGE_UNKNOWN);
 static_assert(ToVmaMemoryUsage(RenderGraph::GraphMemoryUsage::GpuOnly) == VMA_MEMORY_USAGE_GPU_ONLY);
