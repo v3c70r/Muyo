@@ -49,9 +49,9 @@ at all (the subsumed `TODO`s, which live in code). If a fact can be a field, mak
 
 ## Where we are
 
-Measured on 2026-12-30 on the Batch 4 branch `rg-batch4` (based on master `277064a`), whose commits
+Measured on 2026-12-30 on the Batch 4 stack (based on master `277064a`), whose pull requests
 add #433, #379, #381, #382, #385, #386, M13c of #405, #197's analysis half and the docs/cleanup items
-(the branch awaits review and merge). The earlier
+(the stack awaits review and merge). The earlier
 measurements stand as history: 2026-11-05 `ada2c1d` after #20 and #51 closed, and 2026-11-26
 `e79d909` after the #318 split. `helloVulkan` presents, draws its UI and shades the opaque scene
 through the graph, and the legacy renderer is deleted. The rows for the app and `FrameSync` are
@@ -75,7 +75,7 @@ from `#18`, `#85`, `#90`, `#92` and `#94` alone.
 The other two boundary measurements below are commands, not prose:
 `grep -rnE 'GetRenderDevice\(\)|GetRenderResourceManager\(\)|GetDescriptorManager\(\)' --include=*.cpp src/RenderGraph/ | wc -l`
 counts the singleton call sites, and the external-include scan is the Python block in
-[`Roadmap-Visual.md`](Roadmap-Visual.md) section 7. Both were re-run on `rg-batch4`: the singleton count
+[`Roadmap-Visual.md`](Roadmap-Visual.md) section 7. Both were re-run on the Batch 4 stack: the singleton count
 is **0**, and the 10 files with external includes all resolve to `src/RenderDevice/` headers — the
 declared `muyo_device` dependency — with no engine or renderer header among them.
 
@@ -102,10 +102,13 @@ dynamic pipeline state with generic vertex input (#405, M13a/b) all landed; Batc
 (depth READ_WRITE), #379 (CPU read of a GPU-written transient), #381 (`Auto*` transient rejection), #382
 (kind-mismatched re-point), #385/#386 (custom-border guard and fallback warning), M13c (#405: depth
 bounds, sample mask, sample locations), #197's analysis half and #392's docs move, closing seven issues.
-#405 stays open for the M13c hardware validation rows (tracked with #434/#408). What remains open
-includes #197's Tracy/pipeline-statistics follow-ups, #59, #405, #434, the depth clear/load bookkeeping
-follow-up (#435), the renderer-side M-batch adoption (muyo-renderer#44/#45/#46) and the hardware rows
-(#408). Open counts after Batch 4: P1 **13**, L **4**, Backlog **16**, and **8** open
+Its RADV REMBRANDT RDNA2 row (Mesa 26.3.3) ran the full suite in Debug/Release x RT-off/on (`tests`
+2476 assertions / 177 cases; `rg_tests` 140 cases, 137 passed / 3 skipped, 3447 assertions); RDNA3/RDNA4
+rows stay in #408. #405 stays open for the M13c hardware validation rows (tracked with #434/#408). What
+remains open includes #197's Tracy/pipeline-statistics follow-ups, #59, #405, #434, the depth clear/load
+bookkeeping follow-up (#435), the RADV custom-border repeat limitation (#437), the renderer-side M-batch
+adoption (muyo-renderer#44/#45/#46) and the hardware rows (#408). Open counts after Batch 4: P1 **13**,
+L **4**, Backlog **17**, and **8** open
 issues carry no milestone — the "every open issue milestoned" claim of the 2026-11-26 snapshot no
 longer holds. The critical path's open Muyo items remain #59/#197; six renderer issues also carry `Critical path:
 Yes`, which the scoping rule in the Critical path section below would not place here (recorded as a

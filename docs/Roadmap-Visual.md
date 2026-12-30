@@ -1,17 +1,17 @@
 # Roadmap: a visualized snapshot
 
-**Snapshot:** 2026-12-30 on the Batch 4 branch `rg-batch4` (based on master `277064a`), after its commits
+**Snapshot:** 2026-12-30 on the Batch 4 stack (based on master `277064a`), whose pull requests
 land #433/#379/#381/#382/#385/#386, M13c of #405, #197's analysis half, #392's docs move and the
-roadmap/cleanup items; the branch awaits review and merge. **Adoption is complete and the library is
+roadmap/cleanup items; the stack awaits review and merge. **Adoption is complete and the library is
 extracted:** this repository builds `muyo_rg`, `muyo_device` and a test-only `muyo_debug`; the
 renderer (host, apps, pipeline, renderer-coupled tests, shaders, assets) lives in
 [muyo-renderer](https://github.com/v3c70r/muyo-renderer). P0, P2 and P3 are closed milestones; P1, L
-and Backlog remain open with **41 open Muyo issues** (P1 13, L 4, Backlog 16, and **8 carrying no
+and Backlog remain open with **42 open Muyo issues** (P1 13, L 4, Backlog 17, and **8 carrying no
 milestone** — the 2026-11-26 claim that every open Muyo issue carries a milestone no longer holds).
 The board also carries **27 open muyo-renderer issues** of the 32 open in that repository — five
 (#37, #51–#54) are off-board. December landed the capability batches M4–M13a/b (#398, #399, #404,
 #406, #397, #144, #403, #405), and Batch 4 adds #433/#379/#381/#382/#385/#386, M13c of #405, #197's
-#analysis half and #392, and files follow-up #434. The B track is complete through B2.
+#analysis half and #392, and files follow-ups #434/#435/#437. The B track is complete through B2.
 
 **Authority:** phase membership is the six GitHub milestones; an issue's state is its `Status`,
 `Critical path`, `Depends on` and `Debt` fields on the [project board](https://github.com/users/v3c70r/projects/3);
@@ -35,7 +35,7 @@ flowchart LR
     P2["P2 App adoption<br/>closed · 5 done<br/>helloVulkan fully on the graph"]
     P3["P3 Deprecation<br/>closed · 1 done<br/>RenderPassManager deleted"]
     L["L Library extraction<br/>open · 4<br/>extraction done · gate #72 + #383"]
-    BL["Backlog (after P3)<br/>open · 16<br/>tooling + deferred capabilities"]
+    BL["Backlog (after P3)<br/>open · 17<br/>tooling + deferred capabilities"]
     P0 --> P1 --> B --> P2 --> P3
     L -. constrains .-> P1
     P3 -. after it .-> BL
@@ -48,7 +48,7 @@ flowchart LR
 | **P2** | `helloVulkan` renders through the graph; `RenderPassManager` is referenced only by its own files. Capability, not completeness. | **Met, closed.** 5 done, 0 open; the manager was deleted with #51. |
 | **P3** | `grep -rn "RenderPassManager" src/` is empty and `src/RenderPasses/` is gone; the diff is almost entirely deletions. | **Met, closed.** 1 done, 0 open (#51). |
 | **L** | A non-renderer consumer runs against the public surface only, with no `gap` row blocking it. | **Open, 4.** The extraction itself is done (#318). Consumers.md now carries **two** `gap` rows — **#383** (migrate off the retired device globals and convenience APIs of #324) and **#72** (the cooperative-matrix property fetch that crashes on NVIDIA + VVL 1.4.363) — so the gate does not close. Since the last snapshot #80, #293, #321 and #324 closed; the milestone description still cites closed #80 (stale, R47). Remaining: #72, #283, #325, #383. |
-| **Backlog** | Work the roadmap places after the first consumer adoption (complete) and P3. | **Open, 16.** None on the parity path. |
+| **Backlog** | Work the roadmap places after the first consumer adoption (complete) and P3. | **Open, 17.** None on the parity path. |
 
 ### B track inside P1
 
@@ -118,7 +118,7 @@ flowchart LR
    leave a pointer — the pending doc move), #402 (parallel command recording and thread-safe graph
    state), #408 (hardware rows) and #435 (depth attachment clear/load bookkeeping and its device
    coverage).
-8. **Backlog and renderer.** Muyo: the 16 Backlog rows in §4 — tooling (#25/#183/#303/#314/#322/
+8. **Backlog and renderer.** Muyo: the 17 Backlog rows in §4 — tooling (#25/#183/#303/#314/#322/
    #332/#360/#373), device correctness (#281/#284/#290/#380), Graph API (#188, #402), and the M13c
    follow-up (#434). muyo-renderer: 32 open issues, five of them off-board (#37, #51–#54); CI (#4), asset
    migrations (#2/#33), app defects (#26/#29), textures (#30), meshlets (#31/#51/#52), benchmark
@@ -128,7 +128,7 @@ flowchart LR
 
 ## 4. Open issues, by milestone
 
-Muyo — 41 open. Status is the board's `Status` field; CP is `Critical path`; a dash in Milestone
+Muyo — 42 open. Status is the board's `Status` field; CP is `Critical path`; a dash in Milestone
 means the issue carries no milestone (8 of them).
 
 | Milestone | # | Title | Area | CP | Status |
@@ -232,20 +232,22 @@ board fields are unknown.
 - `#322 ↔ muyo-renderer#22`: the same shared-output-dir pattern in each repository's CMakeLists.
 - `#412`: the pending doc move — GPU-Driven-Renderer-Plan.md to muyo-renderer/docs with a pointer;
   #411 is the #409 review follow-up on the same document trail.
-- `#405`: M13a/b and M13c landed in Batch 4; the remaining follow-up is #434 (alphaToOne, dynamic
-  sample locations and hardware rows), and muyo-renderer#46 adopts the M13a/b/M13c state.
+- `#405`: M13a/b and M13c landed in Batch 4; the RADV RDNA2 row ran the full suite (Mesa 26.3.3), while
+  the remaining follow-up is #434 (alphaToOne, dynamic sample locations, RDNA3/RDNA4 rows and positive
+  device draws); muyo-renderer#46 adopts the M13a/b/M13c state.
 - `#40 / #41 / #44 / #45 / #46`: renderer follow-ups whose library-side batches are closed
   (#399 root-data TLAS, M6, #144 M7, #403 M11, #405 M13a/b/M13c); #400 (AS ownership and build
   integration) sits with #399 and muyo-renderer#40.
-- **Batch 4 (this branch)** closes #433, #379, #381, #382, #385, #386 and #392 on merge; #405 stays open
+- **Batch 4 (this stack)** closes #433, #379, #381, #382, #385, #386 and #392 on merge; #405 stays open
   for the M13c hardware rows, and its review follow-ups #434 (M13c) and #435 (depth clear/load bookkeeping
-  and #433 device coverage) are filed and on the board.
+  and #433 device coverage) are filed and on the board; the RADV RDNA2 run filed #437 (repeated
+  custom-border registration).
 - `#402`: parallel command recording depends on thread-safe graph state — a library-side design,
 
 ## 6. Reconciliation findings (2026-11-26 post-split sync; R47–R48 from the 2026-12-30 refresh)
 
 R37–R46 are the 2026-11-26 post-split sync pass; R47 records the deviations found when this view
-was refreshed at `6d7d86c` on 2026-12-30, and R48 records the Batch 4 landing.
+was refreshed on 2026-12-30 for the Batch 4 stack, and R48 records the Batch 4 landing.
 
 | # | Finding | Evidence | Action |
 | --- | --- | --- | --- |
@@ -259,8 +261,8 @@ was refreshed at `6d7d86c` on 2026-12-30, and R48 records the Batch 4 landing.
 | R44 | muyo-renderer had no ruleset and qgu-reviewer no write access — approvals could not count. | rulesets/collaborators API. | Mirrored Muyo's ruleset (main: PR + review, squash only, id 28191638); invited qgu-reviewer with write (pending acceptance); tracked as renderer#12. |
 | R45 | The renderer's CMakeLists repeats #322's shared-output-dir pattern, untracked; #322's shaders/CWD clause is stale for Muyo. | renderer CMakeLists:25-29; measured LNK2038 during #10 verification. | Filed muyo-renderer#22; cross-linked both. |
 | R46 | Muyo README still said "useless renderer"; warning-baseline carried the departed `src/Camera.h`. | README.md; warning-baseline.txt:16. | README rewritten as the library's; baseline emptied with the history recorded. |
-| R47 | 2026-12-30 refresh deviations: counts moved (46 open — P1 14 / L 4 / Backlog 18 / none 10; the "every open issue milestoned" claim retired); **8** open CP items, six of them renderer (#2, #29–#32, #34) against the Muyo-scoping rule; five closed M-batch items (#397/#398/#399/#404/#406) still carry CP marks; five renderer issues off-board (#37, #51–#54); the L milestone description still cites closed #80; Consumers.md carries two gap rows (#383, #72); #405's open remainder is M13c only (Batch 4 carries it pending merge); #197's timing (#415) and analysis halves have landed, Tracy remains open; #412 is the pending doc move; "Eight saved views" in `Roadmap.md` is unverified here. | Board and issue queries at `6d7d86c`, 2026-12-30. | Recorded here; no GitHub writes in this task — board and milestone corrections are left to the owning sessions. |
-| R48 | Batch 4 lands #433/#379/#381/#382/#385/#386, M13c of #405, #197's analysis half and #392, closing seven issues on merge; #405 stays open for the M13c hardware validation rows (with #434), and review filed #434 (alphaToOne/dynamic sample locations/hardware rows) and #435 (depth clear/load bookkeeping and #433 device coverage). Open Muyo issues 48→41 (P1 13, L 4, Backlog 16, none 8); `src/RenderGraph/` 18,139 lines / 36 files; #197 stays open for the Tracy backend, pipeline statistics and the lane bubble overlay; #59 is unchanged; CP is still 8 open items (2 Muyo + 6 renderer) and the five closed M-batch CP marks are unchanged. | `gh issue list`, board query and `wc -l` on `rg-batch4`, 2026-12-30. | Snapshot updated; closed issues will clear/close on merge; #405 stays In Progress for hardware validation; #434/#435 are Todo on the board. |
+| R47 | 2026-12-30 refresh deviations: counts moved (46 open — P1 14 / L 4 / Backlog 18 / none 10; the "every open issue milestoned" claim retired); **8** open CP items, six of them renderer (#2, #29–#32, #34) against the Muyo-scoping rule; five closed M-batch items (#397/#398/#399/#404/#406) still carry CP marks; five renderer issues off-board (#37, #51–#54); the L milestone description still cites closed #80; Consumers.md carries two gap rows (#383, #72); #405's open remainder is M13c only (Batch 4 carries it pending merge); #197's timing (#415) and analysis halves have landed, Tracy remains open; #412 is the pending doc move; "Eight saved views" in `Roadmap.md` is unverified here. | Board and issue queries on 2026-12-30. | Recorded here; no GitHub writes in this task — board and milestone corrections are left to the owning sessions. |
+| R48 | Batch 4 (as a stack of pull requests) lands #433/#379/#381/#382/#385/#386, M13c of #405, #197's analysis half and #392, closing seven issues on merge; #405 stays open for the M13c hardware validation rows (with #434), and review filed #434 (alphaToOne/dynamic sample locations/hardware rows) and #435 (depth clear/load bookkeeping and #433 device coverage); the RADV RDNA2 run added #437 (repeated custom-border registration). Open Muyo issues 49→42 (P1 13, L 4, Backlog 17, none 8); `src/RenderGraph/` 18,139 lines / 36 files; #197 stays open for the Tracy backend, pipeline statistics and the lane bubble overlay; #59 is unchanged; CP is still 8 open items (2 Muyo + 6 renderer) and the five closed M-batch CP marks are unchanged. | `gh issue list`, board query and `wc -l` on the Batch 4 stack, 2026-12-30. | Snapshot updated; closed issues will clear/close on merge; #405 stays In Progress for hardware validation; #434/#435/#437 are Todo on the board. |
 
 ## 7. Refreshing this view
 
