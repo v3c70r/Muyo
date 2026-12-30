@@ -463,3 +463,119 @@ TEST_CASE("RenderGraphTiming: clock-domain policy does not trust a single queue-
         CHECK(NodeNamed(trace, "bloomDown").gpu.valid);
     }
 }
+
+TEST_CASE("RenderGraphTiming: analysis derives occupancy, bubbles and a critical path from a measured trace",
+          "[RenderGraphTrace][Timing]")
+{
+    TimingFixture fixture;
+    const TraceTimingLayout layout = fixture.Layout();
+    RenderGraphTrace trace = fixture.Trace();
+    REQUIRE(ApplyTraceTimings(trace, layout, MonotonicSamples(layout), /*bCalibrated=*/true));
+    // Dedicated compute plus a successful calibration: the lanes share one clock domain, so the analysis may
+    // combine them.
+    REQUIRE(trace.scope.timestamps.bSharedDomain);
+
+    const TraceAnalysis analysis = Analyse(trace);
+
+    // Lane occupancy: graphics ran segments 0 (500 ns) and 2 (300 ns) over 10000..10900 ns; compute ran
+    // segment 1 (500 ns) over 10000..10500 ns.
+    REQUIRE(analysis.lanes.size() == 2);
+    CHECK(analysis.lanes[0].lane == QueueType::GRAPHICS);
+    CHECK(analysis.lanes[0].busyNs == 800);
+    CHECK(analysis.lanes[0].spanNs == 900);
+    CHECK(analysis.lanes[1].lane == QueueType::COMPUTE);
+    CHECK(analysis.lanes[1].busyNs == 500);
+    CHECK(analysis.lanes[1].spanNs == 500);
+
+    // One gap: the graphics lane is idle between segment 0's end (10500 ns) and segment 2's begin (10600 ns).
+    // Segment 2 has no recorded dependencies, so nothing is attributable and nothing is skipped.
+    REQUIRE(analysis.bubbles.size() == 1);
+    const TraceBubble& bubble = analysis.bubbles[0];
+    CHECK(bubble.lane == QueueType::GRAPHICS);
+    CHECK(bubble.beginNs == 10500);
+    CHECK(bubble.endNs == 10600);
+    CHECK(bubble.durationNs == 100);
+    CHECK_FALSE(bubble.bAttributable);
+    CHECK_FALSE(bubble.bHasBlockingEdge);
+    CHECK_FALSE(bubble.bCrossFamilySkipped);
+
+    // The only ordering edge is the transfer segment 0 -> segment 1, so the critical path is those two
+    // segments: 500 + 500 ns. Segment 2 is isolated and off the path.
+    REQUIRE(analysis.criticalPath.bAvailable);
+    CHECK(analysis.criticalPath.totalNs == 1000);
+    REQUIRE(analysis.criticalPath.segments.size() == 2);
+    CHECK(analysis.criticalPath.segments[0].segment == 0);
+    CHECK(analysis.criticalPath.segments[0].nodes == std::vector<std::size_t>{0, 1});
+    CHECK(analysis.criticalPath.segments[0].durationNs == 500);
+    CHECK(analysis.criticalPath.segments[1].segment == 1);
+    CHECK(analysis.criticalPath.segments[1].nodes == std::vector<std::size_t>{2, 3});
+    CHECK(analysis.criticalPath.segments[1].durationNs == 500);
+
+    // Without the calibration sample the dedicated lanes are not comparable, so the path is unavailable even
+    // though every segment is measured.
+    RenderGraphTrace uncalibrated = fixture.Trace();
+    REQUIRE(ApplyTraceTimings(uncalibrated, layout, MonotonicSamples(layout), /*bCalibrated=*/false));
+    CHECK_FALSE(uncalibrated.scope.timestamps.bSharedDomain);
+    CHECK_FALSE(Analyse(uncalibrated).criticalPath.bAvailable);
+}
+
+TEST_CASE("RenderGraphTiming: summaries and diffs aggregate measured traces under the clock-domain policy",
+          "[RenderGraphTrace][Timing]")
+{
+    // Two runs of the same topology, plus one with a doubled timestamp period.
+    TimingFixture fixture;
+    const TraceTimingLayout layout = fixture.Layout();
+    RenderGraphTrace first = fixture.Trace();
+    REQUIRE(ApplyTraceTimings(first, layout, MonotonicSamples(layout), /*bCalibrated=*/true));
+    RenderGraphTrace second = fixture.Trace();
+    REQUIRE(ApplyTraceTimings(second, layout, MonotonicSamples(layout), /*bCalibrated=*/true));
+    TimingFixture doubled(0, 1, 64, 64, /*periodNs=*/20.0);
+    const TraceTimingLayout doubledLayout = doubled.Layout();
+    RenderGraphTrace slow = doubled.Trace();
+    REQUIRE(ApplyTraceTimings(slow, doubledLayout, MonotonicSamples(doubledLayout), /*bCalibrated=*/true));
+
+    const std::vector<RenderGraphTrace> runs{first, second};
+    const TraceSummary summary = Summarise(runs);
+    CHECK(summary.bTopologyMatch);
+    CHECK(summary.bTotalsValid);
+    CHECK(summary.samples == 2);
+    // Every GPU node runs 100 ns in both runs (10 ticks at 10 ns); the host node is never measured.
+    REQUIRE(summary.nodes.size() == first.nodes.size());
+    for (std::size_t i = 0; i < 5; ++i)
+    {
+        CHECK(summary.nodes[i].samples == 2);
+        CHECK(summary.nodes[i].p50Ns == 100);
+        CHECK(summary.nodes[i].p95Ns == 100);
+    }
+    CHECK(summary.nodes[5].samples == 0);
+    // The execution span is one trace's 10000..10900 ns, never a sum across lanes or runs.
+    CHECK(summary.minNs == 900);
+    CHECK(summary.p50Ns == 900);
+    CHECK(summary.p95Ns == 900);
+    CHECK(summary.maxNs == 900);
+
+    const TraceSummary slowSummary = Summarise(std::vector<RenderGraphTrace>{slow});
+    CHECK(slowSummary.bTotalsValid);
+    CHECK(slowSummary.p50Ns == 1800);
+    CHECK(slowSummary.nodes[0].p50Ns == 200);
+
+    // The diff is after minus before: the doubled period adds 100 ns to every node and 900 ns to the span.
+    const TraceDiff diff = Diff(summary, slowSummary);
+    CHECK(diff.bTotalsValid);
+    CHECK(diff.spanDeltaNs == 900);
+    REQUIRE(diff.nodes.size() == summary.nodes.size());
+    for (std::size_t i = 0; i < 5; ++i)
+    {
+        CHECK(diff.nodes[i].p50DeltaNs == 100);
+        CHECK(diff.nodes[i].p95DeltaNs == 100);
+    }
+    CHECK(diff.nodes[5].p50DeltaNs == 0);
+
+    // A run whose clocks are not comparable contributes no span: the totals go unavailable, not zero.
+    RenderGraphTrace uncalibrated = fixture.Trace();
+    REQUIRE(ApplyTraceTimings(uncalibrated, layout, MonotonicSamples(layout), /*bCalibrated=*/false));
+    const TraceSummary uncalibratedSummary = Summarise(std::vector<RenderGraphTrace>{uncalibrated});
+    CHECK_FALSE(uncalibratedSummary.bTotalsValid);
+    CHECK(uncalibratedSummary.samples == 0);
+    CHECK_FALSE(Diff(summary, uncalibratedSummary).bTotalsValid);
+}
