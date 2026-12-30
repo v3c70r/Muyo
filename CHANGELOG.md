@@ -18,6 +18,30 @@ commit that deprecated it (#87).
 
 ### Added
 
+- **Depth bounds, sample masks and `VK_EXT_sample_locations` sample positions in `PSODesc` (#405, M13c).**
+  `PSODesc::depthStencilState` gains `depthBoundsTestEnable`, `depthBoundsMinValue` and
+  `depthBoundsMaxValue`; `PSODesc::multisampleState` gains `sampleMask` (owned words, null `pSampleMask`
+  when empty) and `sampleLocations` (`SampleLocationsState`: enable, per-pixel count, grid and one
+  `SampleLocation` per location). `BuildPSODescVulkanState` validates the declaration by name:
+  `depthBounds` feature 00598, range 02510, ordering 10913; sample-locations count bit 01526, entry count
+  01527, grid divisibility 07610/07611 against the device's per-sample-count maximum, and per-pixel count
+  equality 07612; `PSODescVulkanState` owns the mask words and `VkSampleLocationsInfoEXT` storage, and
+  `CreatePipelineFromPSODesc` chains the sample-locations state. `PipelineStateBuilder` gains
+  `MultisampleStateCIBuilder::SetSampleMask` and `DepthStencilCIBuilder::setDepthBounds`. `VkRenderDevice`
+  enables and records `depthBounds`, treats `VK_EXT_sample_locations` as a properties-only extension
+  (support, enablement, `VkPhysicalDeviceSampleLocationsPropertiesEXT` and the per-count maximum grid via
+  `vkGetPhysicalDeviceMultisamplePropertiesEXT`) and exposes `IsDepthBoundsEnabled()`,
+  `IsSampleLocationsSupported()`/`IsSampleLocationsEnabled()`, `GetSampleLocationProperties()` and
+  `GetMaxSampleLocationGridSize()`; the device line reports `depthBounds` and sample locations. The graph
+  fills `PSODescFeatureSupport` from the device (sample locations gated on enablement, not support) and
+  keys the sample mask, depth bounds and every sample-location field. Tests: `PSODescTest.cpp`,
+  `PipelineStateBuilderTest.cpp`, `RenderGraphMSAADescTests.cpp` and `DeviceFeatureTierTests.cpp`.
+  Not covered: no sample-location pipeline or draw and no depth-bounds/sample-mask draw was created (the
+  device-free tests cover conversion/validation/key coverage and the device tests cover capability queries).
+  The Batch 4 RADV REMBRANDT RDNA2 row (Mesa 26.3.3, Debug / Release / Debug+RT / Release+RT) enables
+  `depthBounds` and compares the sample-location properties and per-count grids against the physical device;
+  RDNA3/RDNA4 rows remain pending (#408), and alphaToOne and dynamic sample-locations state remain follow-ups
+  (#434).
 - **Depth/stencil attachments can be declared `READ_WRITE` (#433).** `K_USAGE_POLICIES` gains a
   `DEPTH_STENCIL_ATTACHMENT` + `READ_WRITE` row (EARLY/LATE_FRAGMENT_TESTS stages,
   `DEPTH_STENCIL_ATTACHMENT_READ | WRITE` access, `DEPTH_STENCIL_ATTACHMENT_OPTIMAL` layout); the existing

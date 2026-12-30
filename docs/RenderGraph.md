@@ -42,7 +42,7 @@ following while the library and its consumers evolve:
   resolve fields, validates format/sample support and the device's depth/stencil resolve modes at `Build()`,
   and requires a graphics pipeline's sample count to match its attachments. Alpha-to-coverage is exposed
   through `PSODesc::multisampleState.alphaToCoverageEnable`. See *Multisampling and resolves* below; sample
-  masks, sample locations and depth bounds arrive with M13c (#405).
+  masks, sample locations and depth bounds landed with M13c (#405).
 - **Complete blend state and dynamic depth bias (M13a, #405).** `PSODesc` carries every core blend factor and
   blend operation, per-attachment state for independent blending (`independentBlendEnable`), blend constants,
   logic-op enable and operation, a float depth-bias constant and `depthBiasClamp`. `RasterState::dynamicDepthBias`
@@ -119,8 +119,8 @@ following while the library and its consumers evolve:
 
 The descriptor-heap floor above is a supported-device policy, not just a device-creation detail. The
 matrix in [RenderDevice.md](RenderDevice.md), "Supported devices", records which OS/driver/GPU
-combinations are supported: **Linux/RADV Mesa 26.1+ on RDNA2, RDNA3 and RDNA4** (measured on Mesa 26.3.1
-and 26.3.2 with loader and validation layer 1.4.363); **Windows RDNA2 pending AMD Windows driver
+combinations are supported: **Linux/RADV Mesa 26.1+ on RDNA2, RDNA3 and RDNA4** (measured on Mesa 26.3.1,
+26.3.2 and 26.3.3 with loader and validation layer 1.4.363, the last on RDNA2 for Batch 4); **Windows RDNA2 pending AMD Windows driver
 capability** (not permanently unsupported); **AMDVLK excluded** by the heap floor; **NVIDIA relaxed**
 and outside current acceptance; and **non-heap/llvmpipe correctness and validation only**. No
 descriptor-set fallback and no second binding tier are scheduled; D1 reopens only if a supported
@@ -1278,7 +1278,7 @@ imported attachment is checked again at `Execute()` against the sample count `Bu
 
 `PSODesc::multisampleState.alphaToCoverageEnable` applies alpha-to-coverage to the graphics pipeline and is
 part of its cache key; as noted under *Pipeline state*, it has no optional Vulkan feature bit. Sample masks,
-sample locations and depth bounds arrive with M13c (#405): the mask is keyed, and the other two are
+sample locations and depth bounds landed with M13c (#405): the mask is keyed, and the other two are
 validated against the device's features and properties at `Build()` (see *Pipeline state*).
 
 Because the resolve target is an ordinary `resourceUses` entry, a node on another queue family that reads it
