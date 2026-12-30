@@ -114,11 +114,13 @@ is named in both a capture and the validation output ([RenderDevice.md](RenderDe
 
 `BuildLaneLayout(trace, viewport)` turns the `RenderGraphTrace` of one execution into blocks and
 arrows: one lane per queue, one block per segment or host-side node, and an arrow for every
-dependency that crosses lanes. It is a **sequence view, not a time view** - a block's width follows
-its node count - so it answers "what ran, in what order, on which queue, and what was handed to
-what". It is pure and device-free, so a test can assert the geometry without a GPU. The trace now
-carries measured GPU intervals (#197 timing half, `RenderGraph.md`, "Traces and GPU timings"); width
-from durations and a bubble overlay remain #197 follow-ups.
+dependency that crosses lanes. It answers "what ran, in what order, on which queue, and what was
+handed to what". The default is a **sequence view** - a block's width follows its node count - and
+when the trace carries measured, comparable timestamps (`scope.timestamps.bKnown` and
+`bSharedDomain`; `RenderGraph.md`, "Traces and GPU timings") it becomes a **duration view**: a
+measured block sits at its measured begin and spans its measured duration, `zoom` scales that axis,
+and unmeasured blocks and host nodes trail the measured span at `minSegmentWidth`. It is pure and
+device-free, so a test can assert the geometry without a GPU.
 
 <!-- example: trace_lane_layout.cpp -->
 ```cpp

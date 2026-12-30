@@ -2098,10 +2098,24 @@ is then sampled once per timed execution and the trace reports `calibrated=true`
 
 Timing is opt-in: with no timing sink, the graph allocates no query pools and records no timestamp
 commands, and the structural trace is exactly what it was before. Calibration adds one driver call per
-timed execution. **Not included here:** occupancy, bubbles and their blocking edges, critical path,
-`Summarise`/`Diff`, the duration-based timeline and the Tracy capture backend - all remain #197
-follow-ups, as do pipeline-statistics queries. `RenderGraphLaneLayout` stays a sequence view of the trace;
-its duration geometry is a follow-up that consumes the intervals now available.
+timed execution.
+
+`RenderGraphTrace.h` derives three views from those intervals. `Analyse(trace)` reports per-lane
+occupancy (`TraceLaneOccupancy`), the gaps between a lane's adjacent measured segments (`TraceBubble`)
+with the dependency edge that blocks each one when a comparable producer's measured end falls strictly
+inside the gap, and the longest measured path (`TraceCriticalPath`), available only when the clocks are
+comparable, every segment is measured and the recorded edges are in execution order. Bubble attribution
+is per edge: a producer in the consumer's own queue family is always comparable, a cross-family
+producer only when `TraceTimestamps::bSharedDomain` says the clocks agree, and a skipped one is flagged
+by `bCrossFamilySkipped`. `Summarise(traces)` folds repeated runs into per-node nearest-rank
+percentiles (p50/p95) and a per-trace execution span; the totals are valid only under a shared clock
+domain. `Diff(before, after)` reports the per-node deltas and the signed span delta.
+
+`RenderGraphLaneLayout` gains the duration view: when `scope.timestamps` is known and shared-domain, a
+measured block sits at its measured begin and spans its measured duration, `zoom` scales that axis, and
+unmeasured blocks and host nodes trail the measured span at `minSegmentWidth`. Without comparable
+timestamps the layout stays the sequence view it was, sized from node counts. **Not included here:**
+the Tracy capture backend and pipeline-statistics queries remain #197 follow-ups.
 
 ## Failure index
 
