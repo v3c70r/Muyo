@@ -768,3 +768,145 @@ TEST_CASE("RenderGraph timings: dedicated compute without calibration does not c
     REQUIRE(NodeNamed(trace, "Copy").gpu.valid);
     CheckTimedTrace(trace, capabilities, /*bDedicatedCompute=*/true, 0);
 }
+
+TEST_CASE("RenderGraph timings: analysis and summaries derive from a measured device trace", "[RenderGraph][Timing]")
+{
+    // The #197 analysis half against a real query pool: one measured execution must yield lane
+    // occupancy, bubble geometry consistent with the trace, a critical path whose availability
+    // follows the clock-domain rule, and summaries that reproduce the trace's own intervals.
+    ValidatedDevice fixture(/*bRequestCalibratedTimestamps=*/true);
+    VkRenderDevice& device = fixture.device;
+    REQUIRE(device.IsValidationLayerEnabled());
+    REQUIRE(device.HasDebugMessenger());
+
+    const TimestampCapabilities capabilities = device.GetTimestampCapabilities();
+    LogTimingScope(device);
+    if (capabilities.validBitsGraphics == 0)
+    {
+        SkipTimingCase("the graphics family reports timestampValidBits 0 on " +
+                       std::string(device.GetPhysicalDeviceName()));
+    }
+
+    TestGraphBuffer first(device.GetPhysicalDevice(), device.GetDevice(), kTimingBufferBytes,
+                          VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    TestGraphBuffer second(device.GetPhysicalDevice(), device.GetDevice(), kTimingBufferBytes,
+                           VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    UnusedGraphAllocator allocator;
+    RenderGraphBuilder builder(RenderGraphServices{.device = &device, .resourceAllocator = &allocator},
+                               /*inFlightCount=*/1);
+    builder.ImportResource("First", &first);
+    builder.ImportResource("Second", &second);
+    uint32_t nextRegion = 0;
+    uint32_t currentRegion = 0;
+    AddFillAndCopyNodes(builder, first.buffer(), second.buffer(), nextRegion, currentRegion);
+
+    std::vector<RenderGraphTrace> timed;
+    builder.SetTimingSink([&timed](RenderGraphTrace trace) { timed.push_back(std::move(trace)); });
+    builder.Build();
+    builder.Execute();
+    REQUIRE(timed.size() == 1);
+
+    const RenderGraphTrace& trace = timed.front();
+    const TraceAnalysis analysis = Analyse(trace);
+
+    // Lane occupancy: a lane with a valid segment is reported, and its busy time never exceeds its span.
+    REQUIRE(!analysis.lanes.empty());
+    for (const TraceLaneOccupancy& lane : analysis.lanes)
+    {
+        CHECK(lane.busyNs <= lane.spanNs);
+    }
+
+    // Bubbles: every gap is a positive span, and a blocking edge names a producer whose measured end
+    // falls strictly inside it.
+    for (const TraceBubble& bubble : analysis.bubbles)
+    {
+        CHECK(bubble.durationNs == bubble.endNs - bubble.beginNs);
+        CHECK(bubble.endNs > bubble.beginNs);
+        if (bubble.bHasBlockingEdge)
+        {
+            CHECK(bubble.bAttributable);
+            const TraceSegment& producer = trace.segments[bubble.blockingEdge.from];
+            CHECK(producer.gpu.valid);
+            CHECK(producer.gpu.endNs > bubble.beginNs);
+            CHECK(producer.gpu.endNs <= bubble.endNs);
+        }
+    }
+
+    // The critical path is available exactly when the clocks are comparable and every segment is
+    // measured; its edges here always run from a lower to a higher segment index.
+    const bool bAllMeasured = std::all_of(trace.segments.begin(), trace.segments.end(),
+                                          [](const TraceSegment& segment) { return segment.gpu.valid; });
+    const bool bAnyMeasured = std::any_of(trace.segments.begin(), trace.segments.end(),
+                                          [](const TraceSegment& segment) { return segment.gpu.valid; });
+    if (trace.scope.timestamps.bSharedDomain && bAllMeasured)
+    {
+        REQUIRE(analysis.criticalPath.bAvailable);
+        CHECK(analysis.criticalPath.totalNs > 0);
+        CHECK(!analysis.criticalPath.segments.empty());
+    }
+    else
+    {
+        CHECK_FALSE(analysis.criticalPath.bAvailable);
+    }
+
+    // Summaries of one trace: per-node percentiles reproduce the node's own interval, and the
+    // execution-span totals are valid under a shared clock domain with at least one measured segment.
+    const std::vector<RenderGraphTrace> traces{trace};
+    const TraceSummary summary = Summarise(traces);
+    CHECK(summary.bTopologyMatch);
+    REQUIRE(summary.nodes.size() == trace.nodes.size());
+    for (std::size_t i = 0; i < trace.nodes.size(); ++i)
+    {
+        const TraceNode& node = trace.nodes[i];
+        const TraceNodeSummary& nodeSummary = summary.nodes[i];
+        CHECK(nodeSummary.node == i);
+        CHECK(nodeSummary.name == node.name);
+        if (node.gpu.valid)
+        {
+            CHECK(nodeSummary.samples == 1);
+            CHECK(nodeSummary.p50Ns == node.gpu.endNs - node.gpu.beginNs);
+            CHECK(nodeSummary.p95Ns == nodeSummary.p50Ns);
+        }
+        else
+        {
+            CHECK(nodeSummary.samples == 0);
+        }
+    }
+    // Summarise needs a shared domain and at least one measured segment: its span is the earliest valid
+    // begin to the latest valid end, so a trace with some unmeasured segments still reports valid totals.
+    if (trace.scope.timestamps.bSharedDomain && bAnyMeasured)
+    {
+        CHECK(summary.bTotalsValid);
+        CHECK(summary.samples == 1);
+        uint64_t earliest = UINT64_MAX;
+        uint64_t latest = 0;
+        for (const TraceSegment& segment : trace.segments)
+        {
+            if (!segment.gpu.valid)
+            {
+                continue;
+            }
+            earliest = std::min(earliest, segment.gpu.beginNs);
+            latest = std::max(latest, segment.gpu.endNs);
+        }
+        CHECK(summary.p50Ns == latest - earliest);
+        CHECK(summary.minNs == summary.p50Ns);
+        CHECK(summary.maxNs == summary.p50Ns);
+    }
+    else
+    {
+        CHECK_FALSE(summary.bTotalsValid);
+        CHECK(summary.samples == 0);
+    }
+
+    // A diff of one summary against itself is all zeroes, with the totals validity carried through.
+    const TraceDiff diff = Diff(summary, summary);
+    CHECK(diff.bTopologyMatch);
+    CHECK(diff.bTotalsValid == summary.bTotalsValid);
+    CHECK(diff.spanDeltaNs == 0);
+    for (const TraceNodeDelta& delta : diff.nodes)
+    {
+        CHECK(delta.p50DeltaNs == 0);
+        CHECK(delta.p95DeltaNs == 0);
+    }
+}

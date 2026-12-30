@@ -31,7 +31,8 @@ struct LaneRect
     RenderGraph::QueueType lane = RenderGraph::QueueType::GRAPHICS;  ///< Lane the block is drawn in.
     std::size_t segment = 0;    ///< Segment index, or the node index for a host block (`bHostBlock`).
     std::size_t firstNode = 0;  ///< First compiled node the block covers.
-    std::size_t nodeCount = 0;  ///< How many nodes it covers; its width follows from this.
+    std::size_t nodeCount = 0;  ///< How many nodes it covers; the sequence view sizes the block from this, the
+                                ///< duration view (#197) from its measured span.
     bool bHostBlock = false;    ///< True for a host-side node, which belongs to no segment.
     float x = 0.0F;             ///< Left edge, in view units.
     float w = 0.0F;             ///< Width, in view units.
@@ -65,9 +66,12 @@ struct LaneLayout
 
 /// Lay one execution out as lanes.
 ///
-/// **This is a sequence view, not a time view.** A block's width follows its node count, so the picture answers
-/// "what ran, in what order, on which queue, and what was handed to what" - which is what validates a plan by eye.
-/// Durations are phase 2 (#56): when they exist, only the width formula changes here and the widget keeps its shape.
+/// The default is a **sequence view**: a block's width follows its node count, so the picture answers "what ran,
+/// in what order, on which queue, and what was handed to what" - which is what validates a plan by eye. When the
+/// trace carries measured, comparable timestamps (`scope.timestamps.bKnown` and `bSharedDomain`) the view becomes
+/// a **duration view** instead (#197): a measured block sits at its measured begin and spans its measured duration,
+/// and unmeasured blocks and host nodes trail the measured span at `minSegmentWidth`. The widget keeps its shape
+/// either way - only the x and width formula changes here.
 ///
 /// Device-free and pure, so the geometry is asserted without a window, an ImGui context or a GPU. That split is the
 /// point: the panel's *drawing* cannot be tested in this repository, and its *layout* can.
