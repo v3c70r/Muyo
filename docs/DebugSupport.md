@@ -120,7 +120,8 @@ when the trace carries measured, comparable timestamps (`scope.timestamps.bKnown
 `bSharedDomain`; `RenderGraph.md`, "Traces and GPU timings") it becomes a **duration view**: a
 measured block sits at its measured begin and spans its measured duration, `zoom` scales that axis,
 and unmeasured blocks and host nodes trail the measured span at `minSegmentWidth`. It is pure and
-device-free, so a test can assert the geometry without a GPU.
+device-free, so a test can assert the geometry without a GPU. A bubble overlay is not part of
+`LaneLayout` yet; `Analyse` reports the bubbles, and drawing them remains a #197 follow-up.
 
 <!-- example: trace_lane_layout.cpp -->
 ```cpp

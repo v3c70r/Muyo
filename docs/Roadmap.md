@@ -103,8 +103,9 @@ dynamic pipeline state with generic vertex input (#405, M13a/b) all landed; Batc
 (kind-mismatched re-point), #385/#386 (custom-border guard and fallback warning), M13c (#405: depth
 bounds, sample mask, sample locations), #197's analysis half and #392's docs move, closing eight issues.
 What remains open includes #197's Tracy/pipeline-statistics follow-ups, #59, #405's alphaToOne/dynamic
-sample-location follow-up (#434), the renderer-side M-batch adoption (muyo-renderer#44/#45/#46) and the
-hardware rows (#408). Open counts after Batch 4: P1 **12**, L **4**, Backlog **15**, and **8** open
+sample-location follow-up (#434), the depth clear/load bookkeeping follow-up (#435), the renderer-side
+M-batch adoption (muyo-renderer#44/#45/#46) and the hardware rows (#408). Open counts after Batch 4:
+P1 **13**, L **4**, Backlog **15**, and **8** open
 issues carry no milestone — the "every open issue milestoned" claim of the 2026-11-26 snapshot no
 longer holds. The critical path's open Muyo items remain #59/#197; six renderer issues also carry `Critical path:
 Yes`, which the scoping rule in the Critical path section below would not place here (recorded as a

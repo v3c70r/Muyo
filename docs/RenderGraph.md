@@ -2038,6 +2038,12 @@ earlier one while it is still in flight, which is what proves the poll does not 
 software driver may still serialise its own query read against pending queue work; the graph issues no
 queue wait either way.
 
+**Per-node intervals can overlap.** With `TOP_OF_PIPE`/`BOTTOM_OF_PIPE` on one queue, adjacent nodes'
+`nodes[].gpu` intervals may overlap (or include barrier/present time), so they are not disjoint and must
+not be summed or used as critical-path weights. `Summarise` uses each node's own interval only for that
+node's per-node percentiles; `Analyse`'s occupancy and critical path are computed from segment intervals,
+and long-range frame totals come from the segment/whole-queue envelope.
+
 Each recorded barrier carries the subresource range it covers, so two barriers for different mips or layers of
 one image are distinguishable: `TraceBarrier::baseMipLevel`, `levelCount`, `baseArrayLayer` and `layerCount`,
 serialised as `mip_base`, `mip_count`, `layer_base` and `layer_count` (zero counts for a buffer or memory
@@ -2087,15 +2093,19 @@ inside the gap, and the longest measured path (`TraceCriticalPath`), available o
 comparable, every segment is measured and the recorded edges are in execution order. Bubble attribution
 is per edge: a producer in the consumer's own queue family is always comparable, a cross-family
 producer only when `TraceTimestamps::bSharedDomain` says the clocks agree, and a skipped one is flagged
-by `bCrossFamilySkipped`. `Summarise(traces)` folds repeated runs into per-node nearest-rank
-percentiles (p50/p95) and a per-trace execution span; the totals are valid only under a shared clock
-domain. `Diff(before, after)` reports the per-node deltas and the signed span delta.
+by `bCrossFamilySkipped`. A `Caller` wait in `waits[]` is not a dependency edge, so it never names a
+blocking edge (the gap is still reported); only `dependsOn` segment edges are attributed.
+`Summarise(traces)` folds repeated runs into per-node nearest-rank percentiles (p50/p95) and a
+per-trace execution span; the totals are valid only under a shared clock domain. `Diff(before, after)`
+reports the per-node deltas and the signed span delta, and flags a topology mismatch when the two
+summaries differ in node count or node names.
 
 `RenderGraphLaneLayout` gains the duration view: when `scope.timestamps` is known and shared-domain, a
 measured block sits at its measured begin and spans its measured duration, `zoom` scales that axis, and
 unmeasured blocks and host nodes trail the measured span at `minSegmentWidth`. Without comparable
 timestamps the layout stays the sequence view it was, sized from node counts. **Not included here:**
-the Tracy capture backend and pipeline-statistics queries remain #197 follow-ups.
+the lane-view bubble overlay, the Tracy capture backend and pipeline-statistics queries remain #197
+follow-ups.
 
 ## Failure index
 

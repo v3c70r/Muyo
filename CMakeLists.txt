@@ -412,8 +412,8 @@ if(MUYO_RG_INSTALL)
     # `RenderDevice` module's `public_headers` in `scripts/api_docs.py`, and `api_docs.py --check` fails
     # when the two lists disagree. Every device header is public today - the graph's public headers
     # directly need DescriptorHeapService.h, PipelineStateBuilder.h, ShaderReflection.h,
-    # ShaderReflectionFetcher.h and VkExtFuncsLoader.h, `RenderGraphBuilder`'s convenience constructor
-    # names VkRenderDevice.h, and the first-party consumers include the rest (VkMemoryAllocator /
+    # ShaderReflectionFetcher.h and VkExtFuncsLoader.h, the builder's services hold a `VkRenderDevice*`
+    # (forward-declared in the header), and the first-party consumers include the rest (VkMemoryAllocator /
     # VkGraphResourceAllocator / Debug.h). A glob installed the directory before, which is why a new
     # header shipped without anyone deciding it was API; when the device layer gets an internal split,
     # an internal header leaves this list and stops being installed (#53).

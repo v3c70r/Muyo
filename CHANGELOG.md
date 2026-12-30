@@ -36,8 +36,10 @@ commit that deprecated it (#87).
   fills `PSODescFeatureSupport` from the device (sample locations gated on enablement, not support) and
   keys the sample mask, depth bounds and every sample-location field. Tests: `PSODescTest.cpp`,
   `PipelineStateBuilderTest.cpp`, `RenderGraphMSAADescTests.cpp` and `DeviceFeatureTierTests.cpp`.
-  Not covered on this host: RADV hardware rows (llvmpipe only); alphaToOne and dynamic sample-locations
-  state remain follow-ups.
+  Not covered on this host: no sample-location pipeline or draw was created (llvmpipe reports sample
+  locations off unless requested; the device tests cover capability queries and the device-free tests cover
+  conversion/validation/key coverage), no RADV hardware rows, and alphaToOne/dynamic sample-locations
+  state remain follow-ups (#434).
 - **GPU trace analysis, summaries and a duration lane view (#197, M2 analysis half).** `RenderGraphTrace.h`
   gains `Analyse(trace)`, `Summarise(traces)` and `Diff(before, after)`: per-lane occupancy and bubbles with
   the dependency edge that blocks each one (a producer ending strictly inside the gap; comparability is per
@@ -53,7 +55,9 @@ commit that deprecated it (#87).
   otherwise. The trace schema stays 4 (analysis is derived, never stored). Tests: device-free in
   `src/tests/RenderGraphTimingTest.cpp`, `src/tests/RenderGraphTraceTest.cpp` and
   `src/tests/RenderGraphLaneLayoutTest.cpp`; measured device smoke in `src/tests/RenderGraphTimingDeviceTests.cpp`.
-  The Tracy capture backend and pipeline-statistics queries remain #197 follow-ups.
+  The lane-view bubble overlay, the Tracy capture backend and pipeline-statistics queries remain #197
+  follow-ups. Per-node `nodes[].gpu` intervals may overlap under `TOP_OF_PIPE`/`BOTTOM_OF_PIPE` and are not
+  summed or used as critical-path weights; the critical path and occupancy use segment intervals.
 - **Depth/stencil attachments can be declared `READ_WRITE` (#433).** `K_USAGE_POLICIES` gains a
   `DEPTH_STENCIL_ATTACHMENT` + `READ_WRITE` row (EARLY/LATE_FRAGMENT_TESTS stages,
   `DEPTH_STENCIL_ATTACHMENT_READ | WRITE` access, `DEPTH_STENCIL_ATTACHMENT_OPTIMAL` layout); the existing
