@@ -529,7 +529,7 @@ DescriptorSlot DescriptorHeapService::AcquireSampler(const VkSamplerCreateInfo& 
         // re-chained behind the index: the layer requires it in the write chain even once the index is
         // registered (VUID-VkSamplerCreateInfo-borderColor-04011). This path was unexercised until the
         // positive device test enabled the extension (#385 follow-up).
-        indexInfo.pNext = const_cast<VkSamplerCustomBorderColorCreateInfoEXT*>(pCustom);
+        indexInfo.pNext = pCustom;
         effective.pNext = &indexInfo;
     }
 
