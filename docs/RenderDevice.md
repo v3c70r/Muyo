@@ -413,7 +413,15 @@ return "unsupported" before `CreateDevice`:
 | `GetTimestampCapabilities()` (transfer fields) | returns `validBitsTransfer` for the selected transfer family as well as `validBitsGraphics`/`validBitsCompute`; a transfer-only family reports 0 because query-pool commands need a graphics, compute, video or optical-flow queue; `bSharedClockDomain` is true only when every lane is on one family or calibrated timestamps is enabled |
 
 `GetDescriptorHeapProperties()` returns the heap sizes and limits, and `GetDescriptorSize(type)` the
-implementation's host write size for a descriptor type. `GetCooperativeMatrixProperties()` returns
+implementation's host write size for a descriptor type.
+`IsCustomBorderColorEnabled()` and `GetMaxCustomBorderColorSamplers()` report what `CreateDevice`
+enabled for `VK_EXT_custom_border_color` and the device's custom-border sampler limit; the
+descriptor-heap sampler path guards custom-border registration on the former, because the loader
+resolves `vkRegisterCustomBorderColorEXT` once `VK_EXT_descriptor_heap` is enabled even when the
+extension stays off (#385). The positive device case passes on llvmpipe and on RADV REMBRANDT
+(Mesa 26.3.3); on RADV a second `vkRegisterCustomBorderColorEXT` call with `requestIndex=VK_TRUE`
+returns `VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS` (-1000257000), so repeated custom-border registration
+is tracked in #437. `GetCooperativeMatrixProperties()` returns
 the matrix shapes the device can compute, but only when you requested the extension: enumerating them
 dereferences a driver entry that some driver and validation-layer combinations leave null (#72).
 `GetMeshShaderProperties()` returns the mesh-shader limits - `maxMeshOutputVertices`,
@@ -1125,6 +1133,7 @@ was wrong. Find the bracketed part in this table.
 | `DescriptorHeapService: static <region> descriptor region exhausted: needs N slots, configured capacity is S` | More static descriptors than `Config` allows. | Raise the region's slot count to at least N, or release slots you no longer need. |
 | `DescriptorHeapService: descriptor ring for the <region> region exhausted: this execution needs at least N ring slots, configured capacity is S` | More per-execution descriptors than `Config::ringSlots` allows. | Raise `ringSlots` to at least N, or reduce the per-execution acquisitions. |
 | `DescriptorHeapService: not initialized` | `IndexOf` or `Release` ran before a successful `Initialize` or after `Shutdown`. | Create the heaps first; check `IsInitialized()`. |
+| `DescriptorHeapService: custom-border samplers require VK_EXT_custom_border_color` | `AcquireSampler` was given `VK_BORDER_COLOR_FLOAT_CUSTOM_EXT` on a device that did not enable the extension and `customBorderColors` (resolved entry points do not imply enablement, #385). | Create the device with `VK_EXT_custom_border_color` and request `VkPhysicalDeviceCustomBorderColorFeaturesEXT::customBorderColors`, or avoid custom border colours. |
 | `config.inFlightCount must be at least 1` | `Initialize` was given `Config::inFlightCount == 0`. | Pass at least one execution slot. |
 | `SPIR-V Capability StorageBufferArrayNonUniformIndexing was declared, but ... shaderStorageBufferArrayNonUniformIndexing` | A GLSL heap shader with a dynamic index was loaded on a device that did not enable the feature (the device line reports it unsupported). | Use a device that exposes it, or restrict the GLSL heap client to constant indices (#336). |
 | `stale descriptor slot generation` / `slot is out of region` | `IndexOf` was given a released slot, or one from another region. | Keep the `DescriptorSlot` the acquire call returned and do not reuse it after `Release`. |

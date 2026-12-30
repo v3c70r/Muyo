@@ -417,7 +417,7 @@ void VkRenderDevice::PickPhysicalDevice()
         // a silent pick here is exactly the failure this pin exists to make visible.
         VkPhysicalDeviceProperties fallbackProperties{};
         vkGetPhysicalDeviceProperties(devices[0], &fallbackProperties);
-        std::cerr << "[WARNING]: this process started on '" << m_pinnedPhysicalDeviceName
+        std::cerr << "[WARNING]: this process started on '" << m_initialPhysicalDeviceName
                   << "', which is no longer enumerated; falling back to '" << fallbackProperties.deviceName
                   << "'. Fixtures from here on run on the new device, so per-device claims cover only the "
                      "part of the run before this point."
@@ -428,6 +428,13 @@ void VkRenderDevice::PickPhysicalDevice()
     VkPhysicalDeviceProperties selectedProperties{};
     vkGetPhysicalDeviceProperties(m_physicalDevice, &selectedProperties);
     m_pinnedPhysicalDeviceName = selectedProperties.deviceName;
+    // #386: keep the first pick separate from the pin. The pin is re-pinned to the fallback device below
+    // and on every later pick, so the fallback warning - which names the device the process started on -
+    // reads this instead, or reports the first fallback device as the original.
+    if (m_initialPhysicalDeviceName.empty())
+    {
+        m_initialPhysicalDeviceName = selectedProperties.deviceName;
+    }
 }
 
 namespace
@@ -1087,6 +1094,20 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
     m_featureTiers[static_cast<size_t>(FeatureTier::VertexInputDynamicState)].bSupported =
         bVertexInputDynamicStateSupported;
 
+    // Custom-border colors are queried whether or not the caller asked, so the descriptor-heap sampler
+    // guard can tell what the device enabled from what the loader merely resolved (#385): the SDK's heap
+    // block resolves vkRegisterCustomBorderColorEXT once VK_EXT_descriptor_heap is enabled even when
+    // VK_EXT_custom_border_color stays off, and the register call then aborts under validation because
+    // maxCustomBorderColorSamplers is 0.
+    const bool bCustomBorderColorExtension =
+        HasDeviceExtension(vSupportedDeviceExtensions, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+    if (bCustomBorderColorExtension)
+    {
+        VkPhysicalDeviceProperties2 customBorderProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        customBorderProperties.pNext = &m_customBorderColorProperties;
+        vkGetPhysicalDeviceProperties2(m_physicalDevice, &customBorderProperties);
+    }
+
     // Ray query, the ray-tracing pipeline and acceleration structures are three separate tiers, each with
     // its own extension and feature, and each queried whether or not the caller requests it. The
     // acceleration-structure extension depends on deferred host operations; ray query and the RT pipeline
@@ -1562,6 +1583,16 @@ void VkRenderDevice::CreateDevice(const std::vector<const char*>& vDeviceExtensi
                                          " was not requested; request the extension to enable it.");
             }
             VerifyRequestedFeatureFields(m_physicalDevice, deviceProperties.deviceName, *pSpec, pFeature);
+            // #385: record what the caller's custom-border struct actually enables. Reaching here with
+            // this sType means the extension was requested (the check above throws first), so the record
+            // is the feature bit plus the physical device exposing the extension.
+            if (pHeader->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT)
+            {
+                const auto* pCustomBorderColors =
+                    reinterpret_cast<const VkPhysicalDeviceCustomBorderColorFeaturesEXT*>(pFeature);
+                m_bCustomBorderColorEnabled =
+                    pCustomBorderColors->customBorderColors == VK_TRUE && bCustomBorderColorExtension;
+            }
         }
     }
     if (!callerFeatures.empty())
@@ -2152,6 +2183,8 @@ void VkRenderDevice::DestroyDevice()
     for (FeatureTierStatus& status : m_featureTiers) status.bEnabled = false;
     m_meshShaderFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
     m_vertexInputDynamicStateFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
+    m_bCustomBorderColorEnabled = false;
+    m_customBorderColorProperties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT};
     m_accelerationStructureFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
     m_rayQueryFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
     m_rayTracingPipelineFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};

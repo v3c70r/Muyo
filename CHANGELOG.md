@@ -25,6 +25,18 @@ commit that deprecated it (#87).
   and barrier case in `src/tests/RenderGraphBarrierTest.cpp`, and the device trace case in
   `src/tests/RenderGraphDepthClearTests.cpp` where a second graphics node declares the same D32 attachment
   `READ_WRITE` and the recorded barrier carries both depth accesses.
+
+- **Custom-border sampler enablement state and queries (#385).** `VkRenderDevice::IsCustomBorderColorEnabled()`
+  and `GetMaxCustomBorderColorSamplers()` report what `CreateDevice` enabled for `VK_EXT_custom_border_color`
+  and its `customBorderColors` feature, plus the physical device's `maxCustomBorderColorSamplers`.
+  `DescriptorHeapService::AcquireSampler` now guards custom-border registration on that recorded state instead
+  of on loader-resolved entry points, which the descriptor-heap block resolves even when the extension is off.
+  Device cases in `src/tests/DescriptorHeapServiceDeviceTests.cpp` cover both the named rejection on a
+  heap-enabled device without the extension and the positive registration path on a device that enables it.
+  The Batch 4 RADV REMBRANDT run (Mesa 26.3.3) passes the positive case once; a second registration with
+  `requestIndex=VK_TRUE` returns `VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS` on that driver, so repeat
+  registration is tracked in #437.
+
 - **Transfer-capable upload/readback queue and topology (#403, M11).** `VkRenderDevice` now selects a
   transfer-capable queue **by flags, not family index** in the order transfer-only family → second queue on
   a transfer-capable non-graphics family (RADV family 1 queue 1 on RDNA2/RDNA3/RDNA4) → graphics fallback,
@@ -725,6 +737,18 @@ commit that deprecated it (#87).
 
 ### Fixed
 
+- **A custom-border sampler write dropped the caller's custom-border create info (#385).**
+  `DescriptorHeapService::AcquireSampler` set `effective.pNext` to the registered-index struct alone, so
+  `VkSamplerCustomBorderColorCreateInfoEXT` left the chain; the layer requires both for
+  `VK_BORDER_COLOR_FLOAT_CUSTOM_EXT` (`VUID-VkSamplerCreateInfo-borderColor-04011`) and the write aborted
+  under validation. The index struct now chains the caller's color info behind it. Found by the new positive
+  device case (a concrete format is required unless `customBorderColorWithoutFormat` is enabled); teeth: the
+  case aborts with 04011 without the chain fix.
+- **The pin-fallback warning named the first fallback device instead of the device the process started on
+  (#386).** `PickPhysicalDevice` re-pins `m_pinnedPhysicalDeviceName` to each fallback device, and the warning
+  read that member. The first pick is now kept separately (`m_initialPhysicalDeviceName`) and the warning
+  names it; pin matching, re-pinning and `GetPhysicalDeviceName()` are unchanged. No test: the path needs the
+  pinned device to disappear between instance recreations, which a single-device fixture cannot arrange.
 - **A CPU node reading a transient a GPU node wrote is rejected at `Build()` (#379).** CPU nodes run host-side
   before any GPU segment is submitted, so such a read observed stale/zero memory while the graph built and
   executed. `ValidateTransientLifetimes` now tracks GPU-written handles and throws naming the reader, the

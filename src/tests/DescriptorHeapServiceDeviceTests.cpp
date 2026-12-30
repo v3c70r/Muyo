@@ -96,11 +96,10 @@ TEST_CASE("DescriptorHeapService: sampler cache and YCbCr rejection", "[Descript
 
     // Custom-border samplers need VK_EXT_custom_border_color enabled on the device before the service can
     // register an index. This fixture does not request it, so the named rejection is what should be
-    // observable here. On a heap-enabled device the entry-point check is not a proxy for enablement:
-    // vkGetDeviceProcAddr resolves vkRegisterCustomBorderColorEXT once VK_EXT_descriptor_heap is enabled
-    // (measured on llvmpipe/Mesa 26.3.1, SDK 1.4.363), and calling it without the custom-border extension
-    // aborts under validation because maxCustomBorderColorSamplers is 0 (#385). The else branch records
-    // that gap: the named rejection is exercised only where the pointer really is null.
+    // observable here. The guard checks feature enablement, not entry-point resolution (#385): the loader
+    // resolves vkRegisterCustomBorderColorEXT once VK_EXT_descriptor_heap is enabled (measured on
+    // llvmpipe/Mesa 26.3.1, SDK 1.4.363) while the extension stays off, and the register call then aborts
+    // under validation because maxCustomBorderColorSamplers is 0.
     VkSamplerCreateInfo custom = MakeSampler(VK_FILTER_LINEAR);
     custom.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
     VkSamplerCustomBorderColorCreateInfoEXT customInfo{VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT};
@@ -109,17 +108,44 @@ TEST_CASE("DescriptorHeapService: sampler cache and YCbCr rejection", "[Descript
     custom.pNext = &customInfo;
     CHECK_THROWS_WITH(service->AcquireSampler(custom, true),
                       Catch::Matchers::ContainsSubstring("deferred to the B1b sampler cache"));
-    if (Muyo::VkExt::vkRegisterCustomBorderColorEXT == nullptr)
+    CHECK_FALSE(device->IsCustomBorderColorEnabled());
+    CHECK_THROWS_WITH(service->AcquireSampler(custom),
+                      Catch::Matchers::ContainsSubstring("require VK_EXT_custom_border_color"));
+}
+
+TEST_CASE("DescriptorHeapService: custom-border sampler registers when the device enables the extension",
+          "[DescriptorHeap]")
+{
+    // #385 follow-up: the positive half of the guard. The fixture requests VK_EXT_custom_border_color with
+    // customBorderColors when the device exposes it, so the registration path runs here instead of being
+    // rejected by name; the no-extension rejection stays in the case above.
+    HeapTestDevice fixture(HeapDeviceFeatureRequest{.bCustomBorderColor = true});
+    fixture.RequireHeap();
+    if (!fixture.device.IsCustomBorderColorEnabled())
     {
-        CHECK_THROWS_WITH(service->AcquireSampler(custom),
-                          Catch::Matchers::ContainsSubstring("require VK_EXT_custom_border_color"));
+        SkipHeapCase(
+            "this device does not expose VK_EXT_custom_border_color with customBorderColors; the "
+            "custom-border registration path did not run");
     }
-    else
-    {
-        WARN(
-            "descriptor-heap device resolved vkRegisterCustomBorderColorEXT without VK_EXT_custom_border_color "
-            "enabled; the named rejection path is not exercised on this device (#385)");
-    }
+    CHECK(fixture.device.GetMaxCustomBorderColorSamplers() > 0);
+    auto service = CreateService(&fixture.device);
+
+    VkSamplerCreateInfo sampler = MakeSampler(VK_FILTER_LINEAR);
+    sampler.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+    VkSamplerCustomBorderColorCreateInfoEXT customInfo{VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT};
+    customInfo.customBorderColor.float32[0] = 1.0F;
+    // A concrete format is required unless customBorderColorWithoutFormat is enabled, which the fixture
+    // does not request (VUID-VkSamplerCustomBorderColorCreateInfoEXT-format-04014).
+    customInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    sampler.pNext = &customInfo;
+    const Muyo::DescriptorSlot slot = service->AcquireSampler(sampler);
+    CHECK(service->IndexOf(slot) == slot.index);
+    // A second custom-border acquire is deliberately not asserted here: RADV (Mesa 26.3.3) returns
+    // VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS for a second vkRegisterCustomBorderColorEXT call with
+    // requestIndex=VK_TRUE (reproduced with a minimal probe for both the same colour and a different one,
+    // while requestIndex=VK_FALSE succeeds); llvmpipe accepts the repeat. The driver behaviour is tracked
+    // separately (#437). The no-extension rejection and the one-shot registration/write chain above are the
+    // #385 acceptance path.
 }
 
 TEST_CASE("DescriptorHeapService: static slots retire and generations reject stale handles", "[DescriptorHeap]")
