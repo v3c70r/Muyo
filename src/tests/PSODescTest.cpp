@@ -1294,4 +1294,28 @@ TEST_CASE("PSODesc: depth bounds and sample locations validate and convert", "[P
     CHECK(validState.sampleLocationsInfo.sampleLocationsCount == 16);
     CHECK(validState.sampleLocations.size() == 16);
     CHECK(validState.sampleLocations[0].x == 0.25F);
+
+    // Reusing one PSODescVulkanState resets the sample-locations state instead of accumulating: a second
+    // build with sample locations disabled clears what the first filled, and a third refills it (C1).
+    PSODescVulkanState reuseState{};
+    CHECK_NOTHROW(BuildPSODescVulkanState(valid, "ReuseNode", reuseState, supported));
+    CHECK(reuseState.sampleLocationsState.sType == VK_STRUCTURE_TYPE_PIPELINE_SAMPLE_LOCATIONS_STATE_CREATE_INFO_EXT);
+    valid.multisampleState.sampleLocations.sampleLocationsEnable = false;
+    CHECK_NOTHROW(BuildPSODescVulkanState(valid, "ReuseDisabledNode", reuseState, supported));
+    CHECK(reuseState.sampleLocations.empty());
+    CHECK(reuseState.sampleLocationsInfo.sType == 0);
+    CHECK(reuseState.sampleLocationsState.sType == 0);
+    valid.multisampleState.sampleLocations.sampleLocationsEnable = true;
+    valid.multisampleState.sampleLocations.sampleLocations.assign(16, SampleLocation{0.5F, -0.5F});
+    CHECK_NOTHROW(BuildPSODescVulkanState(valid, "ReuseAgainNode", reuseState, supported));
+    CHECK(reuseState.sampleLocations.size() == 16);
+    CHECK(reuseState.sampleLocations[0].x == 0.5F);
+
+    // An unsupported per-pixel count names the field it came from, not the pipeline's sample count (P1).
+    PSODesc badPerPixel{};
+    badPerPixel.multisampleState.sampleCount = 4;
+    badPerPixel.multisampleState.sampleLocations.sampleLocationsEnable = true;
+    badPerPixel.multisampleState.sampleLocations.sampleLocationsPerPixel = 3;
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(badPerPixel, "PerPixelNode", state, supported),
+                      Catch::Matchers::ContainsSubstring("SampleLocationsState::sampleLocationsPerPixel"));
 }

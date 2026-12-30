@@ -2288,6 +2288,10 @@ every declared/attachment/resolve format/sample-count pair.
 | `SampleLocationsState::sampleLocationsPerPixel (K) must equal MultisampleState::sampleCount (N)` | sample locations | Set `sampleLocationsPerPixel` to the pipeline's sample count (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07612`). |
 | `` Node 'N' sets SampleLocationsState::sampleLocationGridWidth = W, which must evenly divide the device's per-sample-count maxSampleLocationGridSize.width `` / `` ...sampleLocationGridHeight = H... `` | sample locations | Pick grid dimensions that evenly divide the device's per-sample-count maximum grid (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07610` / `-07611`). |
 | `SampleLocationsState::sampleLocations holds K entries; sampleLocationsPerPixel x gridWidth x gridHeight requires N` | sample locations | Provide exactly `sampleLocationsPerPixel * sampleLocationGridWidth * sampleLocationGridHeight` coordinates (`VUID-VkSampleLocationsInfoEXT-sampleLocationsCount-01527`). |
+| `SampleLocationsState::sampleLocationsPerPixel value K is not a supported Vulkan sample count` | sample locations | Use 1, 2, 4, 8, 16, 32 or 64. |
+| `SampleLocationsState grid dimensions must be at least 1x1, got WxH` | sample locations | Set both grid dimensions to at least 1. |
+| `SampleLocationsState::sampleLocations entry (x, y) must be finite and inside the device's coordinate range` | sample locations | Keep every coordinate inside the device's `sampleLocationCoordinateRange`. |
+| `MultisampleState::sampleMask holds K words, fewer than the N words M samples per pixel require` | multisample | Provide at least `(sampleCount + 31) / 32` mask words, or leave the mask empty. |
 | `StencilOpState operation value K is not one of the VkStencilOp enumerators` | stencil | Use a `VkStencilOp` value (0 through 7). |
 | `Render graph contains a cycle` | dependency | Remove the edge that closes the cycle. |
 

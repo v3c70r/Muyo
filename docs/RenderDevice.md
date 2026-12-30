@@ -270,8 +270,8 @@ does): it applies the same requests and also rejects a null device pointer.
 **verifies** each before `vkCreateDevice`, so a device that lacks one fails here with its name rather
 than later as a validation error or a crash. Seven optional core rasterization and blend features -
 `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend` and
-`depthBiasClamp` (the last four added with M13a, #405) - plus the Vulkan 1.2 `depthBounds` feature (M13c,
-#405) are enabled when the physical device reports them; `PSODesc` declarations that need one the device
+`depthBiasClamp` (the last four added with M13a, #405) - plus the Vulkan 1.0 core `depthBounds` feature
+(M13c, #405) are enabled when the physical device reports them; `PSODesc` declarations that need one the device
 did not enable are rejected by the graph at `Build()` naming the feature, rather than reaching a
 pipeline-creation VUID. Alpha-to-coverage is not in this list:
 Vulkan has no `alphaToCoverage` feature bit (the core feature struct carries `alphaToOne`), so the graph
@@ -299,7 +299,7 @@ did not enable the extension is rejected at `Build()` naming the extension.
 | Core 1.0 features | `multiDrawIndirect`, `shaderInt64`, `shaderStorageImageReadWithoutFormat`, `shaderStorageImageWriteWithoutFormat` | always |
 | Core 1.0 optional raster and blend features | `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend`, `depthBiasClamp` | when the physical device reports them; the graph rejects a `PSODesc` that needs an absent one |
 | Core 1.2 depth/stencil resolve | `VkPhysicalDeviceDepthStencilResolveProperties` (`supportedDepthResolveModes`, `supportedStencilResolveModes`, `independentResolve`, `independentResolveNone`) | queried always; no feature bit, the graph validates a resolve pairing's modes against it |
-| Vulkan 1.2 depth bounds | `depthBounds` | when the physical device reports it; `IsDepthBoundsEnabled()` reports the result (M13c, #405) |
+| Vulkan 1.0 depth bounds | `depthBounds` | when the physical device reports it; `IsDepthBoundsEnabled()` reports the result (M13c, #405) |
 | Sample locations | `VK_EXT_sample_locations` (no feature bit) | when you request the extension; capabilities are always queried; the graph rejects a `PSODesc` that declares sample locations when it was not enabled |
 | Vulkan 1.1 | `multiview`, `shaderDrawParameters`, `storageBuffer16BitAccess`, `uniformAndStorageBuffer16BitAccess` | always |
 | Vulkan 1.2 | `bufferDeviceAddress`, `timelineSemaphore`, `separateDepthStencilLayouts`, `runtimeDescriptorArray`, `shaderSampledImageArrayNonUniformIndexing`, `drawIndirectCount`, `scalarBlockLayout`, `shaderFloat16` | always |
@@ -405,10 +405,14 @@ return "unsupported" before `CreateDevice`:
 | `IsShaderUntypedPointersEnabled()` / `…Supported()` | the same for untyped pointers |
 | `IsShaderStorageBufferArrayNonUniformIndexingEnabled()` | the heap path enabled the storage-buffer array-indexing feature GLSL dynamic heap indices need; false if the device lacks it or the heap was not requested |
 | `IsDepthClampEnabled()` / `IsFillModeNonSolidEnabled()` / `IsSampleRateShadingEnabled()` / `IsIndependentBlendEnabled()` / `IsLogicOpEnabled()` / `IsDualSrcBlendEnabled()` / `IsDepthBiasClampEnabled()` | the physical device reported the optional rasterization/blend feature at creation and `CreateDevice` enabled it |
+| `IsDepthBoundsEnabled()` | the physical device reported the Vulkan 1.0 core `depthBounds` feature at creation and `CreateDevice` enabled it (M13c, #405) |
 | `GetDepthStencilResolveProperties()` | not a predicate: returns the queried `supportedDepthResolveModes`, `supportedStencilResolveModes`, `independentResolve` and `independentResolveNone` (zeroed before `CreateDevice`); the graph uses it to accept or reject a depth/stencil resolve mode by name |
 | `IsMeshShaderSupported()` / `IsMeshShaderEnabled()` | the device exposes `VK_EXT_mesh_shader` with `meshShader` / the extension was requested and the feature enabled |
 | `IsTaskShaderSupported()` / `IsTaskShaderEnabled()` | the device reports `taskShader` / a caller feature struct requested it and `CreateDevice` enabled it (off by default) |
 | `IsVertexInputDynamicStateSupported()` / `IsVertexInputDynamicStateEnabled()` | the device exposes `VK_EXT_vertex_input_dynamic_state` with `vertexInputDynamicState` / the extension was requested and the feature enabled |
+| `IsSampleLocationsSupported()` / `IsSampleLocationsEnabled()` | the device exposes `VK_EXT_sample_locations` / the extension was requested and enabled (M13c, #405) |
+| `GetSampleLocationProperties()` / `GetMaxSampleLocationGridSize()` | not predicates: the queried `VkPhysicalDeviceSampleLocationsPropertiesEXT` / the per-sample-count maximum grid from `vkGetPhysicalDeviceMultisamplePropertiesEXT` (zeroed before `CreateDevice`) |
+| `IsCustomBorderColorEnabled()` / `GetMaxCustomBorderColorSamplers()` | `CreateDevice` enabled `VK_EXT_custom_border_color`'s `customBorderColors` feature (#385) / the device's `maxCustomBorderColorSamplers` limit |
 | `IsCooperativeMatrixSupported()` | the device exposes `VK_KHR_cooperative_matrix` and the feature that gates it |
 | `IsRayQuerySupported()` / `IsRayQueryEnabled()` | the physical device exposes `VK_KHR_ray_query` with its acceleration-structure dependencies and reports `rayQuery` / the extension was requested and the feature enabled |
 | `IsRayTracingPipelineSupported()` / `IsRayTracingPipelineEnabled()` | the physical device exposes `VK_KHR_ray_tracing_pipeline` with its dependencies and reports `rayTracingPipeline` / the extension was requested and the feature enabled |

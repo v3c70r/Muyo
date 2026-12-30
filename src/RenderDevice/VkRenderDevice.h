@@ -537,7 +537,7 @@ public:
     /// `VkResult` later. The device-level extension entry points are then resolved against the new
     /// device. The optional core rasterization and blend features `depthClamp`, `fillModeNonSolid`,
     /// `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend`, `depthBiasClamp` and the Vulkan
-    /// 1.2 `depthBounds` are enabled when the physical device reports them; `IsDepthClampEnabled()`,
+    /// 1.0 core feature `depthBounds` are enabled when the physical device reports them; `IsDepthClampEnabled()`,
     /// `IsFillModeNonSolidEnabled()`, `IsSampleRateShadingEnabled()`, `IsIndependentBlendEnabled()`,
     /// `IsLogicOpEnabled()`, `IsDualSrcBlendEnabled()`, `IsDepthBiasClampEnabled()` and
     /// `IsDepthBoundsEnabled()` report the result, which the graph uses to
