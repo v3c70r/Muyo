@@ -18,6 +18,7 @@ commit that deprecated it (#87).
 
 ### Added
 
+
 - **Transfer-capable upload/readback queue and topology (#403, M11).** `VkRenderDevice` now selects a
   transfer-capable queue **by flags, not family index** in the order transfer-only family → second queue on
   a transfer-capable non-graphics family (RADV family 1 queue 1 on RDNA2/RDNA3/RDNA4) → graphics fallback,
@@ -718,6 +719,20 @@ commit that deprecated it (#87).
 
 ### Fixed
 
+- **A CPU node reading a transient a GPU node wrote is rejected at `Build()` (#379).** CPU nodes run host-side
+  before any GPU segment is submitted, so such a read observed stale/zero memory while the graph built and
+  executed. `ValidateTransientLifetimes` now tracks GPU-written handles and throws naming the reader, the
+  resource and the two remedies (read in a GPU node, or carry the value in a `Persistent` resource); CPU-write
+  -> GPU-read and `HOST_WRITE` rules are unchanged. Device-free case in `src/tests/RenderGraphStandaloneTests.cpp`.
+- **`Auto*` memory usage on a graph-owned transient buffer was a VMA abort instead of a named error (#381).**
+  `AddResource` rejects `Auto`/`AutoPreferDevice`/`AutoPreferHost` on a transient buffer, naming the handle,
+  the declared usage and the escape hatches; a persistent buffer keeps `Auto*` through the create-info path.
+  `GraphMemoryUsage` and `VkGraphResourceAllocator` header comments and the guides now state which declarations
+  are valid. Device-free case in `src/tests/RenderGraphMSAAResolveTests.cpp`.
+- **An imported resource re-pointed to a different kind between `Build()` and `Execute()` skipped its heap
+  descriptor (#382).** The Execute re-point validation now rejects the mismatch by name, naming the resource,
+  the declared kind and the current kind, before attachment/shape/acceleration-structure validators resolve
+  the handle by its declared kind. Device-free case in `src/tests/RenderGraphStandaloneTests.cpp`.
 - **CI sanitize treated a suite with skipped cases as failed when an external leak appeared (#431).**
   `.github/workflows/ci.yml` accepted only Catch2's `All tests passed` summary as a passing suite;
   Catch2 omits that line whenever a case is skipped and prints `test cases: N | X passed | Y skipped`
