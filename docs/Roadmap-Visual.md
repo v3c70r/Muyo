@@ -237,9 +237,9 @@ board fields are unknown.
 - `#40 / #41 / #44 / #45 / #46`: renderer follow-ups whose library-side batches are closed
   (#399 root-data TLAS, M6, #144 M7, #403 M11, #405 M13a/b/M13c); #400 (AS ownership and build
   integration) sits with #399 and muyo-renderer#40.
-- **Batch 4 (this branch)** closes #433, #379, #381, #382, #385, #386, #405 (M13c) and #392 on merge;
-  its review follow-ups #434 (M13c) and #435 (depth clear/load bookkeeping and #433 device coverage)
-  are filed and on the board.
+- **Batch 4 (this branch)** closes #433, #379, #381, #382, #385, #386 and #392 on merge; #405 stays open
+  for the M13c hardware rows, and its review follow-ups #434 (M13c) and #435 (depth clear/load bookkeeping
+  and #433 device coverage) are filed and on the board.
 - `#402`: parallel command recording depends on thread-safe graph state — a library-side design,
 
 ## 6. Reconciliation findings (2026-11-26 post-split sync; R47–R48 from the 2026-12-30 refresh)
