@@ -36,10 +36,12 @@ commit that deprecated it (#87).
   fills `PSODescFeatureSupport` from the device (sample locations gated on enablement, not support) and
   keys the sample mask, depth bounds and every sample-location field. Tests: `PSODescTest.cpp`,
   `PipelineStateBuilderTest.cpp`, `RenderGraphMSAADescTests.cpp` and `DeviceFeatureTierTests.cpp`.
-  Not covered on this host: no sample-location pipeline or draw was created (llvmpipe reports sample
-  locations off unless requested; the device tests cover capability queries and the device-free tests cover
-  conversion/validation/key coverage), no RADV hardware rows, and alphaToOne/dynamic sample-locations
-  state remain follow-ups (#434).
+  Not covered: no sample-location pipeline or draw and no depth-bounds/sample-mask draw was created (the
+  device-free tests cover conversion/validation/key coverage and the device tests cover capability queries).
+  The Batch 4 RADV REMBRANDT RDNA2 row (Mesa 26.3.3, Debug / Release / Debug+RT / Release+RT) enables
+  `depthBounds` and compares the sample-location properties and per-count grids against the physical device;
+  RDNA3/RDNA4 rows remain pending (#408), and alphaToOne and dynamic sample-locations state remain follow-ups
+  (#434).
 - **GPU trace analysis, summaries and a duration lane view (#197, M2 analysis half).** `RenderGraphTrace.h`
   gains `Analyse(trace)`, `Summarise(traces)` and `Diff(before, after)`: per-lane occupancy and bubbles with
   the dependency edge that blocks each one (a producer ending strictly inside the gap; comparability is per
@@ -72,6 +74,9 @@ commit that deprecated it (#87).
   of on loader-resolved entry points, which the descriptor-heap block resolves even when the extension is off.
   Device cases in `src/tests/DescriptorHeapServiceDeviceTests.cpp` cover both the named rejection on a
   heap-enabled device without the extension and the positive registration path on a device that enables it.
+  The Batch 4 RADV REMBRANDT run (Mesa 26.3.3) passes the positive case once; a second registration with
+  `requestIndex=VK_TRUE` returns `VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS` on that driver, so repeat
+  registration is tracked in #437.
 
 - **Transfer-capable upload/readback queue and topology (#403, M11).** `VkRenderDevice` now selects a
   transfer-capable queue **by flags, not family index** in the order transfer-only family → second queue on

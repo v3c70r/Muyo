@@ -119,8 +119,8 @@ following while the library and its consumers evolve:
 
 The descriptor-heap floor above is a supported-device policy, not just a device-creation detail. The
 matrix in [RenderDevice.md](RenderDevice.md), "Supported devices", records which OS/driver/GPU
-combinations are supported: **Linux/RADV Mesa 26.1+ on RDNA2, RDNA3 and RDNA4** (measured on Mesa 26.3.1
-and 26.3.2 with loader and validation layer 1.4.363); **Windows RDNA2 pending AMD Windows driver
+combinations are supported: **Linux/RADV Mesa 26.1+ on RDNA2, RDNA3 and RDNA4** (measured on Mesa 26.3.1,
+26.3.2 and 26.3.3 with loader and validation layer 1.4.363, the last on RDNA2 for Batch 4); **Windows RDNA2 pending AMD Windows driver
 capability** (not permanently unsupported); **AMDVLK excluded** by the heap floor; **NVIDIA relaxed**
 and outside current acceptance; and **non-heap/llvmpipe correctness and validation only**. No
 descriptor-set fallback and no second binding tier are scheduled; D1 reopens only if a supported
