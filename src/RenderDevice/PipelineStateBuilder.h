@@ -184,7 +184,9 @@ public:
         return *this;
     }
 
-    /// Set the pipeline's `VK_EXT_sample_locations` state.
+    /// Set the pipeline's `VK_EXT_sample_locations` state. The struct is copied, so the caller may release
+    /// it after this call; its `sampleLocationsInfo.pSampleLocations` array is referenced by pointer and
+    /// must stay alive until `Build` returns, which reads the coordinates while creating the pipeline.
     /// @param sampleLocationsState The state to chain into the pipeline's `pNext`; a zero-filled struct
     ///        (`sType == 0`) chains nothing.
     /// @return `*this`, for chaining.

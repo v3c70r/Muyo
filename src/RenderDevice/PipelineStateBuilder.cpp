@@ -241,11 +241,15 @@ VkPipeline PipelineStateBuilder::Build(VkDevice device, VkPipelineCache pipeline
     pipelineInfo.subpass = mSubpassIndex;
 
     // Chain the VK_EXT_sample_locations state when one was set; it is independent of the rendering info and
-    // the descriptor-heap flags above, so it goes on top of whatever pNext they produced.
+    // the descriptor-heap flags above, so it goes on top of whatever pNext they produced. The chain links
+    // through a copy of the member: writing this call's pNext into m_sampleLocationsState would keep a
+    // pointer to a local (heapFlags above) alive in the builder, and the next Build would chain from that
+    // dangling address.
     if (m_sampleLocationsState.sType == VK_STRUCTURE_TYPE_PIPELINE_SAMPLE_LOCATIONS_STATE_CREATE_INFO_EXT)
     {
-        m_sampleLocationsState.pNext = pipelineInfo.pNext;
-        pipelineInfo.pNext = &m_sampleLocationsState;
+        VkPipelineSampleLocationsStateCreateInfoEXT sampleLocationsState = m_sampleLocationsState;
+        sampleLocationsState.pNext = pipelineInfo.pNext;
+        pipelineInfo.pNext = &sampleLocationsState;
     }
 
     pipelineInfo.basePipelineHandle = VK_NULL_HANDLE;

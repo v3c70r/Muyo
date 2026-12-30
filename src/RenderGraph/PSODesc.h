@@ -1111,6 +1111,16 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
                                      "sample-locations properties.");
         }
         const SampleLocationsState& locations = psoDesc.multisampleState.sampleLocations;
+        // sampleLocationsPerPixel is the caller's own field, so an unsupported value must name it;
+        // ToVkSampleCount below would report the pipeline's sampleCount instead.
+        constexpr std::array<uint8_t, 7> kSupportedSampleCounts{1, 2, 4, 8, 16, 32, 64};
+        if (std::find(kSupportedSampleCounts.begin(), kSupportedSampleCounts.end(),
+                      locations.sampleLocationsPerPixel) == kSupportedSampleCounts.end())
+        {
+            throw std::invalid_argument("SampleLocationsState::sampleLocationsPerPixel value " +
+                                        std::to_string(locations.sampleLocationsPerPixel) +
+                                        " is not a supported Vulkan sample count (1, 2, 4, 8, 16, 32 or 64).");
+        }
         const VkSampleCountFlagBits perPixel = ToVkSampleCount(locations.sampleLocationsPerPixel);
         if ((featureSupport.sampleLocationSampleCounts & perPixel) == 0)
         {
@@ -1464,6 +1474,9 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
     state.vertexInputLayout = {};
     state.dynamicStates.clear();
     state.colorBlendAttachments = {};
+    state.sampleLocations.clear();
+    state.sampleLocationsInfo = {};
+    state.sampleLocationsState = {};
 
     try
     {

@@ -2224,8 +2224,10 @@ void VkRenderDevice::DestroyDevice()
     // does not outlive it. A later CreateDevice resets the whole array before querying again.
     for (FeatureTierStatus& status : m_featureTiers) status.bEnabled = false;
     // Sample locations follow the same convention: the extension stays recorded as supported, the
-    // enablement does not outlive the logical device.
+    // enablement and the queried capabilities do not outlive the logical device.
     m_bSampleLocationsEnabled = false;
+    m_sampleLocationProperties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT};
+    m_sampleLocationMaxGridSizes = {};
     m_meshShaderFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
     m_vertexInputDynamicStateFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
     m_bCustomBorderColorEnabled = false;
