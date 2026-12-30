@@ -1,3 +1,4 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <string>
@@ -247,4 +248,132 @@ TEST_CASE("RenderGraphLaneLayout: an empty execution produces no lanes and no bl
     REQUIRE(hostLayout.blocks.size() == 1);
     CHECK(hostLayout.blocks[0].bHostBlock);
     CHECK(hostLayout.blocks[0].label == "upload");
+}
+
+TEST_CASE("RenderGraphLaneLayout: measured timestamps place blocks by their spans, not node counts", "[LaneLayout]")
+{
+    // The duration view (#197): with a known, comparable clock, a block sits at its measured begin and spans its
+    // measured duration. The sequence view would have made the two-node segment twice the one-node segment's width;
+    // the measured spans say otherwise (200 ns against 300 ns), and that is what the picture must show.
+    TraceFixture fixture = TraceFixture()
+                               .Node("a")
+                               .Node("b")
+                               .Node("c")
+                               .Segment(QueueType::GRAPHICS, 0, 2)
+                               .Segment(QueueType::GRAPHICS, 2, 3);
+    fixture.trace.segments[0].gpu = {.valid = true, .beginNs = 100, .endNs = 300};
+    fixture.trace.segments[1].gpu = {.valid = true, .beginNs = 300, .endNs = 600};
+    fixture.trace.scope.timestamps.bKnown = true;
+    fixture.trace.scope.timestamps.bSharedDomain = true;
+
+    const LaneLayout layout = BuildLaneLayout(fixture.trace, Viewport());
+    REQUIRE(layout.blocks.size() == 2);
+    const LaneRect& first = layout.blocks[0];
+    const LaneRect& second = layout.blocks[1];
+    // Span 500 ns across 1000 usable units: scale 2. First block at the gutter, 400 wide; second contiguous,
+    // 600 wide - wider than the first despite covering one node against two.
+    CHECK(first.x == Catch::Approx(72.0F));
+    CHECK(first.w == Catch::Approx(400.0F));
+    CHECK(second.x == Catch::Approx(first.x + first.w));
+    CHECK(second.w == Catch::Approx(600.0F));
+    CHECK(second.w > first.w);  // Node counts would have said the opposite.
+    CHECK(layout.width == Catch::Approx(1072.0F));
+}
+
+TEST_CASE("RenderGraphLaneLayout: unmeasured segments and host blocks trail the measured span", "[LaneLayout]")
+{
+    // A partially measured trace must not invent positions: the measured block keeps its span, and everything the
+    // clocks did not measure trails the measured span at minSegmentWidth, in execution order.
+    TraceFixture fixture = TraceFixture()
+                               .Node("a")
+                               .Node("b")
+                               .Node("upload", QueueType::CPU)
+                               .Node("c")
+                               .Segment(QueueType::GRAPHICS, 0, 2)
+                               .Segment(QueueType::GRAPHICS, 3, 4)
+                               .HostNode(2);
+    fixture.trace.segments[0].gpu = {.valid = true, .beginNs = 0, .endNs = 100};
+    fixture.trace.scope.timestamps.bKnown = true;
+    fixture.trace.scope.timestamps.bSharedDomain = true;
+
+    const LaneLayout layout = BuildLaneLayout(fixture.trace, Viewport());
+    REQUIRE(layout.blocks.size() == 3);
+    // Span 100 ns across 1000 units: the measured block fills the view; the rest trail at 8 units each.
+    const LaneRect& measured = layout.blocks[0];
+    const LaneRect& host = layout.blocks[1];
+    const LaneRect& unmeasured = layout.blocks[2];
+    CHECK(measured.segment == 0);
+    CHECK(measured.x == Catch::Approx(72.0F));
+    CHECK(measured.w == Catch::Approx(1000.0F));
+    CHECK(host.bHostBlock);
+    CHECK(host.x == Catch::Approx(measured.x + measured.w));
+    CHECK(host.w == Catch::Approx(8.0F));  // Viewport().minSegmentWidth.
+    CHECK(unmeasured.segment == 1);
+    CHECK(unmeasured.x == Catch::Approx(host.x + host.w));
+    CHECK(unmeasured.w == Catch::Approx(8.0F));
+    CHECK(layout.width == Catch::Approx(1088.0F));
+}
+
+TEST_CASE("RenderGraphLaneLayout: without comparable timestamps the sequence view stays", "[LaneLayout]")
+{
+    // The duration axis is opt-in by evidence: bKnown and bSharedDomain must both hold. A trace with measured
+    // intervals but no shared clock, or no readback at all, keeps the node-count widths - the picture never claims
+    // a position the clocks did not agree on.
+    TraceFixture fixture = TraceFixture()
+                               .Node("a")
+                               .Node("b")
+                               .Node("c")
+                               .Segment(QueueType::GRAPHICS, 0, 2)
+                               .Segment(QueueType::GRAPHICS, 2, 3);
+    fixture.trace.segments[0].gpu = {.valid = true, .beginNs = 0, .endNs = 10};
+    fixture.trace.segments[1].gpu = {.valid = true, .beginNs = 10, .endNs = 900};
+
+    // Known but not shared: sequence.
+    fixture.trace.scope.timestamps.bKnown = true;
+    LaneLayout unshared = BuildLaneLayout(fixture.trace, Viewport());
+    REQUIRE(unshared.blocks.size() == 2);
+    CHECK(unshared.blocks[0].w == Catch::Approx(2.0F * unshared.blocks[1].w));  // Two nodes against one.
+
+    // Shared but not known: sequence.
+    fixture.trace.scope.timestamps.bKnown = false;
+    fixture.trace.scope.timestamps.bSharedDomain = true;
+    LaneLayout unknown = BuildLaneLayout(fixture.trace, Viewport());
+    CHECK(unknown.blocks[0].w == Catch::Approx(2.0F * unknown.blocks[1].w));
+
+    // Neither: sequence, and identical to the unshared case - the intervals change nothing.
+    fixture.trace.scope.timestamps.bSharedDomain = false;
+    LaneLayout plain = BuildLaneLayout(fixture.trace, Viewport());
+    CHECK(plain.blocks[0].w == Catch::Approx(unshared.blocks[0].w));
+    CHECK(plain.blocks[0].x == Catch::Approx(unshared.blocks[0].x));
+}
+
+TEST_CASE("RenderGraphLaneLayout: zoom scales the duration axis from the gutter", "[LaneLayout]")
+{
+    // Same affine property the sequence view has: zoom widens the measured spans and their offsets from the gutter,
+    // without reordering or refitting.
+    TraceFixture fixture = TraceFixture()
+                               .Node("a")
+                               .Node("b")
+                               .Node("c")
+                               .Segment(QueueType::GRAPHICS, 0, 2)
+                               .Segment(QueueType::GRAPHICS, 2, 3);
+    fixture.trace.segments[0].gpu = {.valid = true, .beginNs = 100, .endNs = 300};
+    fixture.trace.segments[1].gpu = {.valid = true, .beginNs = 300, .endNs = 600};
+    fixture.trace.scope.timestamps.bKnown = true;
+    fixture.trace.scope.timestamps.bSharedDomain = true;
+
+    LaneViewport twice = Viewport();
+    twice.zoom = 2.0F;
+    const LaneLayout unzoomed = BuildLaneLayout(fixture.trace, Viewport());
+    const LaneLayout zoomed = BuildLaneLayout(fixture.trace, twice);
+
+    REQUIRE(zoomed.blocks.size() == unzoomed.blocks.size());
+    for (std::size_t i = 0; i < zoomed.blocks.size(); ++i)
+    {
+        CHECK(zoomed.blocks[i].segment == unzoomed.blocks[i].segment);
+        CHECK(zoomed.blocks[i].w == Catch::Approx(2.0F * unzoomed.blocks[i].w));
+        // Offsets from the gutter double; the gutter itself stays put.
+        CHECK(zoomed.blocks[i].x - 72.0F == Catch::Approx(2.0F * (unzoomed.blocks[i].x - 72.0F)));
+    }
+    CHECK(zoomed.width == Catch::Approx(2072.0F));  // 72 + 2000 usable units.
 }
