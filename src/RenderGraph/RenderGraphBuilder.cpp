@@ -4544,6 +4544,10 @@ void RenderGraphBuilder::Impl::ValidateTransientLifetimes(const std::vector<std:
 {
     m_transientLiveRanges.clear();
     std::unordered_set<ResourceHandle> written;
+    // The subset of `written` that a GPU node wrote. A CPU node runs host-side before any GPU segment is
+    // submitted (#379), so its read of a GPU-written transient cannot observe that write; `written` alone
+    // cannot tell the two apart.
+    std::unordered_set<ResourceHandle> gpuWritten;
 
     for (size_t nNode = 0; nNode < executionOrder.size(); ++nNode)
     {
@@ -4576,9 +4580,25 @@ void RenderGraphBuilder::Impl::ValidateTransientLifetimes(const std::vector<std:
                     "write within one execution, so this read would take whatever the memory happens to "
                     "hold. Declare it Persistent if it is meant to carry content across executions.");
             }
+            if (!bWrites && node.queueType == QueueType::CPU && gpuWritten.find(use.handle) != gpuWritten.end())
+            {
+                // #379: the writer is a GPU node, so the value only exists after that node's segment is
+                // submitted - which is after every CPU node has run. Name the reader, the resource and the
+                // reason, then point at the two ways out.
+                throw std::runtime_error(
+                    "Node '" + executionOrder[nNode] + "' reads transient resource '" + use.handle +
+                    "' after a GPU node wrote it. CPU nodes run host-side before any GPU segment is "
+                    "submitted, so they cannot observe the GPU write and would read whatever the memory "
+                    "happens to hold. Do the read in a GPU node, or carry the value through a Persistent "
+                    "resource.");
+            }
             if (bWrites)
             {
                 written.insert(use.handle);
+                if (node.queueType != QueueType::CPU)
+                {
+                    gpuWritten.insert(use.handle);
+                }
             }
 
             // The live interval. A read cannot come before the first write in a graph that passed the

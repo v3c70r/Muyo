@@ -831,3 +831,38 @@ TEST_CASE("RenderGraph standalone: an aliased transient waits for the previous s
         CHECK(value == kHostFill);
     }
 }
+
+TEST_CASE("RenderGraph standalone: a CPU node reading a GPU-written transient is rejected", "[RenderGraph][Standalone]")
+{
+    // #379: CPU nodes run host-side before any GPU segment is submitted, so a CPU read of a transient a
+    // GPU node wrote would take whatever the memory happens to hold. The node names sort so the
+    // topological order puts the GPU writer first - that is the order in which the broken read is
+    // visible; in the other order the older check already names the read.
+    StandaloneDevice standalone;
+    VkGraphResourceAllocator graphAllocator(standalone.device, standalone.allocator);
+    RenderGraphBuilder builder(RenderGraphServices{.device = &standalone.device, .resourceAllocator = &graphAllocator});
+
+    builder.AddResource("GpuFillTransient", BufferResourceDesc{.count = 1,
+                                                               .stride = sizeof(uint32_t),
+                                                               .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                                               .memoryProperties = GraphMemoryUsage::GpuOnly,
+                                                               .lifetime = ResourceLifetime::Transient});
+    builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "AComputeFill",
+                                              .queueType = QueueType::COMPUTE,
+                                              .resourceUses = {{.handle = ResourceHandle("GpuFillTransient"),
+                                                                .io = ResourceIOType::WRITE,
+                                                                .usage = ResourceUsage::STORAGE_BUFFER,
+                                                                .kind = ResourceKind::BUFFER}},
+                                              .execute = [](RenderGraphNodeContext&) {}});
+    builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "BHostRead",
+                                              .queueType = QueueType::CPU,
+                                              .resourceUses = {{.handle = ResourceHandle("GpuFillTransient"),
+                                                                .io = ResourceIOType::READ,
+                                                                .usage = ResourceUsage::STORAGE_BUFFER,
+                                                                .kind = ResourceKind::BUFFER}},
+                                              .execute = [](RenderGraphNodeContext&) {}});
+
+    CHECK_THROWS_WITH(builder.Build(), Catch::Matchers::ContainsSubstring("Node 'BHostRead'") &&
+                                           Catch::Matchers::ContainsSubstring("GpuFillTransient") &&
+                                           Catch::Matchers::ContainsSubstring("after a GPU node wrote it"));
+}
