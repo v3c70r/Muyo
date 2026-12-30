@@ -1012,7 +1012,7 @@ Comparison operation used by depth/stencil state.
 
 The kind of memory a graph resource or aliasing block is allocated from.
 
-A graph-owned vocabulary rather than VMA's memory-usage enum, so the graph's public headers can be included and [IGraphResourceAllocator](#classmuyo11rendergraph11igraphresourceallocator) implemented without `vk_mem_alloc.h` (#293). The VMA-backed [VkGraphResourceAllocator](RenderDevice-api.md#classmuyo11vkgraphresourceallocator) maps each value one-to-one to the VMA usage of the same name; the table is in `docs/RenderGraph.md` ("Memory usage"). A custom allocator decides what each value means for its own memory manager. The values are:
+A graph-owned vocabulary rather than VMA's memory-usage enum, so the graph's public headers can be included and [IGraphResourceAllocator](#classmuyo11rendergraph11igraphresourceallocator) implemented without `vk_mem_alloc.h` (#293). The VMA-backed [VkGraphResourceAllocator](RenderDevice-api.md#classmuyo11vkgraphresourceallocator) maps each value one-to-one to the VMA usage of the same name; the table is in `docs/RenderDevice.md` ("Graph resources"). A custom allocator decides what each value means for its own memory manager. The values are:
 
 - `Unknown`: no intended usage; the allocator chooses from the rest of the declaration.
 - `GpuOnly`: device-local memory, not intended to be mapped by the host.
@@ -1182,6 +1182,11 @@ Maps [BlendOp](#namespacemuyo11rendergraph1a4ba5a1de8d808eaca6a66aa2b261eac1) to
 
 - `std::invalid_argument` — when `blendOp` is not one of its enumerators.
 
+<a id="namespacemuyo11rendergraph1afb6ba8c570521166ac3f18d0f218de3e"></a>
+### `enum class LogicOp`
+
+Logic operation applied to a colour attachment when [BlendState::logicOpEnable](#structmuyo11rendergraph11blendstate1a257302e3ed6575858d89cbda2f614c1e) is true.
+
 <a id="namespacemuyo11rendergraph1a78155a74e34b88f19ccf49b76fbed7d6"></a>
 ### `RenderGraphTrace Muyo::RenderGraph::TracePlan(const RenderGraphExecutionPlan &plan, std::span<const TraceNodeView> nodes, const TraceScope &scope)`
 
@@ -1197,6 +1202,13 @@ Device-free: the plan carries segments and transfers, and the views carry names 
 
 **Returns** — The structural trace, with every temporal field still invalid.
 
+<a id="namespacemuyo11rendergraph1ac23bc9dc39efb4a992179a2b56ef6f38"></a>
+### `enum class GraphBufferPool`
+
+Which allocation pool a buffer belongs to.
+
+A graph-owned enum rather than the device allocator's [PoolType](#namespacemuyo1aeb833fe9301b153d621a23c3929a3238), so the graph can ask for the shader-binding-table alignment without including a device header. VMA's SBT pool exists because a shader binding table's device address must meet `shaderGroupBaseAlignment`; the caller states the intent and the implementation maps it.
+
 <a id="namespacemuyo11rendergraph1a93376b22f81e35b7990d5c4fbc57b885"></a>
 ### `const char * Muyo::RenderGraph::NameOf(TraceEdgeKind kind)`
 
@@ -1207,11 +1219,6 @@ Names an edge kind for a serialised trace.
 | `kind` | Kind to name. |
 
 **Returns** — The name used in serialised traces, e.g. `transfer`.
-
-<a id="namespacemuyo11rendergraph1afb6ba8c570521166ac3f18d0f218de3e"></a>
-### `enum class LogicOp`
-
-Logic operation applied to a colour attachment when [BlendState::logicOpEnable](#structmuyo11rendergraph11blendstate1a257302e3ed6575858d89cbda2f614c1e) is true.
 
 <a id="namespacemuyo11rendergraph1ac8e47abde1fbdca245454d37f4f7b34a"></a>
 ### `const char * Muyo::RenderGraph::NameOf(TraceBarrierKind kind)`
@@ -1235,12 +1242,20 @@ Names an image layout for a serialised trace.
 
 **Returns** — The layout's short name (e.g. `shader_read`), or `unknown` for a value this version does not know.
 
-<a id="namespacemuyo11rendergraph1ac23bc9dc39efb4a992179a2b56ef6f38"></a>
-### `enum class GraphBufferPool`
+<a id="namespacemuyo11rendergraph1a440a76156438b6a5aa6474abaadcde77"></a>
+### `constexpr VkLogicOp Muyo::RenderGraph::ToVkLogicOp(LogicOp logicOp)`
 
-Which allocation pool a buffer belongs to.
+Maps [LogicOp](#namespacemuyo11rendergraph1afb6ba8c570521166ac3f18d0f218de3e) to the Vulkan enum.
 
-A graph-owned enum rather than the device allocator's [PoolType](#namespacemuyo1aeb833fe9301b153d621a23c3929a3238), so the graph can ask for the shader-binding-table alignment without including a device header. VMA's SBT pool exists because a shader binding table's device address must meet `shaderGroupBaseAlignment`; the caller states the intent and the implementation maps it.
+| Parameter | Description |
+| --- | --- |
+| `logicOp` | The graph's logic operation value to convert. |
+
+**Returns** — The `VkLogicOp` it maps to.
+
+**Throws**
+
+- `std::invalid_argument` — when `logicOp` is not one of its enumerators.
 
 <a id="namespacemuyo11rendergraph1a51102c645b0d2f30c22ba01dd3ac192a"></a>
 ### `const char * Muyo::RenderGraph::NameOf(TraceWaitReason reason)`
@@ -1263,21 +1278,6 @@ Names a queue type for a serialised trace.
 | `type` | Queue type to name. |
 
 **Returns** — The name used in serialised traces, e.g. `compute`.
-
-<a id="namespacemuyo11rendergraph1a440a76156438b6a5aa6474abaadcde77"></a>
-### `constexpr VkLogicOp Muyo::RenderGraph::ToVkLogicOp(LogicOp logicOp)`
-
-Maps [LogicOp](#namespacemuyo11rendergraph1afb6ba8c570521166ac3f18d0f218de3e) to the Vulkan enum.
-
-| Parameter | Description |
-| --- | --- |
-| `logicOp` | The graph's logic operation value to convert. |
-
-**Returns** — The `VkLogicOp` it maps to.
-
-**Throws**
-
-- `std::invalid_argument` — when `logicOp` is not one of its enumerators.
 
 <a id="namespacemuyo11rendergraph1a92b0830e8b579fb48a58e98e6eb044f2"></a>
 ### `std::string Muyo::RenderGraph::NameOfPipelineStages(VkPipelineStageFlags2 stages)`
@@ -2709,6 +2709,8 @@ One node's aggregated GPU time across a set of traces.
 
 A node's duration in one trace is its own [TraceNode::gpu](#structmuyo11rendergraph11tracenode1a48670a53a6e4854397020298a6d3b1f4) interval, not the duration of the segment that covers it - a multi-node segment would otherwise charge its whole duration to every node it covers. The percentile uses the nearest-rank rule: sort the durations ascending and take index `ceil(k * n / 100) - 1`, clamped to the list - no interpolation, so p50 of one sample is that sample, p50 of two samples is the first and p95 of two samples is the second.
 
+Per-node intervals are single-node query pairs, not queue totals: under TOP_OF_PIPE/BOTTOM_OF_PIPE staging a node's interval can overlap another node's on the same queue. Per-node samples must therefore not be summed across nodes or fed to the critical path - the critical path uses segment intervals, the queue's own begin/end around the segment's nodes.
+
 | Member | Description |
 | --- | --- |
 | <a id="structmuyo11rendergraph11tracenodesummary1a47d860bd465c373e178d4b07f95a19bf"></a> `std::size_t node` | Node index the samples were matched by. |
@@ -2723,6 +2725,8 @@ A node's duration in one trace is its own [TraceNode::gpu](#structmuyo11rendergr
 What a set of traces says about node GPU time and execution span.
 
 Traces are matched by node index: a trace whose node names disagree with the first trace's, or whose node count differs, is a topology mismatch and is flagged rather than silently merged. The total is the per-trace execution span - the earliest valid begin to the latest valid end of one trace's segments - reduced to p50/p95 over traces, never a sum across lanes or traces: lanes on different clock domains are not comparable, so any trace without [TraceTimestamps::bSharedDomain](#structmuyo11rendergraph11tracetimestamps1a3c0085084d5142b7b779800114c576e9), or with no valid segment, marks the totals unavailable instead of mixing clocks.
+
+Per-node samples are single-node intervals, not queue totals: overlapping TOP_OF_PIPE/BOTTOM_OF_PIPE intervals on one queue make a sum across nodes meaningless.
 
 | Member | Description |
 | --- | --- |
@@ -2754,6 +2758,8 @@ A delta is reported only when both summaries measured the node; a node measured 
 
 The change between two summaries, per node and in total.
 
+Both sides' own topology flags must hold, and the two node sets must agree on node count and on every index's name: each side's flag compares that side's traces with each other, so two sides that are each internally consistent but describe different graphs would otherwise diff as matching.
+
 | Member | Description |
 | --- | --- |
 | <a id="structmuyo11rendergraph11tracediff1a316eec6ee7188d031a7a0be09373550d"></a> `std::vector<TraceNodeDelta> nodes` | Per-node deltas over the union of both node sets, in node-index order. |
@@ -2780,6 +2786,8 @@ A lane with no valid segment is not reported at all: a zero would read as "measu
 A gap between two adjacent measured segments of one lane, and what blocks it.
 
 The blocking producer is the next segment's `dependsOn` producer whose measured end falls strictly inside the gap - end after the gap start and at or before its end; a producer ending exactly at the gap start is the previous segment, not a blocker. The latest such end wins. Comparability is per edge, not per trace: a producer in the consumer's own queue family is always comparable, and a cross-family producer only when [TraceTimestamps::bSharedDomain](#structmuyo11rendergraph11tracetimestamps1a3c0085084d5142b7b779800114c576e9) says the clocks agree. A cross-family producer that is not comparable is skipped and flagged by [bCrossFamilySkipped](#structmuyo11rendergraph11tracebubble1acd0dea88d69835538432ab00accc781e): the gap may be blocked by one of those, which this trace cannot prove.
+
+Only `dependsOn` edges are candidates: a caller wait (`TraceWaitReason::Caller`) gates the first segment without forming an edge, so it never blocks a bubble and is never attributed to one.
 
 | Member | Description |
 | --- | --- |

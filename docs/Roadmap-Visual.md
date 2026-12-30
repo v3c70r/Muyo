@@ -258,7 +258,7 @@ was refreshed at `6d7d86c` on 2026-12-30, and R48 records the Batch 4 landing.
 | R45 | The renderer's CMakeLists repeats #322's shared-output-dir pattern, untracked; #322's shaders/CWD clause is stale for Muyo. | renderer CMakeLists:25-29; measured LNK2038 during #10 verification. | Filed muyo-renderer#22; cross-linked both. |
 | R46 | Muyo README still said "useless renderer"; warning-baseline carried the departed `src/Camera.h`. | README.md; warning-baseline.txt:16. | README rewritten as the library's; baseline emptied with the history recorded. |
 | R47 | 2026-12-30 refresh deviations: counts moved (46 open — P1 14 / L 4 / Backlog 18 / none 10; the "every open issue milestoned" claim retired); **8** open CP items, six of them renderer (#2, #29–#32, #34) against the Muyo-scoping rule; five closed M-batch items (#397/#398/#399/#404/#406) still carry CP marks; five renderer issues off-board (#37, #51–#54); the L milestone description still cites closed #80; Consumers.md carries two gap rows (#383, #72); #405's open remainder is M13c only (Batch 4 carries it pending merge); #197's timing (#415) and analysis halves have landed, Tracy remains open; #412 is the pending doc move; "Eight saved views" in `Roadmap.md` is unverified here. | Board and issue queries at `6d7d86c`, 2026-12-30. | Recorded here; no GitHub writes in this task — board and milestone corrections are left to the owning sessions. |
-| R48 | Batch 4 lands #433/#379/#381/#382/#385/#386, M13c of #405, #197's analysis half and #392, closing eight issues on merge; review filed #434 (M13c alphaToOne/dynamic sample locations/hardware rows) and #435 (depth clear/load bookkeeping and #433 device coverage). Open Muyo issues 47→40 (P1 13, L 4, Backlog 15, none 8); `src/RenderGraph/` 18,089 lines / 36 files; #197 stays open for the Tracy backend, pipeline statistics and the lane bubble overlay; #59 is unchanged; CP is still 8 open items (2 Muyo + 6 renderer) and the five closed M-batch CP marks are unchanged. | `gh issue list`, board query and `wc -l` on `rg-batch4`, 2026-12-30. | Snapshot updated; closed issues will clear/close on merge; #434/#435 are Todo on the board. |
+| R48 | Batch 4 lands #433/#379/#381/#382/#385/#386, M13c of #405, #197's analysis half and #392, closing eight issues on merge; review filed #434 (M13c alphaToOne/dynamic sample locations/hardware rows) and #435 (depth clear/load bookkeeping and #433 device coverage). Open Muyo issues 47→40 (P1 13, L 4, Backlog 15, none 8); `src/RenderGraph/` 18,139 lines / 36 files; #197 stays open for the Tracy backend, pipeline statistics and the lane bubble overlay; #59 is unchanged; CP is still 8 open items (2 Muyo + 6 renderer) and the five closed M-batch CP marks are unchanged. | `gh issue list`, board query and `wc -l` on `rg-batch4`, 2026-12-30. | Snapshot updated; closed issues will clear/close on merge; #434/#435 are Todo on the board. |
 
 ## 7. Refreshing this view
 
@@ -278,7 +278,7 @@ gh api graphql -f query='query($p:ID!,$q:String){ node(id:$p){ ... on ProjectV2 
   -f p=PVT_kwHOACw01s4BmAfF -f q='critical-path:Yes' --jq '.data.node.items.totalCount'
 
 # source measurements at this snapshot
-cat $(find src/RenderGraph -name '*.cpp' -o -name '*.h') | wc -l   # 18,089
+cat $(find src/RenderGraph -name '*.cpp' -o -name '*.h') | wc -l   # 18,139
 grep -rnE 'GetRenderDevice\(\)|GetRenderResourceManager\(\)|GetDescriptorManager\(\)' \
   --include=*.cpp src/RenderGraph/ | wc -l                          # 0 since #272/#318
 
