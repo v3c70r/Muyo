@@ -354,8 +354,9 @@ TEST_CASE("RenderGraph depth clear: a READ_WRITE depth attachment barrier keeps 
     // #433 acceptance on a device: the first node clears the depth attachment, the second reads and
     // writes it, and the barrier that orders the second node after the first must carry both depth
     // access bits, not only the write. The nodes are shaderless, so no pipeline and no descriptor
-    // heap is involved; `ValidatedGraphDevice` opts in to validation (#58), so the barrier is also
-    // checked under the sync-validation layer.
+    // heap is involved; `ValidatedGraphDevice` opts in to core validation (#58) only. The Batch 4
+    // verification additionally ran this case with `VK_LAYER_VALIDATE_SYNC=1` (VVL 1.4.363), which
+    // passed; the fixture itself does not enable synchronization validation.
     ValidatedGraphDevice fixture;
     VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
     RenderGraphBuilder builder(RenderGraphServices{.device = &fixture.device, .resourceAllocator = &graphAllocator});
