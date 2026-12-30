@@ -846,4 +846,305 @@ std::string ToMermaid(const TraceGraph& graph)
     }
     return out;
 }
+
+namespace
+{
+/// Duration of a valid interval, in nanoseconds. An invalid interval has no duration: returning zero would
+/// read as "instantaneous", which is exactly what the validity flag exists to prevent.
+uint64_t IntervalDurationNs(const TraceInterval& interval)
+{
+    return interval.valid ? interval.endNs - interval.beginNs : 0;
+}
+
+/// Percentile of a sorted duration list: the sample at index `floor((n - 1) * k / 100)`, no interpolation.
+uint64_t PercentileNs(const std::vector<uint64_t>& sorted, uint32_t k)
+{
+    if (sorted.empty())
+    {
+        return 0;
+    }
+    return sorted[(sorted.size() - 1) * k / 100];
+}
+}  // namespace
+
+TraceSummary Summarise(std::span<const RenderGraphTrace> traces)
+{
+    TraceSummary summary;
+    std::vector<std::string> names;             ///< Node name per index, from the first trace that names it.
+    std::vector<std::vector<uint64_t>> samples;  ///< Valid per-trace durations per node index.
+    bool bTopologyMatch = true;
+    bool bTotalsValid = true;
+    uint64_t totalNs = 0;
+    bool bFirstTrace = true;
+    std::size_t firstNodeCount = 0;
+
+    for (const RenderGraphTrace& trace : traces)
+    {
+        // Totals add durations across lanes, which is only meaningful when every lane shares one clock domain.
+        if (!trace.scope.timestamps.bSharedDomain)
+        {
+            bTotalsValid = false;
+        }
+        if (bFirstTrace)
+        {
+            firstNodeCount = trace.nodes.size();
+            bFirstTrace = false;
+        }
+        else if (trace.nodes.size() != firstNodeCount)
+        {
+            bTopologyMatch = false;
+        }
+        for (std::size_t i = 0; i < trace.nodes.size(); ++i)
+        {
+            if (i >= names.size())
+            {
+                names.push_back(trace.nodes[i].name);
+                samples.emplace_back();
+            }
+            else if (names[i] != trace.nodes[i].name)
+            {
+                bTopologyMatch = false;
+            }
+        }
+        for (const TraceSegment& segment : trace.segments)
+        {
+            if (!segment.gpu.valid)
+            {
+                continue;
+            }
+            const uint64_t duration = IntervalDurationNs(segment.gpu);
+            totalNs += duration;
+            for (std::size_t node = segment.begin; node < segment.end && node < samples.size(); ++node)
+            {
+                samples[node].push_back(duration);
+            }
+        }
+    }
+
+    summary.bTopologyMatch = bTopologyMatch;
+    summary.bTotalsValid = bTotalsValid;
+    summary.totalNs = totalNs;
+    summary.nodes.reserve(names.size());
+    for (std::size_t i = 0; i < names.size(); ++i)
+    {
+        TraceNodeSummary node;
+        node.node = i;
+        node.name = names[i];
+        std::vector<uint64_t> sorted = samples[i];
+        std::sort(sorted.begin(), sorted.end());
+        node.samples = sorted.size();
+        node.p50Ns = PercentileNs(sorted, 50);
+        node.p95Ns = PercentileNs(sorted, 95);
+        summary.nodes.push_back(std::move(node));
+    }
+    return summary;
+}
+
+TraceDiff Diff(const TraceSummary& before, const TraceSummary& after)
+{
+    TraceDiff diff;
+    diff.bTopologyMatch = before.bTopologyMatch && after.bTopologyMatch;
+    diff.bTotalsValid = before.bTotalsValid && after.bTotalsValid;
+    diff.totalDeltaNs =
+        diff.bTotalsValid ? static_cast<int64_t>(after.totalNs) - static_cast<int64_t>(before.totalNs) : 0;
+    const std::size_t count = std::max(before.nodes.size(), after.nodes.size());
+    diff.nodes.reserve(count);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const TraceNodeSummary* b = i < before.nodes.size() ? &before.nodes[i] : nullptr;
+        const TraceNodeSummary* a = i < after.nodes.size() ? &after.nodes[i] : nullptr;
+        TraceNodeDelta delta;
+        delta.node = i;
+        delta.name = b != nullptr ? b->name : (a != nullptr ? a->name : std::string());
+        const bool bMeasured = b != nullptr && b->samples > 0;
+        const bool aMeasured = a != nullptr && a->samples > 0;
+        if (bMeasured && aMeasured)
+        {
+            delta.p50DeltaNs = static_cast<int64_t>(a->p50Ns) - static_cast<int64_t>(b->p50Ns);
+            delta.p95DeltaNs = static_cast<int64_t>(a->p95Ns) - static_cast<int64_t>(b->p95Ns);
+        }
+        diff.nodes.push_back(std::move(delta));
+    }
+    return diff;
+}
+
+TraceAnalysis Analyse(const RenderGraphTrace& trace)
+{
+    TraceAnalysis analysis;
+    const bool bComparable = trace.scope.timestamps.bSharedDomain;
+
+    // Lanes in first-appearance order; a lane is reported only when it has a measured segment.
+    std::vector<QueueType> lanes;
+    for (const TraceSegment& segment : trace.segments)
+    {
+        if (std::find(lanes.begin(), lanes.end(), segment.queueType) == lanes.end())
+        {
+            lanes.push_back(segment.queueType);
+        }
+    }
+
+    for (const QueueType lane : lanes)
+    {
+        uint64_t busyNs = 0;
+        uint64_t firstBegin = 0;
+        uint64_t lastEnd = 0;
+        bool bAny = false;
+        for (const TraceSegment& segment : trace.segments)
+        {
+            if (segment.queueType != lane || !segment.gpu.valid)
+            {
+                continue;
+            }
+            busyNs += IntervalDurationNs(segment.gpu);
+            if (!bAny)
+            {
+                firstBegin = segment.gpu.beginNs;
+                lastEnd = segment.gpu.endNs;
+                bAny = true;
+            }
+            else
+            {
+                firstBegin = std::min(firstBegin, segment.gpu.beginNs);
+                lastEnd = std::max(lastEnd, segment.gpu.endNs);
+            }
+        }
+        if (bAny)
+        {
+            analysis.lanes.push_back(TraceLaneOccupancy{.lane = lane, .busyNs = busyNs, .spanNs = lastEnd - firstBegin});
+        }
+    }
+
+    // Bubbles: gaps between adjacent measured segments of one lane, sorted by begin. The geometry lives in
+    // the lane's own clock, so it is valid even when the trace's clocks are not comparable; attribution is not.
+    for (const QueueType lane : lanes)
+    {
+        std::vector<const TraceSegment*> measured;
+        for (const TraceSegment& segment : trace.segments)
+        {
+            if (segment.queueType == lane && segment.gpu.valid)
+            {
+                measured.push_back(&segment);
+            }
+        }
+        std::sort(measured.begin(), measured.end(),
+                  [](const TraceSegment* a, const TraceSegment* b) { return a->gpu.beginNs < b->gpu.beginNs; });
+        for (std::size_t i = 0; i + 1 < measured.size(); ++i)
+        {
+            const TraceSegment& prev = *measured[i];
+            const TraceSegment& next = *measured[i + 1];
+            if (prev.gpu.endNs >= next.gpu.beginNs)
+            {
+                continue;  // Overlapping or adjacent: no gap.
+            }
+            TraceBubble bubble;
+            bubble.lane = lane;
+            bubble.beginNs = prev.gpu.endNs;
+            bubble.endNs = next.gpu.beginNs;
+            bubble.durationNs = bubble.endNs - bubble.beginNs;
+            bubble.bAttributable = bComparable;
+            if (bComparable)
+            {
+                // The blocking producer: the next segment's dependsOn producer whose measured end falls
+                // inside the gap; the latest such end wins. None: "no valid blocking edge".
+                uint64_t bestEnd = 0;
+                std::size_t bestSegment = 0;
+                bool bFound = false;
+                for (const TraceEdge& edge : next.dependsOn)
+                {
+                    if (edge.from >= trace.segments.size())
+                    {
+                        continue;
+                    }
+                    const TraceSegment& producer = trace.segments[edge.from];
+                    if (!producer.gpu.valid || producer.gpu.endNs < bubble.beginNs ||
+                        producer.gpu.endNs > bubble.endNs)
+                    {
+                        continue;
+                    }
+                    if (!bFound || producer.gpu.endNs > bestEnd)
+                    {
+                        bFound = true;
+                        bestEnd = producer.gpu.endNs;
+                        bestSegment = edge.from;
+                    }
+                }
+                bubble.bHasBlockingEdge = bFound;
+                bubble.blockingSegment = bestSegment;
+                if (bFound)
+                {
+                    const TraceSegment& producer = trace.segments[bestSegment];
+                    if (producer.begin < trace.nodes.size())
+                    {
+                        bubble.blockingNode = trace.nodes[producer.begin].name;
+                    }
+                }
+            }
+            analysis.bubbles.push_back(std::move(bubble));
+        }
+    }
+
+    // Critical path: the longest path through the segment DAG, weighted by durations. Available only when the
+    // clocks are comparable and every segment is measured; a path through an unmeasured segment, or across
+    // incomparable domains, would be a fabricated number.
+    TraceCriticalPath& path = analysis.criticalPath;
+    const bool bAllMeasured = std::all_of(trace.segments.begin(), trace.segments.end(),
+                                          [](const TraceSegment& segment) { return segment.gpu.valid; });
+    path.bAvailable = bComparable && bAllMeasured;
+    if (!path.bAvailable)
+    {
+        return analysis;
+    }
+
+    // dist[s] = max over incoming edges of dist[p] + duration[s]. Ties resolve to the first maximum in the
+    // segment's recorded edge order, so the result is deterministic.
+    constexpr std::size_t kNoSegment = static_cast<std::size_t>(-1);
+    const std::size_t count = trace.segments.size();
+    std::vector<uint64_t> dist(count, 0);
+    std::vector<std::size_t> pred(count, kNoSegment);
+    for (std::size_t s = 0; s < count; ++s)
+    {
+        uint64_t best = 0;
+        for (const TraceEdge& edge : trace.segments[s].dependsOn)
+        {
+            if (edge.from >= count || edge.from == s)
+            {
+                continue;
+            }
+            if (pred[s] == kNoSegment || dist[edge.from] > best)
+            {
+                best = dist[edge.from];
+                pred[s] = edge.from;
+            }
+        }
+        dist[s] = best + IntervalDurationNs(trace.segments[s].gpu);
+    }
+    std::size_t endSegment = 0;
+    for (std::size_t s = 1; s < count; ++s)
+    {
+        if (dist[s] > dist[endSegment])
+        {
+            endSegment = s;
+        }
+    }
+    std::vector<std::size_t> reversed;
+    for (std::size_t s = endSegment; s != kNoSegment;)
+    {
+        reversed.push_back(s);
+        s = pred[s];
+    }
+    std::reverse(reversed.begin(), reversed.end());
+    for (const std::size_t s : reversed)
+    {
+        TraceCriticalPathSegment entry;
+        entry.segment = s;
+        entry.durationNs = IntervalDurationNs(trace.segments[s].gpu);
+        for (std::size_t node = trace.segments[s].begin; node < trace.segments[s].end; ++node)
+        {
+            entry.nodes.push_back(node);
+        }
+        path.segments.push_back(std::move(entry));
+    }
+    path.totalNs = dist[endSegment];
+    return analysis;
+}
 }  // namespace Muyo::RenderGraph

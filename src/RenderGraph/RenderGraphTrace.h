@@ -1,7 +1,7 @@
 #pragma once
 /// @file
-/// @brief The record of one execution a trace sink receives, and the text forms it is rendered to:
-///        JSON, Mermaid and Graphviz (RenderGraph).
+/// @brief The record of one execution a trace sink receives, the analysis it supports (Summarise, Diff,
+///        Analyse), and the text forms it is rendered to: JSON, Mermaid and Graphviz (RenderGraph).
 
 #include <vulkan/vulkan.h>
 
@@ -219,8 +219,8 @@ struct TraceWait
 /// - **temporal**: the GPU intervals on nodes, segments and whole queues, and the timestamp scope. Every
 ///   interval is `valid == false` in the structural trace; a timing trace delivered after query readback
 ///   fills them;
-/// - **derived**: occupancy, bubbles and critical path are computed by consumers from the two above (#197
-///   follow-ups; not part of the trace).
+/// - **derived**: occupancy, bubbles, critical path and cross-trace statistics are computed by `Analyse`,
+///   `Summarise` and `Diff` from the two above (#197); they are never stored in the trace itself.
 struct RenderGraphTrace
 {
     /// Wire format version of the serialised form. A *format* version, not the library's version: a bump is a
@@ -238,6 +238,114 @@ struct RenderGraphTrace
     std::vector<TraceQueueInterval> queues;  ///< Whole-queue intervals, in first-appearance order.
     std::vector<TraceSignal> signals;    ///< Timeline values signalled, filled at submit.
     std::vector<TraceWait> waits;        ///< Waits, filled at submit.
+};
+
+/// One node's aggregated GPU time across a set of traces.
+///
+/// A node's duration in one trace is the sum of the durations of the segments that cover it, and the
+/// percentile is taken over those per-trace durations. Percentiles use the documented rule: sort the
+/// durations ascending and take the sample at index `floor((n - 1) * k / 100)` - no interpolation, so p50
+/// of one sample is that sample and p50 of two samples is the first.
+struct TraceNodeSummary
+{
+    std::size_t node = 0;    ///< Node index the samples were matched by.
+    std::string name;        ///< Node name from the first trace that names this index.
+    std::size_t samples = 0; ///< Valid per-trace durations collected; zero means nothing was measured.
+    uint64_t p50Ns = 0;      ///< Median duration in nanoseconds; meaningless when `samples` is zero.
+    uint64_t p95Ns = 0;      ///< 95th-percentile duration in nanoseconds; meaningless when `samples` is zero.
+};
+
+/// What a set of traces says about node GPU time and total execution time.
+///
+/// Traces are matched by node index: a trace whose node names disagree with the first trace's, or whose
+/// node count differs, is a topology mismatch and is flagged rather than silently merged. Totals are summed
+/// only when every trace reports `TraceTimestamps::bSharedDomain`: durations from incomparable clock
+/// domains must not be added together, so the total is marked unavailable instead.
+struct TraceSummary
+{
+    std::vector<TraceNodeSummary> nodes;  ///< Per-node summaries, in node-index order.
+    bool bTopologyMatch = true;           ///< True when every trace agrees on node count and names.
+    bool bTotalsValid = false;            ///< True when every trace's clock domains are comparable.
+    uint64_t totalNs = 0;  ///< Sum of valid segment durations across all traces; meaningless when `!bTotalsValid`.
+};
+
+/// One node's change between two summaries.
+///
+/// A delta is reported only when both summaries measured the node; a node measured on only one side gets a
+/// zero delta, which reads as "no change" only when both sides actually measured it.
+struct TraceNodeDelta
+{
+    std::size_t node = 0;      ///< Node index.
+    std::string name;          ///< Node name from whichever side has one.
+    int64_t p50DeltaNs = 0;    ///< after minus before, nanoseconds; zero when either side has no samples.
+    int64_t p95DeltaNs = 0;    ///< after minus before, nanoseconds; zero when either side has no samples.
+};
+
+/// The change between two summaries, per node and in total.
+struct TraceDiff
+{
+    std::vector<TraceNodeDelta> nodes;  ///< Per-node deltas over the union of both node sets, in node-index order.
+    bool bTopologyMatch = true;         ///< True when neither summary reports a topology mismatch.
+    bool bTotalsValid = false;          ///< True when both summaries' totals are valid.
+    int64_t totalDeltaNs = 0;  ///< after minus before total, nanoseconds; meaningless when `!bTotalsValid`.
+};
+
+/// One lane's measured occupancy in a trace.
+///
+/// A lane with no valid segment is not reported at all: a zero would read as "measured, instantaneous",
+/// which is exactly what the validity flag exists to prevent.
+struct TraceLaneOccupancy
+{
+    QueueType lane = QueueType::GRAPHICS;  ///< Lane this occupancy belongs to.
+    uint64_t busyNs = 0;                   ///< Sum of valid segment durations on the lane, nanoseconds.
+    uint64_t spanNs = 0;                   ///< Last valid end minus first valid begin on the lane, nanoseconds.
+};
+
+/// A gap between two adjacent measured segments of one lane, and what blocks it.
+///
+/// The blocking producer is the next segment's `dependsOn` producer whose measured end falls inside the
+/// gap; the latest such end wins. When the trace's clocks are not comparable (`TraceTimestamps::
+/// bSharedDomain` is false) the gap is reported but not attributed: `bAttributable` is false and no
+/// blocking edge is computed.
+struct TraceBubble
+{
+    QueueType lane = QueueType::GRAPHICS;  ///< Lane the gap is on.
+    uint64_t beginNs = 0;                  ///< Gap start: the previous segment's end.
+    uint64_t endNs = 0;                    ///< Gap end: the next segment's begin.
+    uint64_t durationNs = 0;               ///< `endNs - beginNs`, nanoseconds.
+    bool bAttributable = false;            ///< True when the trace's clock domains are comparable.
+    bool bHasBlockingEdge = false;         ///< True when a measured producer's end falls inside the gap.
+    std::size_t blockingSegment = 0;  ///< Segment index of the blocking producer; meaningless when `!bHasBlockingEdge`.
+    std::string blockingNode;  ///< First node name of the blocking producer; meaningless when `!bHasBlockingEdge`.
+};
+
+/// One segment on the critical path.
+struct TraceCriticalPathSegment
+{
+    std::size_t segment = 0;        ///< Segment index on the path.
+    std::vector<std::size_t> nodes;  ///< Node indices the segment covers, in compiled order.
+    uint64_t durationNs = 0;        ///< Valid duration of the segment, nanoseconds.
+};
+
+/// The longest measured path through the execution's segments, or an explicit statement that it is
+/// unavailable.
+///
+/// Available only when the clocks are comparable and every segment is measured: a path through an
+/// unmeasured segment, or across incomparable domains, would be a fabricated number. Ties resolve to the
+/// lowest segment index, so the result is deterministic.
+struct TraceCriticalPath
+{
+    bool bAvailable = false;  ///< True when the path was computed from measured, comparable timings.
+    uint64_t totalNs = 0;     ///< Sum of the path's segment durations; meaningless when `!bAvailable`.
+    std::vector<TraceCriticalPathSegment> segments;  ///< Path in order; empty when `!bAvailable`.
+};
+
+/// What one trace's timings say: lane occupancy, bubbles and the critical path.
+struct TraceAnalysis
+{
+    std::vector<TraceLaneOccupancy> lanes;  ///< Per-lane occupancy, in first-appearance order.
+    std::vector<TraceBubble> bubbles;  ///< Gaps between adjacent measured segments of one lane, in lane order.
+    TraceCriticalPath criticalPath;  ///< Longest measured path; unavailable when incomparable or unmeasured.
 };
 
 /// One resolved use of a node, as the trace needs it.
@@ -376,4 +484,26 @@ std::string ToDot(const TraceGraph& graph);
 /// @param graph Graph to render.
 /// @return A Mermaid document.
 std::string ToMermaid(const TraceGraph& graph);
+
+/// Aggregate node GPU time across a set of traces.
+///
+/// Node durations are summed per trace over the segments that cover each node, then reduced to p50/p95 with
+/// the documented percentile rule. Totals are summed only when every trace's clock domains are comparable.
+/// @param traces Traces to aggregate; an empty set produces empty node summaries and a valid zero total.
+/// @return Per-node summaries, the topology-match flag and the total.
+TraceSummary Summarise(std::span<const RenderGraphTrace> traces);
+
+/// Difference between two summaries, per node and in total.
+/// @param before Summary of the earlier run.
+/// @param after Summary of the later run.
+/// @return Per-node deltas over the union of both node sets, and the signed total delta.
+TraceDiff Diff(const TraceSummary& before, const TraceSummary& after);
+
+/// Derive occupancy, bubbles and the critical path from one trace's timings.
+///
+/// Only measured intervals count; invalid intervals are reported as unavailable rather than as zero. The
+/// critical path needs comparable clocks and a fully measured trace, and is marked unavailable otherwise.
+/// @param trace Execution whose timings to analyse.
+/// @return Lane occupancy, bubbles and the critical path.
+TraceAnalysis Analyse(const RenderGraphTrace& trace);
 }  // namespace Muyo::RenderGraph
