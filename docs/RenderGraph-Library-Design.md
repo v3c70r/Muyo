@@ -137,7 +137,7 @@ one-to-one to `VmaMemoryUsage`, so a consumer can implement `IGraphResourceAlloc
 the host-visibility contract explicitly: only `CpuToGpu` and `CpuOnly` are host-visible for `HOST_WRITE` and
 transient uploads, whatever an allocator maps another value to (VMA's `GPU_TO_CPU` guarantees `HOST_VISIBLE`
 but does not widen that promise). A transient buffer carrying an `Auto*` usage reaches VMA's generic
-allocation and aborts instead of failing as a named declaration error (#381).
+allocation and is rejected at declaration instead (#381).
 
 ### 2. The device is a shared library, not an inverted dependency
 
