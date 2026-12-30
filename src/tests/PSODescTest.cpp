@@ -1171,3 +1171,127 @@ TEST_CASE("PSODesc: CreatePipelineFromPSODesc rejects malformed vertex input and
                                   meshStages),
         Catch::Matchers::ContainsSubstring("VERTEX_INPUT") && Catch::Matchers::ContainsSubstring("07067"));
 }
+
+// M13c (#405): depth bounds and sample locations validate by name before Vulkan and convert into the
+// state the pipeline builder consumes.
+TEST_CASE("PSODesc: depth bounds and sample locations validate and convert", "[PSODesc]")
+{
+    PSODescVulkanState state{};
+    const PSODescFeatureSupport noFeatures{};
+
+    PSODesc bounds{};
+    bounds.depthStencilState.depthBoundsTestEnable = true;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(bounds, "BoundsNode", state, noFeatures), std::runtime_error);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(bounds, "BoundsNode", state, noFeatures),
+                      Catch::Matchers::ContainsSubstring("BoundsNode") &&
+                          Catch::Matchers::ContainsSubstring("depthBoundsTestEnable") &&
+                          Catch::Matchers::ContainsSubstring("00598"));
+
+    const PSODescFeatureSupport depthBoundsOnly{.depthBounds = true};
+    PSODesc outOfRange{};
+    outOfRange.depthStencilState.depthBoundsTestEnable = true;
+    outOfRange.depthStencilState.depthBoundsMinValue = -0.5F;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(outOfRange, "RangeNode", state, depthBoundsOnly), std::invalid_argument);
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(outOfRange, "RangeNode", state, depthBoundsOnly),
+                      Catch::Matchers::ContainsSubstring("02510"));
+
+    PSODesc inverted{};
+    inverted.depthStencilState.depthBoundsTestEnable = true;
+    inverted.depthStencilState.depthBoundsMinValue = 0.75F;
+    inverted.depthStencilState.depthBoundsMaxValue = 0.25F;
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(inverted, "InvertedNode", state, depthBoundsOnly),
+                      Catch::Matchers::ContainsSubstring("10913"));
+
+    PSODesc enabledBounds{};
+    enabledBounds.depthStencilState.depthBoundsTestEnable = true;
+    enabledBounds.depthStencilState.depthBoundsMinValue = 0.25F;
+    enabledBounds.depthStencilState.depthBoundsMaxValue = 0.75F;
+    CHECK_NOTHROW(BuildPSODescVulkanState(enabledBounds, "EnabledBoundsNode", state, depthBoundsOnly));
+    CHECK(state.depthStencil.depthBoundsTestEnable == VK_TRUE);
+    CHECK(state.depthStencil.minDepthBounds == 0.25F);
+    CHECK(state.depthStencil.maxDepthBounds == 0.75F);
+
+    PSODesc locations{};
+    locations.multisampleState.sampleLocations.sampleLocationsEnable = true;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(locations, "LocNode", state, noFeatures), std::runtime_error);
+    CHECK_THROWS_WITH(
+        BuildPSODescVulkanState(locations, "LocNode", state, noFeatures),
+        Catch::Matchers::ContainsSubstring("LocNode") && Catch::Matchers::ContainsSubstring("sampleLocations"));
+
+    const PSODescFeatureSupport supported{.sampleLocations = true,
+                                          .maxSampleLocationGridSize = {.width = 2, .height = 2}};
+    // sampleLocationsPerPixel must name a count the device reports (01526) and equal the sample count
+    // of the pipeline (07612).
+    PSODesc unsupportedCount{};
+    unsupportedCount.multisampleState.sampleCount = 4;
+    unsupportedCount.multisampleState.sampleLocations.sampleLocationsEnable = true;
+    unsupportedCount.multisampleState.sampleLocations.sampleLocationsPerPixel = 4;
+    CHECK_THROWS_WITH(
+        BuildPSODescVulkanState(
+            unsupportedCount, "CountNode", state,
+            PSODescFeatureSupport{.sampleLocations = true, .sampleLocationSampleCounts = VK_SAMPLE_COUNT_1_BIT}),
+        Catch::Matchers::ContainsSubstring("01526"));
+
+    PSODesc mismatchedCount{};
+    mismatchedCount.multisampleState.sampleCount = 4;
+    mismatchedCount.multisampleState.sampleLocations.sampleLocationsEnable = true;
+    mismatchedCount.multisampleState.sampleLocations.sampleLocationsPerPixel = 2;
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(mismatchedCount, "MismatchNode", state, supported),
+                      Catch::Matchers::ContainsSubstring("07612"));
+
+    PSODesc zeroGrid{};
+    zeroGrid.multisampleState.sampleCount = 4;
+    zeroGrid.multisampleState.sampleLocations.sampleLocationsEnable = true;
+    zeroGrid.multisampleState.sampleLocations.sampleLocationsPerPixel = 4;
+    zeroGrid.multisampleState.sampleLocations.sampleLocationGridWidth = 0;
+    CHECK_THROWS_AS(BuildPSODescVulkanState(zeroGrid, "ZeroGridNode", state, supported), std::invalid_argument);
+
+    PSODesc wideGrid{};
+    wideGrid.multisampleState.sampleCount = 4;
+    wideGrid.multisampleState.sampleLocations.sampleLocationsEnable = true;
+    wideGrid.multisampleState.sampleLocations.sampleLocationsPerPixel = 4;
+    wideGrid.multisampleState.sampleLocations.sampleLocationGridWidth = 3;
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(wideGrid, "WideGridNode", state, supported),
+                      Catch::Matchers::ContainsSubstring("07610"));
+
+    PSODesc tallGrid{};
+    tallGrid.multisampleState.sampleCount = 4;
+    tallGrid.multisampleState.sampleLocations.sampleLocationsEnable = true;
+    tallGrid.multisampleState.sampleLocations.sampleLocationsPerPixel = 4;
+    tallGrid.multisampleState.sampleLocations.sampleLocationGridHeight = 3;
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(tallGrid, "TallGridNode", state, supported),
+                      Catch::Matchers::ContainsSubstring("07611"));
+
+    PSODesc shortList{};
+    shortList.multisampleState.sampleCount = 4;
+    shortList.multisampleState.sampleLocations.sampleLocationsEnable = true;
+    shortList.multisampleState.sampleLocations.sampleLocationsPerPixel = 4;
+    shortList.multisampleState.sampleLocations.sampleLocations.assign(3, SampleLocation{0.0F, 0.0F});
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(shortList, "ShortListNode", state, supported),
+                      Catch::Matchers::ContainsSubstring("01527"));
+
+    PSODesc outOfCoordinates{};
+    outOfCoordinates.multisampleState.sampleCount = 4;
+    outOfCoordinates.multisampleState.sampleLocations.sampleLocationsEnable = true;
+    outOfCoordinates.multisampleState.sampleLocations.sampleLocationsPerPixel = 4;
+    outOfCoordinates.multisampleState.sampleLocations.sampleLocations.assign(4, SampleLocation{2.0F, 0.0F});
+    CHECK_THROWS_WITH(BuildPSODescVulkanState(outOfCoordinates, "CoordNode", state, supported),
+                      Catch::Matchers::ContainsSubstring("coordinate range"));
+
+    PSODesc valid{};
+    valid.multisampleState.sampleCount = 4;
+    valid.multisampleState.sampleLocations.sampleLocationsEnable = true;
+    valid.multisampleState.sampleLocations.sampleLocationsPerPixel = 4;
+    valid.multisampleState.sampleLocations.sampleLocationGridWidth = 2;
+    valid.multisampleState.sampleLocations.sampleLocationGridHeight = 2;
+    valid.multisampleState.sampleLocations.sampleLocations.assign(16, SampleLocation{0.25F, -0.25F});
+    PSODescVulkanState validState{};
+    CHECK_NOTHROW(BuildPSODescVulkanState(valid, "ValidLocationsNode", validState, supported));
+    CHECK(validState.sampleLocationsState.sampleLocationsEnable == VK_TRUE);
+    CHECK(validState.sampleLocationsInfo.sampleLocationsPerPixel == VK_SAMPLE_COUNT_4_BIT);
+    CHECK(validState.sampleLocationsInfo.sampleLocationGridSize.width == 2);
+    CHECK(validState.sampleLocationsInfo.sampleLocationGridSize.height == 2);
+    CHECK(validState.sampleLocationsInfo.sampleLocationsCount == 16);
+    CHECK(validState.sampleLocations.size() == 16);
+    CHECK(validState.sampleLocations[0].x == 0.25F);
+}

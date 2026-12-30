@@ -302,6 +302,17 @@ struct DepthStencilState
     bool depthTestEnable = true;                     ///< Enable depth testing.
     bool depthWriteEnable = true;                    ///< Enable depth writes.
     CompareOp depthCompare = CompareOp::LESS_EQUAL;  ///< Depth comparison operation.
+    /// Enable depth bounds testing; requires the Vulkan `depthBounds` feature, which the graph's device
+    /// enables when the physical device reports it (VUID-VkPipelineDepthStencilStateCreateInfo-
+    /// depthBoundsTestEnable-00598). Only meaningful with the depth test on.
+    bool depthBoundsTestEnable = false;
+    /// Lower depth bound; finite, in [0, 1] and no greater than `depthBoundsMaxValue`. This conversion
+    /// enforces [0, 1] unconditionally (VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-02510); the spec
+    /// relaxes the range with `VK_EXT_depth_range_unrestricted`, which M13c does not request.
+    float depthBoundsMinValue = 0.0F;
+    /// Upper depth bound; finite, in [0, 1] (VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-02510) and no
+    /// smaller than `depthBoundsMinValue` (VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-10913).
+    float depthBoundsMaxValue = 1.0F;
 
     bool stencilEnable = false;  ///< Enable stencil testing.
     StencilOpState front;        ///< Front-face stencil state.
@@ -474,6 +485,39 @@ struct BlendState
     bool dynamicBlendConstants = false;
 };
 
+/// One sample's position within a pixel, in the extension's coordinate space.
+///
+/// Mirrors `VkSampleLocationEXT`: two floats. `BuildPSODescVulkanState` requires every entry to be finite
+/// and to lie within `PSODescFeatureSupport::sampleLocationCoordinateRange`.
+struct SampleLocation
+{
+    float x = 0.0F;  ///< Horizontal position; 0.0 is the pixel centre.
+    float y = 0.0F;  ///< Vertical position; 0.0 is the pixel centre.
+};
+
+/// `VK_EXT_sample_locations` pipeline state: where each sample of a pixel sits.
+///
+/// Enabling it chains `VkPipelineSampleLocationsStateCreateInfoEXT` into the pipeline and requires
+/// `PSODescFeatureSupport::sampleLocations`. `sampleLocationsPerPixel` must equal
+/// `MultisampleState::sampleCount`
+/// (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07612`), each grid dimension must evenly divide the
+/// device's per-sample-count maximum (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07610` for width,
+/// `-07611` for height), and `sampleLocations` must hold exactly
+/// `sampleLocationsPerPixel * sampleLocationGridWidth * sampleLocationGridHeight` entries
+/// (`VUID-VkSampleLocationsInfoEXT-sampleLocationsCount-01527`).
+struct SampleLocationsState
+{
+    bool sampleLocationsEnable = false;  ///< Chain the state into the pipeline; requires device support.
+    /// Samples per pixel for the location grid: one of 1, 2, 4, 8, 16, 32 or 64, and its bit must be set in
+    /// `PSODescFeatureSupport::sampleLocationSampleCounts`
+    /// (`VUID-VkSampleLocationsInfoEXT-sampleLocationsPerPixel-01526`).
+    uint8_t sampleLocationsPerPixel = 1;
+    uint32_t sampleLocationGridWidth = 1;   ///< Grid width; at least 1 and at most the device's maximum.
+    uint32_t sampleLocationGridHeight = 1;  ///< Grid height; at least 1 and at most the device's maximum.
+    /// One position per grid cell times samples per pixel, in row-major order; see `SampleLocation`.
+    std::vector<SampleLocation> sampleLocations = {};
+};
+
 /// Multisample state.
 struct MultisampleState
 {
@@ -490,8 +534,16 @@ struct MultisampleState
     /// and records it in the pipeline key. Alpha-to-coverage is core Vulkan 1.0 functionality with no
     /// `VkPhysicalDeviceFeatures` bit (the feature struct carries `alphaToOne`, not `alphaToCoverage`), so
     /// there is nothing to enable, query or reject; the field reaches the pipeline whenever the declaration
-    /// sets it. Sample masks and sample locations are owned by M13 (#405), not here.
+    /// sets it.
     bool alphaToCoverageEnable = false;
+    /// Per-sample coverage mask, one bit per sample in `ceil(sampleCount / 32)` words. Empty (the default)
+    /// passes a null `pSampleMask`, which enables every sample; bits beyond `sampleCount` are ignored by
+    /// Vulkan. A mask holding fewer words than the sample count requires is rejected at
+    /// `BuildPSODescVulkanState`.
+    std::vector<uint32_t> sampleMask = {};
+    /// Per-sample positions from `VK_EXT_sample_locations`; see `SampleLocationsState`. The default state
+    /// chains nothing; enabling it requires the device's sample-locations support.
+    SampleLocationsState sampleLocations{};
 };
 
 /// Maps a sample count to the Vulkan sample-count bit it names.
@@ -845,6 +897,7 @@ struct PSODescFeatureSupport
     bool logicOp = false;            ///< `VkPhysicalDeviceFeatures::logicOp` is enabled.
     bool dualSrcBlend = false;       ///< `VkPhysicalDeviceFeatures::dualSrcBlend` is enabled.
     bool depthBiasClamp = false;     ///< `VkPhysicalDeviceFeatures::depthBiasClamp` is enabled.
+    bool depthBounds = false;        ///< `VkPhysicalDeviceFeatures::depthBounds` is enabled.
     bool meshShader = false;         ///< `VK_EXT_mesh_shader`'s `meshShader` feature is enabled on the device.
     bool taskShader = false;         ///< `VK_EXT_mesh_shader`'s `taskShader` feature is enabled on the device.
     /// `VK_EXT_vertex_input_dynamic_state`'s `vertexInputDynamicState` feature is enabled on the device;
@@ -859,6 +912,28 @@ struct PSODescFeatureSupport
     uint32_t maxVertexInputBindingStride = 2048;
     /// `VkPhysicalDeviceLimits::maxVertexInputAttributeOffset`; defaults to the Vulkan minimum (2047).
     uint32_t maxVertexInputAttributeOffset = 2047;
+    /// The VK_EXT_sample_locations extension is enabled on the device, not merely supported: a declaration
+    /// that enables `MultisampleState::sampleLocations` requires the enablement, since the pipeline cannot
+    /// chain `VkPipelineSampleLocationsStateCreateInfoEXT` without it.
+    bool sampleLocations = false;
+    /// `VkPhysicalDeviceSampleLocationsPropertiesEXT::sampleLocationCoordinateRange` lower bound; defaults to
+    /// the Vulkan minimum (-1, -1).
+    VkSampleLocationEXT sampleLocationCoordinateRangeMin = {.x = -1.0F, .y = -1.0F};
+    /// `VkPhysicalDeviceSampleLocationsPropertiesEXT::sampleLocationCoordinateRange` upper bound; defaults to
+    /// the Vulkan maximum (1, 1).
+    VkSampleLocationEXT sampleLocationCoordinateRangeMax = {.x = 1.0F, .y = 1.0F};
+    /// The `maxSampleLocationGridSize` of `VkMultisamplePropertiesEXT` for the sample count being
+    /// converted, as `vkGetPhysicalDeviceMultisamplePropertiesEXT` reports it; defaults to 16 x 16. The
+    /// graph fills it from the device for the node's `sampleCount`; each grid dimension must evenly
+    /// divide it (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07610`/`-07611`).
+    VkExtent2D maxSampleLocationGridSize = {.width = 16, .height = 16};
+    /// `VkPhysicalDeviceSampleLocationsPropertiesEXT::sampleLocationSubPixelBits`; defaults to 4.
+    uint32_t sampleLocationSubPixelBits = 4;
+    /// `VkPhysicalDeviceSampleLocationsPropertiesEXT::sampleLocationSampleCounts`; defaults to every sample
+    /// count bit (0x7F).
+    uint32_t sampleLocationSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT |
+                                          VK_SAMPLE_COUNT_8_BIT | VK_SAMPLE_COUNT_16_BIT | VK_SAMPLE_COUNT_32_BIT |
+                                          VK_SAMPLE_COUNT_64_BIT;
 };
 
 /// A Vulkan pipeline-state snapshot whose create infos point into its own storage.
@@ -899,15 +974,31 @@ struct PSODescVulkanState
     std::vector<VkDynamicState> dynamicStates;
     std::array<VkPipelineColorBlendAttachmentState, MAX_COLOR_ATTACHMENTS>
         colorBlendAttachments{};  ///< Storage `colorBlending.pAttachments` points into.
+    /// Storage `multisample.pSampleMask` points into; empty when no mask is declared, and
+    /// `multisample.pSampleMask` is then null (every sample enabled). Owned by this non-copyable state:
+    /// the vector buffer moves with the object, so a copy would leave `pSampleMask` naming the source's
+    /// buffer - one more reason the copy and move operations are deleted above.
+    std::vector<uint32_t> sampleMask;
+    /// Storage `sampleLocationsInfo.pSampleLocations` points into; empty when sample locations are not
+    /// enabled. Owned by this non-copyable state, like `sampleMask`.
+    std::vector<VkSampleLocationEXT> sampleLocations;
+    /// `VK_EXT_sample_locations` location info; zero-filled (`sType == 0`) when not enabled.
+    VkSampleLocationsInfoEXT sampleLocationsInfo{};
+    /// Pipeline sample-locations state chained into the pipeline's `pNext`; zero-filled (`sType == 0`) when
+    /// not enabled. `CreatePipelineFromPSODesc` passes it to the builder.
+    VkPipelineSampleLocationsStateCreateInfoEXT sampleLocationsState{};
 };
 
 /// Fill `state` with the Vulkan pipeline state that `psoDesc` describes, without creating a pipeline.
 ///
 /// The conversion validates the descriptor's caller-supplied values and its optional feature
 /// prerequisites before any Vulkan call: the blend attachment count is bounded, declarations needing
-/// `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend`,
-/// `depthBiasClamp` or `vertexInputDynamicState` are checked against `featureSupport`, and the sample count,
-/// `minSampleShading`, stencil operations and enum fields are validated. A declaration whose used attachment
+/// `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `depthBounds`, `independentBlend`, `logicOp`,
+/// `dualSrcBlend`, `depthBiasClamp`, `vertexInputDynamicState` or `VK_EXT_sample_locations` support are
+/// checked against `featureSupport`; the sample count,
+/// `minSampleShading`, stencil operations and enum fields are validated. Enabled sample locations are
+/// checked against the extension's rules (per-pixel count bit and rasterization-sample equality, per-count
+/// grid divisibility, entry count and coordinate range). A declaration whose used attachment
 /// entries differ must set `independentBlendEnable`; when it is false the entries must be identical
 /// (`VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605`). `alphaToCoverageEnable` is core Vulkan
 /// state with no feature bit, so it is converted unconditionally. The graph calls this with the node's name,
@@ -983,6 +1074,107 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
         throw std::runtime_error(subject +
                                  " sets PSODesc::multisampleState.sampleShadingEnable = true, which requires "
                                  "the Vulkan sampleRateShading feature; this device did not enable it.");
+    }
+    if (psoDesc.depthStencilState.depthBoundsTestEnable)
+    {
+        if (!featureSupport.depthBounds)
+        {
+            throw std::runtime_error(subject +
+                                     " sets PSODesc::depthStencilState.depthBoundsTestEnable = true, which "
+                                     "requires the Vulkan depthBounds feature; this device did not enable it "
+                                     "(VUID-VkPipelineDepthStencilStateCreateInfo-depthBoundsTestEnable-00598).");
+        }
+        const float boundsMin = psoDesc.depthStencilState.depthBoundsMinValue;
+        const float boundsMax = psoDesc.depthStencilState.depthBoundsMaxValue;
+        if (!std::isfinite(boundsMin) || !std::isfinite(boundsMax) || boundsMin < 0.0F || boundsMin > 1.0F ||
+            boundsMax < 0.0F || boundsMax > 1.0F)
+        {
+            throw std::invalid_argument("DepthStencilState::depthBounds values [" + std::to_string(boundsMin) + ", " +
+                                        std::to_string(boundsMax) +
+                                        "] must be finite and in [0, 1] (VUID-VkGraphicsPipelineCreateInfo-"
+                                        "pDynamicStates-02510).");
+        }
+        if (boundsMin > boundsMax)
+        {
+            throw std::invalid_argument("DepthStencilState::depthBoundsMinValue " + std::to_string(boundsMin) +
+                                        " must not exceed depthBoundsMaxValue " + std::to_string(boundsMax) +
+                                        " (VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-10913).");
+        }
+    }
+    if (psoDesc.multisampleState.sampleLocations.sampleLocationsEnable)
+    {
+        if (!featureSupport.sampleLocations)
+        {
+            throw std::runtime_error(subject +
+                                     " enables PSODesc::multisampleState.sampleLocations, which requires the "
+                                     "VK_EXT_sample_locations extension; this device did not report its "
+                                     "sample-locations properties.");
+        }
+        const SampleLocationsState& locations = psoDesc.multisampleState.sampleLocations;
+        const VkSampleCountFlagBits perPixel = ToVkSampleCount(locations.sampleLocationsPerPixel);
+        if ((featureSupport.sampleLocationSampleCounts & perPixel) == 0)
+        {
+            throw std::runtime_error(subject + " sets SampleLocationsState::sampleLocationsPerPixel to " +
+                                     std::to_string(locations.sampleLocationsPerPixel) +
+                                     ", whose sample-count bit is not in the device's sampleLocationSampleCounts "
+                                     "(VUID-VkSampleLocationsInfoEXT-sampleLocationsPerPixel-01526).");
+        }
+        if (perPixel != ToVkSampleCount(psoDesc.multisampleState.sampleCount))
+        {
+            throw std::invalid_argument(
+                "SampleLocationsState::sampleLocationsPerPixel (" + std::to_string(locations.sampleLocationsPerPixel) +
+                ") must equal MultisampleState::sampleCount (" + std::to_string(psoDesc.multisampleState.sampleCount) +
+                ") (VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07612).");
+        }
+        if (locations.sampleLocationGridWidth == 0 || locations.sampleLocationGridHeight == 0)
+        {
+            throw std::invalid_argument("SampleLocationsState grid dimensions must be at least 1x1, got " +
+                                        std::to_string(locations.sampleLocationGridWidth) + "x" +
+                                        std::to_string(locations.sampleLocationGridHeight) + ".");
+        }
+        if (locations.sampleLocationGridWidth > featureSupport.maxSampleLocationGridSize.width ||
+            featureSupport.maxSampleLocationGridSize.width % locations.sampleLocationGridWidth != 0)
+        {
+            throw std::runtime_error(subject + " sets SampleLocationsState::sampleLocationGridWidth = " +
+                                     std::to_string(locations.sampleLocationGridWidth) +
+                                     ", which must evenly divide the device's per-sample-count "
+                                     "maxSampleLocationGridSize.width of " +
+                                     std::to_string(featureSupport.maxSampleLocationGridSize.width) +
+                                     " (VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07610).");
+        }
+        if (locations.sampleLocationGridHeight > featureSupport.maxSampleLocationGridSize.height ||
+            featureSupport.maxSampleLocationGridSize.height % locations.sampleLocationGridHeight != 0)
+        {
+            throw std::runtime_error(subject + " sets SampleLocationsState::sampleLocationGridHeight = " +
+                                     std::to_string(locations.sampleLocationGridHeight) +
+                                     ", which must evenly divide the device's per-sample-count "
+                                     "maxSampleLocationGridSize.height of " +
+                                     std::to_string(featureSupport.maxSampleLocationGridSize.height) +
+                                     " (VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07611).");
+        }
+        const uint64_t requiredCount = static_cast<uint64_t>(locations.sampleLocationsPerPixel) *
+                                       locations.sampleLocationGridWidth * locations.sampleLocationGridHeight;
+        if (locations.sampleLocations.size() != requiredCount)
+        {
+            throw std::invalid_argument(
+                "SampleLocationsState::sampleLocations holds " + std::to_string(locations.sampleLocations.size()) +
+                " entries; "
+                "sampleLocationsPerPixel x gridWidth x gridHeight requires " +
+                std::to_string(requiredCount) + " (VUID-VkSampleLocationsInfoEXT-sampleLocationsCount-01527).");
+        }
+        for (const SampleLocation& location : locations.sampleLocations)
+        {
+            if (!std::isfinite(location.x) || !std::isfinite(location.y) ||
+                location.x < featureSupport.sampleLocationCoordinateRangeMin.x ||
+                location.x > featureSupport.sampleLocationCoordinateRangeMax.x ||
+                location.y < featureSupport.sampleLocationCoordinateRangeMin.y ||
+                location.y > featureSupport.sampleLocationCoordinateRangeMax.y)
+            {
+                throw std::invalid_argument("SampleLocationsState::sampleLocations entry (" +
+                                            std::to_string(location.x) + ", " + std::to_string(location.y) +
+                                            ") must be finite and inside the device's coordinate range.");
+            }
+        }
     }
     if (psoDesc.rasterState.depthBiasClamp != 0.0F && !featureSupport.depthBiasClamp)
     {
@@ -1365,12 +1557,23 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
             throw std::invalid_argument("MultisampleState::minSampleShading value " + std::to_string(minSampleShading) +
                                         " must be finite and in [0, 1].");
         }
+        state.sampleMask = psoDesc.multisampleState.sampleMask;
         MultisampleStateCIBuilder multisampleBuilder;
         multisampleBuilder.SetRasterizationSamples(ToVkSampleCount(psoDesc.multisampleState.sampleCount))
             .SetSampleShadingEnable(psoDesc.multisampleState.sampleShadingEnable)
             .SetMinSampleShading(psoDesc.multisampleState.minSampleShading)
-            .SetAlphaToCoverageEnable(psoDesc.multisampleState.alphaToCoverageEnable);
+            .SetAlphaToCoverageEnable(psoDesc.multisampleState.alphaToCoverageEnable)
+            .SetSampleMask(state.sampleMask.data());
         state.multisample = multisampleBuilder.Build();
+        const uint32_t requiredMaskWords = (static_cast<uint32_t>(psoDesc.multisampleState.sampleCount) + 31) / 32;
+        if (!state.sampleMask.empty() && state.sampleMask.size() < requiredMaskWords)
+        {
+            throw std::invalid_argument(
+                "MultisampleState::sampleMask holds " + std::to_string(state.sampleMask.size()) +
+                " words, fewer than the " + std::to_string(requiredMaskWords) + " words " +
+                std::to_string(psoDesc.multisampleState.sampleCount) + " samples per pixel require.");
+        }
+        state.multisample.pSampleMask = state.sampleMask.empty() ? nullptr : state.sampleMask.data();
 
         state.colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
         state.colorBlending.logicOpEnable = psoDesc.blendState.logicOpEnable ? VK_TRUE : VK_FALSE;
@@ -1411,10 +1614,33 @@ inline void BuildPSODescVulkanState(const PSODesc& psoDesc, std::string_view nod
         depthStencilBuilder.setDepthTestEnabled(psoDesc.depthStencilState.depthTestEnable)
             .setDepthWriteEnabled(psoDesc.depthStencilState.depthWriteEnable)
             .setDepthCompareOp(ToVkCompareOp(psoDesc.depthStencilState.depthCompare))
+            .setDepthBounds(psoDesc.depthStencilState.depthBoundsTestEnable,
+                            psoDesc.depthStencilState.depthBoundsMinValue,
+                            psoDesc.depthStencilState.depthBoundsMaxValue)
             .setStencilTestEnabled(psoDesc.depthStencilState.stencilEnable)
             .setFrontStencil(toVkStencilOpState(psoDesc.depthStencilState.front))
             .setBackStencil(toVkStencilOpState(psoDesc.depthStencilState.back));
         state.depthStencil = depthStencilBuilder.Build();
+
+        if (psoDesc.multisampleState.sampleLocations.sampleLocationsEnable)
+        {
+            const SampleLocationsState& locations = psoDesc.multisampleState.sampleLocations;
+            for (const SampleLocation& location : locations.sampleLocations)
+            {
+                state.sampleLocations.push_back({.x = location.x, .y = location.y});
+            }
+            state.sampleLocationsInfo = {.sType = VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT,
+                                         .pNext = nullptr,
+                                         .sampleLocationsPerPixel = ToVkSampleCount(locations.sampleLocationsPerPixel),
+                                         .sampleLocationGridSize = {.width = locations.sampleLocationGridWidth,
+                                                                    .height = locations.sampleLocationGridHeight},
+                                         .sampleLocationsCount = static_cast<uint32_t>(state.sampleLocations.size()),
+                                         .pSampleLocations = state.sampleLocations.data()};
+            state.sampleLocationsState = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SAMPLE_LOCATIONS_STATE_CREATE_INFO_EXT,
+                                          .pNext = nullptr,
+                                          .sampleLocationsEnable = VK_TRUE,
+                                          .sampleLocationsInfo = state.sampleLocationsInfo};
+        }
     }
     catch (const std::invalid_argument& error)
     {
@@ -1528,6 +1754,7 @@ inline VkPipeline CreatePipelineFromPSODesc(const PSODesc& psoDesc, VkDevice vkD
         .setColorBlending(state.colorBlending)
         .setDepthStencil(state.depthStencil)
         .setRenderingCreateInfo(renderingInfo)
+        .setSampleLocations(state.sampleLocationsState)
         .Build(vkDevice, pipelineCache);
 }
 

@@ -42,7 +42,7 @@ following while the library and its consumers evolve:
   resolve fields, validates format/sample support and the device's depth/stencil resolve modes at `Build()`,
   and requires a graphics pipeline's sample count to match its attachments. Alpha-to-coverage is exposed
   through `PSODesc::multisampleState.alphaToCoverageEnable`. See *Multisampling and resolves* below; sample
-  masks, sample locations and depth bounds remain M13c (#405).
+  masks, sample locations and depth bounds arrive with M13c (#405).
 - **Complete blend state and dynamic depth bias (M13a, #405).** `PSODesc` carries every core blend factor and
   blend operation, per-attachment state for independent blending (`independentBlendEnable`), blend constants,
   logic-op enable and operation, a float depth-bias constant and `depthBiasClamp`. `RasterState::dynamicDepthBias`
@@ -56,8 +56,18 @@ following while the library and its consumers evolve:
   setting `VIEWPORT`, `SCISSOR`, `DEPTH_BIAS`, `BLEND_CONSTANTS` and `VERTEX_INPUT` at `BeginRendering` and the
   node callback owning the rest; `DynamicState::VERTEX_INPUT` requires `VK_EXT_vertex_input_dynamic_state`. The
   vertex-input declaration is validated by name, the key covers every vertex-input and dynamic-state field, and
-  the graph checks the `VERTEX_BUFFER` use count and attribute formats against the device. Depth bounds, sample
-  mask and sample locations remain M13c (#405).
+  the graph checks the `VERTEX_BUFFER` use count and attribute formats against the device.
+- **Depth bounds, sample masks and sample locations (M13c, #405).** `PSODesc::depthStencilState` carries
+  `depthBoundsTestEnable`, `depthBoundsMinValue` and `depthBoundsMaxValue`; the graph rejects a declaration
+  that needs the device's `depthBounds` feature or bounds outside finite [0, 1] by name
+  (`VUID-VkPipelineDepthStencilStateCreateInfo-depthBoundsTestEnable-00598`,
+  `VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-02510` and `-10913`).
+  `PSODesc::multisampleState.sampleMask` is part of the pipeline cache key, so declarations differing only
+  in their mask get distinct cache entries. `PSODesc::multisampleState.sampleLocations` declares
+  per-sample locations through `SampleLocationsState` (per-pixel sample count, grid dimensions and one
+  coordinate per location); `Build()` validates the declaration against the device's
+  `VK_EXT_sample_locations` properties and rejects a declaration the device cannot honour by name. See
+  *Pipeline state* and the failure index.
 - **CPU nodes are producers.** They run host-side before any GPU segment is submitted, so they may
   only feed data into the graph; a GPU-to-CPU dependency is rejected. A CPU node creates no pipeline, so it
   must not declare shaders, and neither may a `COPY` node.
@@ -824,8 +834,10 @@ to no optional features; `CreatePipelineFromPSODesc` and the graph call it, so a
 cannot silently stop reaching the pipeline. The graph fills the support set from the device's
 `IsDepthClampEnabled()`, `IsFillModeNonSolidEnabled()`, `IsSampleRateShadingEnabled()`,
 `IsIndependentBlendEnabled()`, `IsLogicOpEnabled()`, `IsDualSrcBlendEnabled()`,
-`IsDepthBiasClampEnabled()`, `IsMeshShaderEnabled()`, `IsTaskShaderEnabled()` and
-`IsVertexInputDynamicStateEnabled()` queries, together with the physical device's vertex-input limits
+`IsDepthBiasClampEnabled()`, `IsMeshShaderEnabled()`, `IsTaskShaderEnabled()`,
+`IsVertexInputDynamicStateEnabled()`, `IsDepthBoundsEnabled()` and `IsSampleLocationsEnabled()` queries,
+together with the sample-location properties (`GetSampleLocationProperties()` and the per-sample-count
+`GetMaxSampleLocationGridSize()`) and the physical device's vertex-input limits
 (`maxVertexInputBindings`, `maxVertexInputAttributes`, `maxVertexInputBindingStride` and
 `maxVertexInputAttributeOffset`). Alpha-to-coverage needs no feature query:
 Vulkan 1.0 has no `alphaToCoverage` member in `VkPhysicalDeviceFeatures` (it carries `alphaToOne`;
@@ -985,6 +997,25 @@ These input rules follow from values Vulkan does not accept as-is:
   rendered attachment; `Build()` rejects a mismatch by name (see *Multisampling and resolves*).
 - `multisampleState.alphaToCoverageEnable` is applied as given and recorded in the pipeline key. It has no
   optional device feature to check; alpha-to-coverage is core Vulkan functionality.
+- `depthStencilState.depthBoundsTestEnable` requires the device's `depthBounds` feature and is rejected by
+  name when the device did not enable it (`VUID-VkPipelineDepthStencilStateCreateInfo-
+  depthBoundsTestEnable-00598`); both bounds must be finite and in [0, 1]
+  (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-02510`) and `depthBoundsMinValue` must not exceed
+  `depthBoundsMaxValue` (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-10913`). The spec relaxes the
+  [0, 1] range with `VK_EXT_depth_range_unrestricted`, which M13c does not request.
+- `multisampleState.sampleMask` is applied as given and recorded in the pipeline cache key, so two
+  declarations that differ only in their mask get distinct cache entries.
+- `multisampleState.sampleLocations` requires `VK_EXT_sample_locations` to be enabled on the device;
+  the declaration (`SampleLocationsState`: `sampleLocationsEnable`, `sampleLocationsPerPixel`,
+  `sampleLocationGridWidth`/`Height` and `sampleLocations`) is validated against the device's properties:
+  the per-pixel sample-count bit must be in `sampleLocationSampleCounts`
+  (`VUID-VkSampleLocationsInfoEXT-sampleLocationsPerPixel-01526`), `sampleLocationsPerPixel` must equal
+  `multisampleState.sampleCount` (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07612`), each grid
+  dimension must evenly divide the device's per-sample-count maximum grid
+  (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07610`/`-07611`), `sampleLocations` must hold exactly
+  `sampleLocationsPerPixel * gridWidth * gridHeight` entries
+  (`VUID-VkSampleLocationsInfoEXT-sampleLocationsCount-01527`) and every coordinate must lie in the
+  device's `sampleLocationCoordinateRange`.
 - `blendState.attachmentCount` must equal the number of colour (and present) attachments a graphics
   node **with shaders** declares, and must not exceed `MAX_COLOR_ATTACHMENTS` (8). `Build()` names the
   node, the value and the limit when the count is too high, and names both counts when it does not
@@ -1041,13 +1072,16 @@ These input rules follow from values Vulkan does not accept as-is:
   effective list. See *Dynamic-state ownership*.
 - `rasterState.depthClamp`, `rasterState.fillMode = FillMode::WIREFRAME`,
   `multisampleState.sampleShadingEnable`, `blendState.independentBlendEnable`,
-  `blendState.logicOpEnable`, a `SRC1_*` blend factor, a non-zero `rasterState.depthBiasClamp` and the
-  `VERTEX_INPUT` dynamic state require the optional device features `depthClamp`, `fillModeNonSolid`,
-  `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend`, `depthBiasClamp` and
-  `vertexInputDynamicState` respectively. `VkRenderDevice::CreateDevice` enables each that the physical device
-  reports (the extension-gated `vertexInputDynamicState` only when `VK_EXT_vertex_input_dynamic_state` is
-  requested) and exposes it through its `Is*Enabled()` queries; on a device that did not enable one, `Build()`
-  rejects a graphics node with shaders that declares it, naming the node, field and missing feature.
+  `blendState.logicOpEnable`, a `SRC1_*` blend factor, a non-zero `rasterState.depthBiasClamp`,
+  `depthStencilState.depthBoundsTestEnable` and the `VERTEX_INPUT` dynamic state require the optional
+  device features `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`, `logicOp`,
+  `dualSrcBlend`, `depthBiasClamp`, `depthBounds` and `vertexInputDynamicState` respectively.
+  `VkRenderDevice::CreateDevice` enables each that the physical device reports (the extension-gated
+  `vertexInputDynamicState` only when `VK_EXT_vertex_input_dynamic_state` is requested) and exposes it
+  through its `Is*Enabled()` queries; `multisampleState.sampleLocations` is the extension-gated case of
+  `VK_EXT_sample_locations` (no feature bit; the request itself is the enablement). On a device that did
+  not enable one, `Build()` rejects a graphics node with shaders that declares it, naming the node, field
+  and missing feature.
 - A mesh stage layout requires `VK_EXT_mesh_shader`'s `meshShader`, and a task stage also requires
   `taskShader`. Requesting the extension enables `meshShader` with `taskShader` off by default. On a
   device that did not enable the required feature, `Build()` (through `CreatePipelineFromPSODesc` and the
@@ -1244,7 +1278,8 @@ imported attachment is checked again at `Execute()` against the sample count `Bu
 
 `PSODesc::multisampleState.alphaToCoverageEnable` applies alpha-to-coverage to the graphics pipeline and is
 part of its cache key; as noted under *Pipeline state*, it has no optional Vulkan feature bit. Sample masks,
-sample locations and depth bounds stay with M13c (#405).
+sample locations and depth bounds arrive with M13c (#405): the mask is keyed, and the other two are
+validated against the device's features and properties at `Build()` (see *Pipeline state*).
 
 Because the resolve target is an ordinary `resourceUses` entry, a node on another queue family that reads it
 after the resolve gets the same release/acquire handover and ownership transfer as any other image; the
@@ -2249,9 +2284,17 @@ every declared/attachment/resolve format/sample-count pair.
 | `` Node 'N' sets PSODesc::blendState.logicOpEnable = true, which requires the Vulkan logicOp feature `` | device feature | Use a device that supports `logicOp`, or disable logic operations and use blending. |
 | `` Node 'N' sets PSODesc::blendState.attachments[I] to a SRC1_* blend factor, which requires the Vulkan dualSrcBlend feature `` | device feature | Use a device that supports `dualSrcBlend`, or use a non-dual-source blend factor. |
 | `` Node 'N' sets PSODesc::rasterState.depthBiasClamp = X, which requires the Vulkan depthBiasClamp feature `` | device feature | Use a device that supports `depthBiasClamp`, or set `depthBiasClamp` to 0. |
+| `` Node 'N' sets PSODesc::depthStencilState.depthBoundsTestEnable = true, which requires the Vulkan depthBounds feature; this device did not enable it `` | device feature | Use a device that supports `depthBounds`, or leave `depthBoundsTestEnable` false (`VUID-VkPipelineDepthStencilStateCreateInfo-depthBoundsTestEnable-00598`). |
+| `DepthStencilState::depthBounds values [min, max] must be finite and in [0, 1]` | depth bounds | Set both bounds to finite values in [0, 1] (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-02510`). |
+| `DepthStencilState::depthBoundsMinValue X must not exceed depthBoundsMaxValue Y` | depth bounds | Keep `depthBoundsMinValue` at or below `depthBoundsMaxValue` (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-10913`). |
 | `` PSODesc uses a mesh shader stage ... `` / `` PSODesc uses a task shader stage ... `` | device feature | When calling `BuildPSODescVulkanState` or `CreatePipelineFromPSODesc` directly, set `PSODescFeatureSupport::meshShader` (and `::taskShader` for a task stage) to the device's enabled state. |
 | `MultisampleState::sampleCount value K is not a supported Vulkan sample count` | multisample | Use 1, 2, 4, 8, 16, 32 or 64. |
 | `MultisampleState::minSampleShading value ... must be finite and in [0, 1]` | multisample | Set `minSampleShading` to a finite value in [0, 1]. |
+| `` Node 'N' enables PSODesc::multisampleState.sampleLocations, which requires the VK_EXT_sample_locations extension; this device did not report its sample-locations properties. `` | device feature | Request `VK_EXT_sample_locations` at `CreateDevice`, or leave `sampleLocations.sampleLocationsEnable` false. |
+| `` Node 'N' sets SampleLocationsState::sampleLocationsPerPixel to K, whose sample-count bit is not in the device's sampleLocationSampleCounts `` | sample locations | Use a sample count the device supports sample locations for (`VUID-VkSampleLocationsInfoEXT-sampleLocationsPerPixel-01526`). |
+| `SampleLocationsState::sampleLocationsPerPixel (K) must equal MultisampleState::sampleCount (N)` | sample locations | Set `sampleLocationsPerPixel` to the pipeline's sample count (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07612`). |
+| `` Node 'N' sets SampleLocationsState::sampleLocationGridWidth = W, which must evenly divide the device's per-sample-count maxSampleLocationGridSize.width `` / `` ...sampleLocationGridHeight = H... `` | sample locations | Pick grid dimensions that evenly divide the device's per-sample-count maximum grid (`VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-07610` / `-07611`). |
+| `SampleLocationsState::sampleLocations holds K entries; sampleLocationsPerPixel x gridWidth x gridHeight requires N` | sample locations | Provide exactly `sampleLocationsPerPixel * sampleLocationGridWidth * sampleLocationGridHeight` coordinates (`VUID-VkSampleLocationsInfoEXT-sampleLocationsCount-01527`). |
 | `StencilOpState operation value K is not one of the VkStencilOp enumerators` | stencil | Use a `VkStencilOp` value (0 through 7). |
 | `Render graph contains a cycle` | dependency | Remove the edge that closes the cycle. |
 

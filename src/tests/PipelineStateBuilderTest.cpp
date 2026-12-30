@@ -214,4 +214,13 @@ TEST_CASE("PipelineStateBuilder: the blend and raster builders set logic op, ble
     CHECK(defaultBlend.logicOp == VK_LOGIC_OP_COPY);
     CHECK(defaultBlend.blendConstants[0] == 0.0F);
     CHECK(RasterizationStateCIBuilder{}.Build().depthBiasClamp == 0.0F);
+
+    // M13c (#405): the depth-stencil builder carries the depth-bounds state the graph PSODesc converts.
+    const VkPipelineDepthStencilStateCreateInfo defaultDepthStencil = DepthStencilCIBuilder{}.Build();
+    CHECK(defaultDepthStencil.depthBoundsTestEnable == VK_FALSE);
+    const VkPipelineDepthStencilStateCreateInfo depthBounds =
+        DepthStencilCIBuilder{}.setDepthBounds(true, 0.25F, 0.75F).Build();
+    CHECK(depthBounds.depthBoundsTestEnable == VK_TRUE);
+    CHECK(depthBounds.minDepthBounds == 0.25F);
+    CHECK(depthBounds.maxDepthBounds == 0.75F);
 }

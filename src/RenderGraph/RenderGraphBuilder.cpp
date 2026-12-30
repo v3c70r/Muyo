@@ -1581,6 +1581,9 @@ std::string MakePipelineKey(QueueType queueType, const std::vector<std::uint64_t
     AppendPipelineKey(key, static_cast<uint8_t>(pso.depthStencilState.depthTestEnable));
     AppendPipelineKey(key, static_cast<uint8_t>(pso.depthStencilState.depthWriteEnable));
     AppendPipelineKey(key, static_cast<uint32_t>(pso.depthStencilState.depthCompare));
+    AppendPipelineKey(key, static_cast<uint8_t>(pso.depthStencilState.depthBoundsTestEnable));
+    AppendPipelineKey(key, pso.depthStencilState.depthBoundsMinValue);
+    AppendPipelineKey(key, pso.depthStencilState.depthBoundsMaxValue);
     AppendPipelineKey(key, static_cast<uint8_t>(pso.depthStencilState.stencilEnable));
     if (pso.depthStencilState.stencilEnable)
     {
@@ -1613,9 +1616,22 @@ std::string MakePipelineKey(QueueType queueType, const std::vector<std::uint64_t
     AppendPipelineKey(key, static_cast<uint8_t>(pso.blendState.logicOpEnable));
     AppendPipelineKey(key, static_cast<uint32_t>(pso.blendState.logicOp));
     AppendPipelineKey(key, pso.multisampleState.sampleCount);
+    // The sample mask decides which samples of a pixel are covered; two declarations differing only in
+    // the mask must not share a cache entry.
+    AppendPipelineKey(key, static_cast<uint32_t>(pso.multisampleState.sampleMask.size()));
+    for (const uint32_t maskWord : pso.multisampleState.sampleMask) AppendPipelineKey(key, maskWord);
     AppendPipelineKey(key, static_cast<uint8_t>(pso.multisampleState.sampleShadingEnable));
     AppendPipelineKey(key, pso.multisampleState.minSampleShading);
     AppendPipelineKey(key, static_cast<uint8_t>(pso.multisampleState.alphaToCoverageEnable));
+    AppendPipelineKey(key, static_cast<uint8_t>(pso.multisampleState.sampleLocations.sampleLocationsEnable));
+    AppendPipelineKey(key, pso.multisampleState.sampleLocations.sampleLocationsPerPixel);
+    AppendPipelineKey(key, pso.multisampleState.sampleLocations.sampleLocationGridWidth);
+    AppendPipelineKey(key, pso.multisampleState.sampleLocations.sampleLocationGridHeight);
+    for (const SampleLocation& location : pso.multisampleState.sampleLocations.sampleLocations)
+    {
+        AppendPipelineKey(key, location.x);
+        AppendPipelineKey(key, location.y);
+    }
 
     AppendPipelineKey(key, static_cast<uint32_t>(colorFormats.size()));
     for (const VkFormat format : colorFormats) AppendPipelineKey(key, static_cast<uint32_t>(format));
@@ -2397,6 +2413,18 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
         // pipeline, so its PSODesc is a no-op and reaches neither check.
         VkPhysicalDeviceProperties deviceProperties{};
         vkGetPhysicalDeviceProperties(m_services.device->GetPhysicalDevice(), &deviceProperties);
+        const VkPhysicalDeviceSampleLocationsPropertiesEXT& deviceSampleLocations =
+            m_services.device->GetSampleLocationProperties();
+        // The per-sample-count grid maximum only feeds the 07610/07611 grid checks, and an invalid sample
+        // count keeps the default so BuildPSODescVulkanState reports it with its own named error first.
+        constexpr std::array<uint8_t, 7> kSampleCountValues{1, 2, 4, 8, 16, 32, 64};
+        VkExtent2D nodeSampleLocationMaxGrid{.width = 16, .height = 16};
+        if (std::find(kSampleCountValues.begin(), kSampleCountValues.end(), rgn.psoDesc.multisampleState.sampleCount) !=
+            kSampleCountValues.end())
+        {
+            nodeSampleLocationMaxGrid = m_services.device->GetMaxSampleLocationGridSize(
+                ToVkSampleCount(rgn.psoDesc.multisampleState.sampleCount));
+        }
         const PSODescFeatureSupport psodFeatureSupport{
             .depthClamp = m_services.device->IsDepthClampEnabled(),
             .fillModeNonSolid = m_services.device->IsFillModeNonSolidEnabled(),
@@ -2405,6 +2433,7 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
             .logicOp = m_services.device->IsLogicOpEnabled(),
             .dualSrcBlend = m_services.device->IsDualSrcBlendEnabled(),
             .depthBiasClamp = m_services.device->IsDepthBiasClampEnabled(),
+            .depthBounds = m_services.device->IsDepthBoundsEnabled(),
             .meshShader = m_services.device->IsMeshShaderEnabled(),
             .taskShader = m_services.device->IsTaskShaderEnabled(),
             .vertexInputDynamicState = m_services.device->IsVertexInputDynamicStateEnabled(),
@@ -2412,6 +2441,16 @@ CompiledRenderGraphNode RenderGraphBuilder::Impl::CompileRenderGraphNode(const R
             .maxVertexInputAttributes = deviceProperties.limits.maxVertexInputAttributes,
             .maxVertexInputBindingStride = deviceProperties.limits.maxVertexInputBindingStride,
             .maxVertexInputAttributeOffset = deviceProperties.limits.maxVertexInputAttributeOffset,
+            .sampleLocations = m_services.device->IsSampleLocationsEnabled(),
+            // The device reports the coordinate range as a flat inclusive [min, max] pair applying to
+            // both axes; the explicit braces keep the y bounds from being brace-elided to zero.
+            .sampleLocationCoordinateRangeMin = {.x = deviceSampleLocations.sampleLocationCoordinateRange[0],
+                                                 .y = deviceSampleLocations.sampleLocationCoordinateRange[0]},
+            .sampleLocationCoordinateRangeMax = {.x = deviceSampleLocations.sampleLocationCoordinateRange[1],
+                                                 .y = deviceSampleLocations.sampleLocationCoordinateRange[1]},
+            .maxSampleLocationGridSize = nodeSampleLocationMaxGrid,
+            .sampleLocationSubPixelBits = deviceSampleLocations.sampleLocationSubPixelBits,
+            .sampleLocationSampleCounts = deviceSampleLocations.sampleLocationSampleCounts,
         };
         if (rgn.queueType == QueueType::GRAPHICS)
         {

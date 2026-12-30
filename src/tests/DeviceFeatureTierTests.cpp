@@ -665,3 +665,51 @@ TEST_CASE("VkMemoryAllocator: ray-tracing pools are conditional on the enabled d
         WARN("this device does not expose VK_KHR_ray_tracing_pipeline; the RT-pool allocation case was not run");
     }
 }
+
+TEST_CASE("VkRenderDevice: depth bounds and sample-location queries mirror the physical device",
+          "[RenderDevice][FeatureTiers]")
+{
+    ValidatedInstance probe;
+    VkPhysicalDeviceFeatures2 features2{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    vkGetPhysicalDeviceFeatures2(probe.device.GetPhysicalDevice(), &features2);
+
+    probe.device.CreateDevice({}, {});
+    LogTestDevice(probe.device);
+    const VkRenderDevice& device = probe.device;
+
+    // depthBounds reports the physical-device feature bit the device creation verified.
+    CHECK(device.IsDepthBoundsEnabled() == (features2.features.depthBounds == VK_TRUE));
+
+    // Nothing was requested, so the extension-gated state is off; the capability queries still answer.
+    CHECK(device.IsSampleLocationsEnabled() == false);
+    if (!device.IsSampleLocationsSupported())
+    {
+        WARN("this device does not expose VK_EXT_sample_locations; the property queries were not compared");
+        return;
+    }
+
+    VkPhysicalDeviceSampleLocationsPropertiesEXT directProperties{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT};
+    VkPhysicalDeviceProperties2 properties2{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+                                            .pNext = &directProperties};
+    vkGetPhysicalDeviceProperties2(probe.device.GetPhysicalDevice(), &properties2);
+    const VkPhysicalDeviceSampleLocationsPropertiesEXT& properties = device.GetSampleLocationProperties();
+    CHECK(properties.sampleLocationSampleCounts == directProperties.sampleLocationSampleCounts);
+    CHECK(properties.sampleLocationSubPixelBits == directProperties.sampleLocationSubPixelBits);
+    CHECK(properties.sampleLocationCoordinateRange[0] == directProperties.sampleLocationCoordinateRange[0]);
+    CHECK(properties.sampleLocationCoordinateRange[1] == directProperties.sampleLocationCoordinateRange[1]);
+
+    const auto pfnMultisampleProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceMultisamplePropertiesEXT>(
+        vkGetInstanceProcAddr(probe.device.GetInstance(), "vkGetPhysicalDeviceMultisamplePropertiesEXT"));
+    REQUIRE(pfnMultisampleProperties != nullptr);
+    for (uint32_t i = 0; i < 7; ++i)
+    {
+        const auto sampleCount = static_cast<VkSampleCountFlagBits>(1u << i);
+        VkMultisamplePropertiesEXT direct{VK_STRUCTURE_TYPE_MULTISAMPLE_PROPERTIES_EXT};
+        pfnMultisampleProperties(probe.device.GetPhysicalDevice(), sampleCount, &direct);
+        const VkExtent2D grid = device.GetMaxSampleLocationGridSize(sampleCount);
+        INFO("sample count bit: " << i);
+        CHECK(grid.width == direct.maxSampleLocationGridSize.width);
+        CHECK(grid.height == direct.maxSampleLocationGridSize.height);
+    }
+}

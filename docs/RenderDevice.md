@@ -170,8 +170,9 @@ On RDNA2, RDNA3 and RDNA4 the measured family 1 is compute+transfer with four qu
 The RDNA2 device lines recorded on the M11 stack head (Debug, 2026-12-20); the main line reports every
 family, the compute selection, the transfer family/queue/mode and `maintenance10`; M4 adds a `feature tiers:`
 line to every `[test device]` record, M7 adds the depth/stencil resolve fields to it and the
-optional-raster/depth-resolve `[device]` line, and M13b adds `vertexInputDynamicState` to the feature tiers
-and to the `[heap test device]` capability line:
+optional-raster/depth-resolve `[device]` line, M13b adds `vertexInputDynamicState` to the feature tiers
+and to the `[heap test device]` capability line, and M13c (#405) adds `depthBounds=` to the `[device]`
+optional-raster line and `; sample locations: on/off` to its tail:
 
 ```text
 [test device] AMD Radeon Graphics (RADV REMBRANDT) (Vulkan 1.4.363, driver=radv Mesa 26.3.1 - kisak-mesa PPA, loader=1.4.363) - validation: layer=enabled, messenger=installed, heap: descriptorHeap=supported (not enabled), shaderStorageBufferArrayNonUniformIndexing=not enabled, optional-raster: depthClamp=on, fillModeNonSolid=on, sampleRateShading=on, independentBlend=on, logicOp=on, dualSrcBlend=on, depthBiasClamp=on, depthResolveModes=0x2f, stencilResolveModes=0x2d, independentResolve=1, independentResolveNone=1, maintenance10=enabled, mesh: meshShader=supported (not enabled), taskShader=supported (not enabled), timestamps: validBits gfx=64 compute=64 transfer=64, period=10 ns, calibrated=supported/not-requested, shared-clock=no, graphics-family=0, families: 0[graphics+compute+transfer+sparse]x1(ts=64); 1[compute+transfer+sparse]x4(ts=64); 2[sparse]x1(ts=0); compute=1 (dedicated compute family, COMPUTE segments run on it); transfer=1/queue1 mode=non-graphics-queue (async transfer queue, COPY runs on it)
@@ -269,9 +270,10 @@ does): it applies the same requests and also rejects a null device pointer.
 **verifies** each before `vkCreateDevice`, so a device that lacks one fails here with its name rather
 than later as a validation error or a crash. Seven optional core rasterization and blend features -
 `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend` and
-`depthBiasClamp` (the last four added with M13a, #405) - are enabled when the physical device reports them;
-`PSODesc` declarations that need one the device did not enable are rejected by the graph at `Build()`
-naming the feature, rather than reaching a pipeline-creation VUID. Alpha-to-coverage is not in this list:
+`depthBiasClamp` (the last four added with M13a, #405) - plus the Vulkan 1.2 `depthBounds` feature (M13c,
+#405) are enabled when the physical device reports them; `PSODesc` declarations that need one the device
+did not enable are rejected by the graph at `Build()` naming the feature, rather than reaching a
+pipeline-creation VUID. Alpha-to-coverage is not in this list:
 Vulkan has no `alphaToCoverage` feature bit (the core feature struct carries `alphaToOne`), so the graph
 applies `PSODesc::multisampleState.alphaToCoverageEnable` without a device request. The core 1.2
 depth/stencil resolve properties are queried whether or not a resolve is declared and exposed through
@@ -284,11 +286,21 @@ requested, so a capability report states the supported-but-not-enabled case. A `
 `DynamicState::VERTEX_INPUT` on a device that did not enable it is rejected at `Build()` naming the state
 and the extension, and the extension is not enabled on the caller's behalf.
 
+`VK_EXT_sample_locations` (M13c, #405) is an optional extension with no feature bit: requesting it is the
+enablement and there is no feature struct to append. Its capabilities are queried whether or not it was
+requested - `GetSampleLocationProperties()` returns the `VkPhysicalDeviceSampleLocationsPropertiesEXT` and
+`GetMaxSampleLocationGridSize()` the per-sample-count maximum grid from
+`vkGetPhysicalDeviceMultisamplePropertiesEXT` - and `IsSampleLocationsSupported()` /
+`IsSampleLocationsEnabled()` report the state. A `PSODesc` that declares sample locations on a device that
+did not enable the extension is rejected at `Build()` naming the extension.
+
 | Category | What is enabled | When |
 | --- | --- | --- |
 | Core 1.0 features | `multiDrawIndirect`, `shaderInt64`, `shaderStorageImageReadWithoutFormat`, `shaderStorageImageWriteWithoutFormat` | always |
 | Core 1.0 optional raster and blend features | `depthClamp`, `fillModeNonSolid`, `sampleRateShading`, `independentBlend`, `logicOp`, `dualSrcBlend`, `depthBiasClamp` | when the physical device reports them; the graph rejects a `PSODesc` that needs an absent one |
 | Core 1.2 depth/stencil resolve | `VkPhysicalDeviceDepthStencilResolveProperties` (`supportedDepthResolveModes`, `supportedStencilResolveModes`, `independentResolve`, `independentResolveNone`) | queried always; no feature bit, the graph validates a resolve pairing's modes against it |
+| Vulkan 1.2 depth bounds | `depthBounds` | when the physical device reports it; `IsDepthBoundsEnabled()` reports the result (M13c, #405) |
+| Sample locations | `VK_EXT_sample_locations` (no feature bit) | when you request the extension; capabilities are always queried; the graph rejects a `PSODesc` that declares sample locations when it was not enabled |
 | Vulkan 1.1 | `multiview`, `shaderDrawParameters`, `storageBuffer16BitAccess`, `uniformAndStorageBuffer16BitAccess` | always |
 | Vulkan 1.2 | `bufferDeviceAddress`, `timelineSemaphore`, `separateDepthStencilLayouts`, `runtimeDescriptorArray`, `shaderSampledImageArrayNonUniformIndexing`, `drawIndirectCount`, `scalarBlockLayout`, `shaderFloat16` | always |
 | Vulkan 1.3 | `synchronization2`, `dynamicRendering`, `maintenance4` | always |
