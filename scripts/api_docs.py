@@ -152,8 +152,8 @@ MODULES = (
         tier=TIER_PUBLIC,
         header_dir=os.path.join(REPO_ROOT, "src", "RenderDevice"),
         # Every device header is part of the installed interface: the graph's public headers include
-        # five of them directly, `RenderGraphBuilder`'s convenience constructor names VkRenderDevice.h,
-        # and the first-party consumers include the rest. There is no internal split yet; when one
+        # five of them directly, the builder's services hold a forward-declared `VkRenderDevice*`, and
+        # the first-party consumers include the rest. There is no internal split yet; when one
         # appears, the header moves to `internal_headers` and stops being installed.
         public_headers=(
             "Debug.h",
