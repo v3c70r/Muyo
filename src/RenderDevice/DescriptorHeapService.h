@@ -173,7 +173,8 @@ public:
     /// @return The slot.
     /// @throws std::runtime_error if the service is not initialized, `createInfo.pNext` carries a
     ///         `VkSamplerYcbcrConversionInfo`, a custom border colour is requested with `bRing` true,
-    ///         without the `VK_EXT_custom_border_color` entry points loaded or without a
+    ///         the device does not enable `VK_EXT_custom_border_color` with `customBorderColors` or
+    ///         reports zero `maxCustomBorderColorSamplers`, a custom border colour carries no
     ///         `VkSamplerCustomBorderColorCreateInfoEXT` in `pNext`, no slot is free, `bRing` is true
     ///         before `BeginExecution`, or the device reports a zero sampler descriptor size.
     /// @note Aborts via `VK_ASSERT` if `vkRegisterCustomBorderColorEXT` or
