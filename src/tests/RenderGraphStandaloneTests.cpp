@@ -831,3 +831,84 @@ TEST_CASE("RenderGraph standalone: an aliased transient waits for the previous s
         CHECK(value == kHostFill);
     }
 }
+
+TEST_CASE("RenderGraph standalone: a CPU node reading a GPU-written transient is rejected", "[RenderGraph][Standalone]")
+{
+    // #379: CPU nodes run host-side before any GPU segment is submitted, so a CPU read of a transient a
+    // GPU node wrote would take whatever the memory happens to hold. The node names sort so the
+    // topological order puts the GPU writer first - that is the order in which the broken read is
+    // visible; in the other order the older check already names the read.
+    StandaloneDevice standalone;
+    VkGraphResourceAllocator graphAllocator(standalone.device, standalone.allocator);
+    RenderGraphBuilder builder(RenderGraphServices{.device = &standalone.device, .resourceAllocator = &graphAllocator});
+
+    builder.AddResource("GpuFillTransient", BufferResourceDesc{.count = 1,
+                                                               .stride = sizeof(uint32_t),
+                                                               .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                                               .memoryProperties = GraphMemoryUsage::GpuOnly,
+                                                               .lifetime = ResourceLifetime::Transient});
+    builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "AComputeFill",
+                                              .queueType = QueueType::COMPUTE,
+                                              .resourceUses = {{.handle = ResourceHandle("GpuFillTransient"),
+                                                                .io = ResourceIOType::WRITE,
+                                                                .usage = ResourceUsage::STORAGE_BUFFER,
+                                                                .kind = ResourceKind::BUFFER}},
+                                              .execute = [](RenderGraphNodeContext&) {}});
+    builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "BHostRead",
+                                              .queueType = QueueType::CPU,
+                                              .resourceUses = {{.handle = ResourceHandle("GpuFillTransient"),
+                                                                .io = ResourceIOType::READ,
+                                                                .usage = ResourceUsage::STORAGE_BUFFER,
+                                                                .kind = ResourceKind::BUFFER}},
+                                              .execute = [](RenderGraphNodeContext&) {}});
+
+    CHECK_THROWS_WITH(builder.Build(), Catch::Matchers::ContainsSubstring("Node 'BHostRead'") &&
+                                           Catch::Matchers::ContainsSubstring("GpuFillTransient") &&
+                                           Catch::Matchers::ContainsSubstring("after a GPU node wrote it"));
+}
+
+TEST_CASE("RenderGraph standalone: an imported use re-pointed to a different kind is rejected at Execute",
+          "[RenderGraph][Standalone]")
+{
+    // #382: ImportResource may re-point a handle between Build and Execute without a rebuild (#83). The
+    // compiled uses still declare the kind AddNode validated, and every Execute-time validator resolves
+    // the handle through that declaration - a use declared as a buffer but re-pointed to an image would
+    // inspect the wrong object or be skipped silently. The kind check runs before any of them.
+    StandaloneDevice standalone;
+    VkGraphResourceAllocator graphAllocator(standalone.device, standalone.allocator);
+    RenderGraphBuilder builder(RenderGraphServices{.device = &standalone.device, .resourceAllocator = &graphAllocator});
+
+    auto pBuffer =
+        graphAllocator.CreateBuffer(sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GraphMemoryUsage::CpuToGpu,
+                                    "KindRepointedBuffer", GraphBufferPool::Default);
+    VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    imageInfo.imageType = VK_IMAGE_TYPE_2D;
+    imageInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    imageInfo.extent = {4, 4, 1};
+    imageInfo.mipLevels = 1;
+    imageInfo.arrayLayers = 1;
+    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    imageInfo.usage = VK_IMAGE_USAGE_STORAGE_BIT;
+    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    auto pImage = graphAllocator.CreateImage(imageInfo, GraphMemoryUsage::GpuOnly, "KindRepointedImage");
+    REQUIRE(pBuffer != nullptr);
+    REQUIRE(pImage != nullptr);
+
+    builder.ImportResource("KindRepointed", pBuffer.get());
+    builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "KindSink",
+                                              .queueType = QueueType::COMPUTE,
+                                              .resourceUses = {{.handle = ResourceHandle("KindRepointed"),
+                                                                .io = ResourceIOType::WRITE,
+                                                                .usage = ResourceUsage::STORAGE_BUFFER,
+                                                                .kind = ResourceKind::BUFFER}},
+                                              .execute = [](RenderGraphNodeContext&) {}});
+    REQUIRE_NOTHROW(builder.Build());
+
+    // Re-point the handle to the image without rebuilding (#83): the compiled use still declares BUFFER.
+    builder.ImportResource("KindRepointed", pImage.get());
+    CHECK_THROWS_WITH(builder.Execute(RenderGraphExecuteInfo{}),
+                      Catch::Matchers::ContainsSubstring("KindRepointed") &&
+                          Catch::Matchers::ContainsSubstring("as a buffer") &&
+                          Catch::Matchers::ContainsSubstring("imported as an image"));
+}

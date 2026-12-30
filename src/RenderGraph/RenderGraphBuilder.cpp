@@ -309,6 +309,37 @@ namespace Muyo::RenderGraph
 {
 namespace
 {
+/// Returns the diagnostic spelling of a graph memory usage.
+/// @param usage The declared memory usage.
+/// @return The spelling used in diagnostics, for example `AutoPreferDevice`.
+const char* GraphMemoryUsageName(GraphMemoryUsage usage)
+{
+    switch (usage)
+    {
+        case GraphMemoryUsage::Unknown:
+            return "Unknown";
+        case GraphMemoryUsage::GpuOnly:
+            return "GpuOnly";
+        case GraphMemoryUsage::CpuOnly:
+            return "CpuOnly";
+        case GraphMemoryUsage::CpuToGpu:
+            return "CpuToGpu";
+        case GraphMemoryUsage::GpuToCpu:
+            return "GpuToCpu";
+        case GraphMemoryUsage::CpuCopy:
+            return "CpuCopy";
+        case GraphMemoryUsage::GpuLazilyAllocated:
+            return "GpuLazilyAllocated";
+        case GraphMemoryUsage::Auto:
+            return "Auto";
+        case GraphMemoryUsage::AutoPreferDevice:
+            return "AutoPreferDevice";
+        case GraphMemoryUsage::AutoPreferHost:
+            return "AutoPreferHost";
+    }
+    return "(invalid GraphMemoryUsage)";
+}
+
 /// Reject a declaration that cannot describe a valid allocation (#127).
 ///
 /// A desc is input from the author: a zero size, an undefined format or a zero usage flag set cannot be
@@ -331,6 +362,18 @@ void ValidateResourceDesc(const std::string& handle, const ResourceDesc& desc)
                 if (d.stride == 0)
                 {
                     throw std::runtime_error("AddResource('" + handle + "') declares a buffer with stride 0.");
+                }
+                if (d.lifetime == ResourceLifetime::Transient &&
+                    (d.memoryProperties == GraphMemoryUsage::Auto ||
+                     d.memoryProperties == GraphMemoryUsage::AutoPreferDevice ||
+                     d.memoryProperties == GraphMemoryUsage::AutoPreferHost))
+                {
+                    throw std::runtime_error(
+                        "AddResource('" + handle + "') declares a transient buffer with memoryProperties " +
+                        GraphMemoryUsageName(d.memoryProperties) +
+                        ". Auto* usage resolves at allocation time from the resource's create info, which a " +
+                        "transient buffer's aliasing block does not carry; declare a concrete usage (e.g. " +
+                        "GpuOnly) or make the resource Persistent.");
                 }
             }
             else
@@ -4544,6 +4587,10 @@ void RenderGraphBuilder::Impl::ValidateTransientLifetimes(const std::vector<std:
 {
     m_transientLiveRanges.clear();
     std::unordered_set<ResourceHandle> written;
+    // The subset of `written` that a GPU node wrote. A CPU node runs host-side before any GPU segment is
+    // submitted (#379), so its read of a GPU-written transient cannot observe that write; `written` alone
+    // cannot tell the two apart.
+    std::unordered_set<ResourceHandle> gpuWritten;
 
     for (size_t nNode = 0; nNode < executionOrder.size(); ++nNode)
     {
@@ -4576,9 +4623,25 @@ void RenderGraphBuilder::Impl::ValidateTransientLifetimes(const std::vector<std:
                     "write within one execution, so this read would take whatever the memory happens to "
                     "hold. Declare it Persistent if it is meant to carry content across executions.");
             }
+            if (!bWrites && node.queueType == QueueType::CPU && gpuWritten.find(use.handle) != gpuWritten.end())
+            {
+                // #379: the writer is a GPU node, so the value only exists after that node's segment is
+                // submitted - which is after every CPU node has run. Name the reader, the resource and the
+                // reason, then point at the two ways out.
+                throw std::runtime_error(
+                    "Node '" + executionOrder[nNode] + "' reads transient resource '" + use.handle +
+                    "' after a GPU node wrote it. CPU nodes run host-side before any GPU segment is "
+                    "submitted, so they cannot observe the GPU write and would read whatever the memory "
+                    "happens to hold. Do the read in a GPU node, or carry the value through a Persistent "
+                    "resource.");
+            }
             if (bWrites)
             {
                 written.insert(use.handle);
+                if (node.queueType != QueueType::CPU)
+                {
+                    gpuWritten.insert(use.handle);
+                }
             }
 
             // The live interval. A read cannot come before the first write in a graph that passed the
@@ -4802,9 +4865,8 @@ RenderGraphBuilder::Impl::TransientSlotStorage RenderGraphBuilder::Impl::CreateT
             resource->Adopt(buffer);
             requirements = m_services.resourceAllocator->QueryBufferRequirements(buffer);
             classKey = ClassOf(input.desc, requirements.memoryTypeBits);
-            // TODO(#381): an Auto* memory usage on a transient buffer reaches AllocateAliasingBlock, where
-            // VMA's generic allocation path cannot resolve it and aborts; reject it at declaration or supply
-            // the resource's create info to the block allocation instead.
+            // #381 is handled at the declaration line: ValidateResourceDesc rejects an Auto* memory usage on a
+            // transient buffer by name, so this generic allocation path never has to resolve one.
             storage.buffers.emplace(input.handle, std::move(resource));
         }
         else
@@ -5987,6 +6049,23 @@ void RenderGraphBuilder::Impl::Execute(const RenderGraphExecuteInfo& info)
     // `VUID-VkRenderingAttachmentInfo-imageView-12486` at `vkCmdBeginRendering` (#404).
     for (const CompiledRenderGraphNode& node : nodes)
     {
+        // An imported handle may have been re-pointed to a different kind since Build without a
+        // rebuild (#83): the compiled uses still declare the kind AddNode validated, and every
+        // validator below resolves the handle through that declaration - a mismatched use would
+        // inspect the wrong object or be skipped silently (#382). Name it before anything resolves.
+        for (const ResolvedResourceUse& use : node.resourceUses)
+        {
+            if (!IsImportedResource(use.handle)) continue;
+            const auto importedKind = m_importedResourceKinds.find(use.handle);
+            if (importedKind == m_importedResourceKinds.end() || importedKind->second == use.kind) continue;
+            throw std::runtime_error("Node '" + node.name + "' uses resource '" + use.handle + "' as " +
+                                     ArticleForKind(use.kind) + NameOfKind(use.kind) +
+                                     ", but the handle is "
+                                     "imported as " +
+                                     ArticleForKind(importedKind->second) + NameOfKind(importedKind->second) +
+                                     "; ImportResource re-pointed it after the graph was compiled (#83), so "
+                                     "re-point it back or rebuild the graph with Build().");
+        }
         ValidateNodeAttachmentImageShapes(node.name, node.resourceUses);
         ValidateNodeAttachmentSampleSupport(node.name, node.resourceUses);
         // A re-pointed imported attachment may also report a different sample count; the compiled pipeline

@@ -1330,6 +1330,37 @@ TEST_CASE("RenderGraph MSAA: invalid sample declarations and unsupported format/
                                            ContainsSubstring(std::to_string(SampleCountValue(*unsupportedCount))));
 }
 
+TEST_CASE("RenderGraph: a transient buffer with an Auto* memory usage is rejected by name",
+          "[RenderGraphBuilder][Device]")
+{
+    ValidatedGraphDevice fixture;
+    REQUIRE(fixture.bAllocatorReady);
+    VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
+    const RenderGraphServices services{.device = &fixture.device, .resourceAllocator = &graphAllocator};
+
+    for (GraphMemoryUsage memoryUsage :
+         {GraphMemoryUsage::Auto, GraphMemoryUsage::AutoPreferDevice, GraphMemoryUsage::AutoPreferHost})
+    {
+        RenderGraphBuilder builder(services);
+        CHECK_THROWS_WITH(
+            builder.AddResource("TransientAuto", BufferResourceDesc{.count = 1,
+                                                                    .stride = sizeof(uint32_t),
+                                                                    .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                                                    .memoryProperties = memoryUsage,
+                                                                    .lifetime = ResourceLifetime::Transient}),
+            ContainsSubstring("TransientAuto") && ContainsSubstring("transient buffer") && ContainsSubstring("Auto*"));
+    }
+    {
+        RenderGraphBuilder builder(services);
+        CHECK_NOTHROW(
+            builder.AddResource("PersistentAuto", BufferResourceDesc{.count = 1,
+                                                                     .stride = sizeof(uint32_t),
+                                                                     .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                                                     .memoryProperties = GraphMemoryUsage::Auto,
+                                                                     .lifetime = ResourceLifetime::Persistent}));
+    }
+}
+
 TEST_CASE("RenderGraph MSAA: a multi-mip or multi-layer resolve target needs a single-cell range",
           "[RenderGraphBuilder][MSAA][Resolve][Device]")
 {

@@ -22,6 +22,7 @@
 #include "LibraryTestDevice.h"
 #include "RenderGraph/RenderGraphBuilder.h"
 #include "RenderGraph/RenderGraphNodeContext.h"
+#include "RenderGraph/RenderGraphTrace.h"
 #include "RenderGraph/ShaderSourceProvider.h"
 #include "TestShaderSources.h"
 #include "VkGraphResourceAllocator.h"
@@ -345,4 +346,72 @@ TEST_CASE("RenderGraph depth clear: a combined depth+stencil attachment clears b
         CHECK(pStencil[i] == kStencil);
     }
     pBuffer->Unmap();
+}
+
+TEST_CASE("RenderGraph depth clear: a READ_WRITE depth attachment barrier keeps both depth accesses",
+          "[RenderGraphBuilder][DepthClear][Trace]")
+{
+    // #433 acceptance on a device: the first node clears the depth attachment, the second reads and
+    // writes it, and the barrier that orders the second node after the first must carry both depth
+    // access bits, not only the write. The nodes are shaderless, so no pipeline and no descriptor
+    // heap is involved; `ValidatedGraphDevice` opts in to core validation (#58) only. The Batch 4
+    // verification additionally ran this case with `VK_LAYER_VALIDATE_SYNC=1` (VVL 1.4.363), which
+    // passed; the fixture itself does not enable synchronization validation.
+    ValidatedGraphDevice fixture;
+    VkGraphResourceAllocator graphAllocator(fixture.device, fixture.allocator);
+    RenderGraphBuilder builder(RenderGraphServices{.device = &fixture.device, .resourceAllocator = &graphAllocator});
+
+    RenderGraphTrace captured;
+    bool bCaptured = false;
+    builder.SetTraceSink(
+        [&](RenderGraphTrace trace)
+        {
+            captured = std::move(trace);
+            bCaptured = true;
+        });
+
+    builder.AddResource("DepthChain", ImageResourceDesc{.format = VK_FORMAT_D32_SFLOAT,
+                                                        .extent = {kExtent, kExtent},
+                                                        .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                                                        .lifetime = ResourceLifetime::Persistent});
+
+    RenderGraphNodeCreateInfo clearNode;
+    clearNode.nodeName = "DepthChainClear";
+    clearNode.queueType = QueueType::GRAPHICS;
+    clearNode.resourceUses = {{.handle = ResourceHandle("DepthChain"),
+                               .io = ResourceIOType::WRITE,
+                               .usage = ResourceUsage::DEPTH_STENCIL_ATTACHMENT,
+                               .kind = ResourceKind::IMAGE}};
+    clearNode.depthStencilClearValue = VkClearDepthStencilValue{.depth = 0.0F, .stencil = 0};
+    clearNode.execute = [](RenderGraphNodeContext&) {};
+    builder.AddNode(clearNode);
+
+    RenderGraphNodeCreateInfo readWriteNode;
+    readWriteNode.nodeName = "DepthChainReadWrite";
+    readWriteNode.queueType = QueueType::GRAPHICS;
+    readWriteNode.resourceUses = {{.handle = ResourceHandle("DepthChain"),
+                                   .io = ResourceIOType::READ_WRITE,
+                                   .usage = ResourceUsage::DEPTH_STENCIL_ATTACHMENT,
+                                   .kind = ResourceKind::IMAGE}};
+    readWriteNode.execute = [](RenderGraphNodeContext&) {};
+    builder.AddNode(readWriteNode);
+
+    builder.Build();
+    builder.Execute();
+    builder.WaitIdle();
+
+    REQUIRE(bCaptured);
+    bool bFoundReadWriteBarrier = false;
+    for (const TraceSegment& segment : captured.segments)
+    {
+        for (const TraceBarrier& barrier : segment.barriers)
+        {
+            if (barrier.resource != "DepthChain") continue;
+            if (barrier.dstAccess.find("DEPTH_STENCIL_ATTACHMENT_READ") == std::string::npos) continue;
+            CHECK(barrier.dstAccess.find("DEPTH_STENCIL_ATTACHMENT_WRITE") != std::string::npos);
+            bFoundReadWriteBarrier = true;
+        }
+    }
+    INFO("no READ_WRITE depth barrier in the captured trace");
+    CHECK(bFoundReadWriteBarrier);
 }

@@ -178,8 +178,8 @@ private:
 /// `GPU_TO_CPU` - which does guarantee `HOST_VISIBLE` - is not accepted for a host write or a transient
 /// upload. VMA's `Auto*` modes are accepted only where VMA has the resource's create info, so
 /// `CreateBuffer`, `CreateImage` and `AllocateBuffer` pass them through while `AllocateAliasingBlock` -
-/// generic memory with no create info - is rejected by VMA for an `Auto*` usage; a transient buffer with
-/// an `Auto*` usage therefore aborts at `Build()` rather than failing as a named declaration error (#381).
+/// generic memory with no create info - cannot resolve them; the graph rejects an `Auto*` usage on a
+/// transient buffer by name at `AddResource` (#381), so an aliasing block never has to resolve one.
 class VkGraphResourceAllocator final : public RenderGraph::IGraphResourceAllocator
 {
 public:
@@ -238,8 +238,8 @@ public:
     ///                    alignment, and the `memoryTypeBits` they share.
     /// @param memoryUsage  Graph memory usage; mapped one-to-one to `VmaMemoryUsage`. VMA's `Auto*` modes
     ///                     are not valid for a block: VMA requires the resource's create info, which a
-    ///                     block does not have, so they assert in a debug build and fail the allocation
-    ///                     (aborting via `VK_ASSERT`) in a release build (#381).
+    ///                     block does not have. The graph rejects an `Auto*` usage on a transient buffer
+    ///                     at `AddResource` (#381), so a block never has to resolve one.
     /// @return An aliasing block. Free it with `FreeAliasingBlock` once everything bound to it is destroyed.
     /// @note Aborts via `VK_ASSERT` if `vmaAllocateMemory` fails.
     RenderGraph::GraphMemoryBlock AllocateAliasingBlock(const VkMemoryRequirements& requirements,

@@ -288,8 +288,8 @@ Failure modes of that mapping are VMA's: a failed allocation aborts through `VK_
 need the resource's create info, so `CreateBuffer`, `CreateImage` and `AllocateBuffer` accept them while
 `AllocateAliasingBlock` (no create info) does not: VMA asserts on them in a debug build, and the failed
 allocation aborts through `VK_ASSERT` in a release build. A transient buffer declared with an `Auto*`
-usage therefore reaches `AllocateAliasingBlock` and aborts inside VMA instead of failing as a named
-declaration error (#381). VMA also requires host-access flags to map an `Auto*` allocation, which
+usage is rejected by name at `AddResource` (#381) before any allocation is attempted. VMA also requires
+host-access flags to map an `Auto*` allocation, which
 `VkMemoryAllocator` does not set, so declare a buffer you intend to map as `CpuToGpu` or `CpuOnly`. A
 custom allocator decides what each value means for its own memory manager; the graph relies only on the
 host-visibility contract above.
@@ -791,7 +791,7 @@ Nodes with no edges are still scheduled.
   `attachmentClearValues`; a depth/stencil clear comes from `depthStencilClearValue` and defaults to
   `{1.0f, 0}`. A reversed-Z node declares `VkClearDepthStencilValue{.depth = 0.0f, .stencil = 0}` and
   `PSODesc::depthStencilState.depthCompare = CompareOp::GREATER`; the value is used only when the
-  node's first use of the depth attachment is a `WRITE` (READ/READ_WRITE keeps LOAD). `depth` must be
+  node's first use of the depth attachment is a `WRITE` (READ/READ_WRITE keeps LOAD). A depth/stencil attachment read and written in one node declares `READ_WRITE`, which has its own barrier policy row (#433): both fragment-test stages and the read and write depth/stencil accesses, so the ordering barrier carries `READ|WRITE` rather than the graph rejecting the declaration. `depth` must be
   finite and in [0, 1] because the graph does not enable `VK_EXT_depth_range_unrestricted`, `stencil`
   must be in [0, 255], and a non-zero `stencil` requires a depth+stencil format. A node declares at
   most one depth/stencil attachment, and a combined depth+stencil attachment is recorded as both the
